@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Ban, Rows3, Trash2, Wand2, Sigma } from "lucide-react";
+import { Plus, Minus, Ban, Rows3, Trash2, Wand2, Sigma } from "lucide-react";
 import type { DataTable } from "../types";
 import { useStore } from "../store/project";
 import { letter, newDataSet, subcolumnCount, TABLE_KIND_LABEL } from "../lib/factory";
@@ -468,6 +468,12 @@ export function DataGrid({ table: t }: { table: DataTable }) {
 
   const menuCol = cols[cMin];
   const menuDs = menuCol && menuCol.kind === "y" ? menuCol.ds : null;
+  /** What one data set is called for this kind of table. */
+  const noun = t.kind === "xy" ? "data set" : t.kind === "multivar" ? "variable" : t.kind === "contingency" ? "column" : "group";
+  const selCol = cols[cMin];
+  const selDs = selCol && selCol.kind === "y" ? selCol.ds : null;
+  const removeDs = selDs ?? t.datasets.length - 1;
+  const askDelete = (ds: number) => confirmAsk(`Delete ${noun} "${t.datasets[ds]?.title}" and its values?`).then((ok) => ok && deleteDataSet(ds));
 
   const sumW = cols.reduce((s, c) => s + colWidth(c), 0) + 44;
 
@@ -502,7 +508,15 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           </label>
         )}
         <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={addDataSet}>
-          <Plus size={12} /> Add data set
+          <Plus size={12} /> Add {noun}
+        </button>
+        <button
+          className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2"
+          disabled={t.datasets.length <= 1}
+          onClick={() => askDelete(removeDs)}
+          title={t.datasets.length <= 1 ? `A table needs at least one ${noun}` : `Remove ${noun} "${t.datasets[removeDs]?.title}" (${selDs !== null ? "the selected one" : "the last one; select a cell to choose another"})`}
+        >
+          <Minus size={12} /> Remove {noun}
         </button>
         <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, rMax - rMin + 1)} title="Insert rows above the selection">
           <Rows3 size={13} />
@@ -584,10 +598,10 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                         {t.kind !== "multivar" && <span className="text-[#7a8796]">{t.kind === "grouped" || t.kind === "contingency" ? "" : "Group "}{letter(ds)}</span>}
                         <span className="truncate">{d.title}</span>
                         {t.datasets.length > 1 && (
-                          <button className="invisible ml-1 text-[#8a97a6] hover:text-red-600 group-hover:visible" onClick={(e) => {
+                          <button className="ml-1 text-[#8a97a6] opacity-40 hover:text-red-600 group-hover:opacity-100" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => {
                               e.stopPropagation();
-                              confirmAsk(`Delete data set "${d.title}"?`).then((ok) => ok && deleteDataSet(ds));
-                            }} title="Delete data set">
+                              askDelete(ds);
+                            }} title={`Delete ${noun}`}>
                             <Trash2 size={11} />
                           </button>
                         )}
@@ -706,11 +720,12 @@ export function DataGrid({ table: t }: { table: DataTable }) {
               { sep: true },
               ...(menuDs !== null
                 ? [
-                    { label: `Move data set “${t.datasets[menuDs]?.title}” left`, act: () => moveDataset(t.id, menuDs, menuDs - 1), disabled: menuDs === 0 },
-                    { label: `Move data set “${t.datasets[menuDs]?.title}” right`, act: () => moveDataset(t.id, menuDs, menuDs + 1), disabled: menuDs >= t.datasets.length - 1 },
+                    { label: `Move ${noun} “${t.datasets[menuDs]?.title}” left`, act: () => moveDataset(t.id, menuDs, menuDs - 1), disabled: menuDs === 0 },
+                    { label: `Move ${noun} “${t.datasets[menuDs]?.title}” right`, act: () => moveDataset(t.id, menuDs, menuDs + 1), disabled: menuDs >= t.datasets.length - 1 },
+                    { label: `Delete ${noun} “${t.datasets[menuDs]?.title}”…`, act: () => askDelete(menuDs), disabled: t.datasets.length <= 1 },
                   ]
                 : []),
-              { label: "Add data set column", act: addDataSet },
+              { label: `Add ${noun}`, act: addDataSet },
             ] as Array<{ label?: string; hint?: string; act?: () => void; disabled?: boolean; sep?: boolean }>).map((it, i) =>
               it.sep ? (
                 <div key={i} className="my-1 h-px bg-[#e1e6ec]" />

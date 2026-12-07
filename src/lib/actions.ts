@@ -491,6 +491,16 @@ export function addPValueBrackets(graphId: string, onlySignificant = false) {
   notify(`Added ${picked.length} significance bracket${picked.length === 1 ? "" : "s"}`);
 }
 
+/** The P value behind a bracket, from the linked results (undefined for hand-made brackets). */
+export function bracketP(graphId: string, keyA: string, keyB: string): number | undefined {
+  const p = st().project;
+  const g = findGraph(p, graphId);
+  if (!g) return undefined;
+  return resultsForTable(p, g.tableId)
+    .flatMap((r) => r.brackets)
+    .find((x) => (x.keyA === keyA && x.keyB === keyB) || (x.keyA === keyB && x.keyB === keyA))?.p;
+}
+
 /** Re-label existing brackets after switching between stars and exact P values. */
 export function relabelBrackets(graphId: string) {
   const p = st().project;

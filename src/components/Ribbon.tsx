@@ -539,7 +539,7 @@ export function Ribbon() {
             menu={[
               { label: "Insert row above", onClick: () => runCommand("insert_row") },
               { label: "Delete selected rows", onClick: () => runCommand("delete_rows") },
-              { label: "Add data set column", onClick: () => runCommand("add_dataset") },
+              { label: "Add group / data set", onClick: () => runCommand("add_dataset") },
               { sep: true },
               { label: "Create series…", onClick: () => runCommand("create_series") },
             ]}

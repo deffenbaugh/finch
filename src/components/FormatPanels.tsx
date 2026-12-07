@@ -8,6 +8,8 @@ import { DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from ".
 import { PALETTES } from "../lib/palettes";
 import { letter } from "../lib/factory";
 import { uid } from "../lib/ids";
+import { bracketLabel } from "../lib/analyses";
+import { addPValueBrackets, bracketP, relabelBrackets } from "../lib/actions";
 import type { DatasetPart } from "../graph/GraphView";
 
 // ------------------------------------------------------------------ layout helpers
@@ -752,21 +754,40 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
   const base = { ...DEFAULT_BRACKET_STYLE, ...graph.format.bracketStyle };
   const s: BracketStyle = { ...base, ...(b?.style ?? {}) };
   const set = (p: Partial<BracketStyle>) => (b && onlyThis ? ed.setBracket(b.id, { style: p }) : (ed.setBracketStyle(p), b?.style && ed.setBracket(b.id, { style: undefined })));
+  const pVal = b ? bracketP(graph.id, b.keyA, b.keyB) : undefined;
   return (
     <div className="px-3 py-2">
       {b && (
         <>
-          <Row label="Label">
+          <Row label="Show P values as">
+            <div className="flex overflow-hidden rounded border border-sp-border text-[11px]">
+              {([["stars", "* asterisks"], ["exact", "p = exact"]] as const).map(([v, l]) => (
+                <button
+                  key={v}
+                  className={`px-2 py-0.5 ${graph.format.pLabelStyle === v ? "bg-[#2f6fbd] text-white" : "bg-white hover:bg-[#e3eaf3]"}`}
+                  onClick={() => {
+                    ed.setF({ pLabelStyle: v });
+                    setTimeout(() => relabelBrackets(graph.id), 0);
+                  }}
+                  title="Applies to all brackets on this graph"
+                >
+                  {l}
+                </button>
+              ))}
+            </div>
+          </Row>
+          <Row label="This bracket's label">
             <TextInput value={b.label} onChange={(v) => ed.setBracket(b.id, { label: v })} width={110} />
           </Row>
           <div className="mb-1 flex flex-wrap gap-1">
-            {["ns", "*", "**", "***", "****"].map((l) => (
-              <button key={l} className="btn h-5 px-1.5 text-[10.5px]" onClick={() => ed.setBracket(b.id, { label: l })}>
+            {["ns", "*", "**", "***", "****", ...(pVal !== undefined ? [bracketLabel(pVal, "exact")] : [])].map((l) => (
+              <button key={l} className={`btn h-5 px-1.5 text-[10.5px] ${b.label === l ? "!border-[#2f6fbd] !bg-[#e3eefb]" : ""}`} onClick={() => ed.setBracket(b.id, { label: l })}>
                 {l}
               </button>
             ))}
           </div>
-          <Toggle label="Change only this bracket" checked={onlyThis} onChange={setOnlyThis} />
+          {pVal === undefined && <div className="mb-1 text-[10.5px] text-[#7a8796]">This bracket was added by hand, so it has no P value from the results.</div>}
+          <Toggle label="Style changes apply to this bracket only" checked={onlyThis} onChange={setOnlyThis} />
         </>
       )}
       <Row label="Line color">
@@ -806,6 +827,16 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
           </button>
           <button className="btn flex-1 text-red-700" onClick={() => ed.removeBracket(b.id)}>
             Delete bracket
+          </button>
+        </div>
+      )}
+      {b && (
+        <div className="mt-1.5 flex gap-1">
+          <button className="btn flex-1" onClick={() => addPValueBrackets(graph.id)} title="Replace the brackets with every comparison from the linked results">
+            Re-add all from results
+          </button>
+          <button className="btn flex-1" onClick={() => addPValueBrackets(graph.id, true)} title="Replace the brackets with only the comparisons where P < 0.05">
+            Significant only
           </button>
         </div>
       )}
