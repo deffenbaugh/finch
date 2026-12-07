@@ -1,0 +1,180 @@
+import React from "react";
+import { useStore } from "../store/project";
+import type { GraphSpec } from "../types";
+import { GraphView } from "../graph/GraphView";
+import { Modal, Select } from "./common";
+import { createLayoutWith, makeUniform, resultsForTable, UNIFORM_PARTS, type UniformPart } from "../lib/actions";
+
+function GraphTile({ graph, checked, onToggle, badge }: { graph: GraphSpec; checked: boolean; onToggle: () => void; badge?: string }) {
+  const project = useStore((s) => s.project);
+  const t = project.tables.find((x) => x.id === graph.tableId);
+  const results = React.useMemo(() => (t ? resultsForTable(project, t.id) : []), [project, t]);
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className={`relative flex flex-col items-center rounded-md border-2 p-1.5 text-[11px] ${checked ? "border-[#1a73e8] bg-[#eef5ff]" : "border-transparent bg-[#f5f7fa] hover:border-[#c5d3e3]"}`}
+    >
+      <input type="checkbox" readOnly checked={checked} className="pointer-events-none absolute left-1.5 top-1.5" />
+      {badge && <span className="absolute right-1.5 top-1.5 rounded bg-[#1a73e8] px-1 text-[9.5px] font-semibold text-white">{badge}</span>}
+      <svg width={128} height={96} className="keep-light rounded-sm bg-white shadow-[0_0_0_1px_#dde3ea]">
+        {t && <GraphView graph={graph} table={t} results={results} nested={{ x: 3, y: 3, width: 122, height: 90 }} idSuffix="-pick" />}
+      </svg>
+      <span className="mt-1 w-[128px] truncate text-center text-[#37474f]" title={graph.name}>
+        {graph.name}
+      </span>
+    </button>
+  );
+}
+
+/** Choose which graphs go on a new (or existing) layout. */
+export function LayoutGraphsDialog({ layoutId, preselect }: { layoutId?: string; preselect: string[] }) {
+  const project = useStore((s) => s.project);
+  const close = () => useStore.getState().setDialog(null);
+  const [picked, setPicked] = React.useState<string[]>(preselect);
+  const [target, setTarget] = React.useState<string>(layoutId ?? "__new");
+  const [arrange, setArrange] = React.useState(true);
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const onLayout = project.layouts.find((l) => l.id === target);
+  return (
+    <Modal
+      title={target === "__new" ? "New layout — choose graphs" : `Add graphs to “${onLayout?.name}”`}
+      onClose={close}
+      width={720}
+      footer={
+        <>
+          <span className="mr-auto self-center text-[11.5px] text-[#607d8b]">{picked.length ? `${picked.length} graph${picked.length > 1 ? "s" : ""} selected (placed in the order you clicked)` : "No graphs selected — an empty page will be created"}</span>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={target !== "__new" && !picked.length}
+            onClick={() => {
+              close();
+              createLayoutWith(picked, target === "__new" ? undefined : target, arrange);
+            }}
+          >
+            {target === "__new" ? "Create layout" : "Add to layout"}
+          </button>
+        </>
+      }
+    >
+      <div className="p-4 text-[12px]">
+        <div className="mb-3 flex flex-wrap items-center gap-3">
+          <span className="text-[#3b4a5c]">Put graphs on</span>
+          <Select value={target} onChange={setTarget} options={[{ value: "__new", label: "A new layout page" }, ...project.layouts.map((l) => ({ value: l.id, label: l.name }))]} width={200} />
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={arrange} onChange={(e) => setArrange(e.target.checked)} /> Arrange all panels in a grid
+          </label>
+          <span className="ml-auto flex gap-2">
+            <button className="text-[11.5px] text-[#1a73e8] hover:underline" onClick={() => setPicked(project.graphs.map((g) => g.id))}>
+              Select all
+            </button>
+            <button className="text-[11.5px] text-[#1a73e8] hover:underline" onClick={() => setPicked([])}>
+              None
+            </button>
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-2">
+          {project.graphs.map((g) => (
+            <GraphTile key={g.id} graph={g} checked={picked.includes(g.id)} onToggle={() => toggle(g.id)} badge={picked.includes(g.id) ? String(picked.indexOf(g.id) + 1) : undefined} />
+          ))}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Copy formatting from one graph to several others. */
+export function UniformDialog({ graphIds, sourceId }: { graphIds: string[]; sourceId: string }) {
+  const project = useStore((s) => s.project);
+  const close = () => useStore.getState().setDialog(null);
+  const [src, setSrc] = React.useState(sourceId);
+  const [targets, setTargets] = React.useState<string[]>(graphIds.filter((x) => x !== sourceId));
+  const [parts, setParts] = React.useState<UniformPart[]>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem("finch.uniformParts") ?? "null");
+      if (Array.isArray(v)) return v;
+    } catch {
+      /* ignore */
+    }
+    return UNIFORM_PARTS.filter((p) => p.def).map((p) => p.id);
+  });
+  const others = project.graphs.filter((g) => g.id !== src);
+  const toggleT = (id: string) => setTargets((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
+  const setAll = (v: boolean) => setParts(v ? UNIFORM_PARTS.map((p) => p.id) : []);
+  return (
+    <Modal
+      title="Make graphs uniform"
+      onClose={close}
+      width={760}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={!targets.length || !parts.length}
+            onClick={() => {
+              localStorage.setItem("finch.uniformParts", JSON.stringify(parts));
+              close();
+              makeUniform(src, targets, parts);
+            }}
+          >
+            Apply to {targets.length} graph{targets.length === 1 ? "" : "s"}
+          </button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-[250px_1fr] gap-4 p-4 text-[12px]">
+        <div>
+          <div className="mb-1 font-semibold text-[#22385a]">Copy formatting from</div>
+          <Select
+            value={src}
+            onChange={(v) => {
+              setSrc(v);
+              setTargets((t) => t.filter((x) => x !== v));
+            }}
+            options={project.graphs.map((g) => ({ value: g.id, label: g.name }))}
+            width="100%"
+          />
+          <div className="mb-1 mt-3 flex items-center font-semibold text-[#22385a]">
+            What to make the same
+            <button className="ml-auto text-[11px] font-normal text-[#1a73e8] hover:underline" onClick={() => setAll(parts.length < UNIFORM_PARTS.length)}>
+              {parts.length < UNIFORM_PARTS.length ? "All" : "None"}
+            </button>
+          </div>
+          {UNIFORM_PARTS.map((p) => (
+            <label key={p.id} className="my-1 flex items-start gap-2" title={p.hint}>
+              <input type="checkbox" className="mt-[2px]" checked={parts.includes(p.id)} onChange={(e) => setParts((x) => (e.target.checked ? [...x, p.id] : x.filter((y) => y !== p.id)))} />
+              <span>
+                {p.label}
+                <span className="block text-[10.5px] leading-tight text-[#8a97a6]">{p.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <div>
+          <div className="mb-1 flex items-center font-semibold text-[#22385a]">
+            Apply to
+            <span className="ml-auto flex gap-2 font-normal">
+              <button className="text-[11px] text-[#1a73e8] hover:underline" onClick={() => setTargets(others.map((g) => g.id))}>
+                All graphs
+              </button>
+              <button className="text-[11px] text-[#1a73e8] hover:underline" onClick={() => setTargets([])}>
+                None
+              </button>
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {others.map((g) => (
+              <GraphTile key={g.id} graph={g} checked={targets.includes(g.id)} onToggle={() => toggleT(g.id)} />
+            ))}
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}

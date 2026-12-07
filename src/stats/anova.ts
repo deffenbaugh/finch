@@ -1,0 +1,526 @@
+import { clean, mean, median, variance, sum } from "./descriptive";
+import { chi2Sf, dunnettPValue, fSf, qdunnett, qtukey, tInv, tTwoTailed, tukeyPValue } from "./distributions";
+import { leastSquares, type Matrix } from "./linalg";
+
+export type PostHoc = "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "none";
+
+export interface Comparison {
+  /** Index of first group ("A vs B" with difference = mean A - mean B). */
+  a: number;
+  b: number;
+  labelA: string;
+  labelB: string;
+  meanDiff: number;
+  ciLower: number;
+  ciUpper: number;
+  /** Test statistic: q for Tukey, t for others. */
+  statistic: number;
+  statLabel: "q" | "t" | "z";
+  df: number;
+  pAdjusted: number;
+  pUnadjusted?: number;
+  significant: boolean;
+  /** Optional grouping key (e.g. row level for two-way simple effects). */
+  family?: string;
+  /** Optional indexes into grouped tables for bracket placement. */
+  keyA?: string;
+  keyB?: string;
+}
+
+export interface AnovaRow {
+  source: string;
+  ss: number;
+  df: number;
+  ms: number;
+  f?: number;
+  p?: number;
+  percentVariation?: number;
+}
+
+export interface OneWayAnovaResult {
+  table: AnovaRow[];
+  f: number;
+  dfBetween: number;
+  dfWithin: number;
+  p: number;
+  r2: number;
+  mse: number;
+  means: number[];
+  sds: number[];
+  ns: number[];
+  brownForsythe?: { f: number; dfn: number; dfd: number; p: number };
+  welch?: { f: number; dfn: number; dfd: number; p: number };
+  brownForsytheVariance?: { f: number; dfn: number; dfd: number; p: number };
+  bartlett?: { chi2: number; df: number; p: number };
+  comparisons: Comparison[];
+  postHoc: PostHoc;
+}
+
+export interface GroupSummary {
+  mean: number;
+  sd: number;
+  n: number;
+  /** Raw values (optional) – needed for variance-equality tests. */
+  values?: number[];
+}
+
+function summarize(groups: ReadonlyArray<ReadonlyArray<number | null>>): GroupSummary[] {
+  return groups.map((g) => {
+    const v = clean(g);
+    return { mean: mean(v), sd: Math.sqrt(variance(v)), n: v.length, values: v };
+  });
+}
+
+/** Ordinary one-way ANOVA from raw data. */
+export function oneWayAnova(
+  groups: ReadonlyArray<ReadonlyArray<number | null>>,
+  opts: { postHoc?: PostHoc; control?: number; labels?: string[]; comparisons?: Array<[number, number]>; alpha?: number } = {},
+): OneWayAnovaResult {
+  return oneWayAnovaSummary(summarize(groups), opts);
+}
+
+/** One-way ANOVA computed from group summaries (mean, SD, n). */
+export function oneWayAnovaSummary(
+  g: GroupSummary[],
+  opts: { postHoc?: PostHoc; control?: number; labels?: string[]; comparisons?: Array<[number, number]>; alpha?: number } = {},
+): OneWayAnovaResult {
+  const k = g.length;
+  const ns = g.map((x) => x.n);
+  const means = g.map((x) => x.mean);
+  const sds = g.map((x) => x.sd);
+  const N = sum(ns);
+  const grand = sum(g.map((x) => x.mean * x.n)) / N;
+  const ssb = sum(g.map((x) => x.n * (x.mean - grand) ** 2));
+  const ssw = sum(g.map((x) => (x.n > 1 ? (x.n - 1) * x.sd * x.sd : 0)));
+  const dfb = k - 1;
+  const dfw = N - k;
+  const msb = ssb / dfb;
+  const msw = ssw / dfw;
+  const f = msb / msw;
+  const p = fSf(f, dfb, dfw);
+  const sst = ssb + ssw;
+
+  // Welch's ANOVA
+  const w = g.map((x) => x.n / (x.sd * x.sd));
+  const sw = sum(w);
+  const wMean = sum(w.map((wi, i) => wi * means[i])) / sw;
+  const a = sum(w.map((wi, i) => wi * (means[i] - wMean) ** 2)) / (k - 1);
+  const lam = sum(w.map((wi, i) => (1 - wi / sw) ** 2 / (ns[i] - 1)));
+  const bW = 1 + ((2 * (k - 2)) / (k * k - 1)) * lam;
+  const welchF = a / bW;
+  const welchDfd = (k * k - 1) / (3 * lam);
+
+  // Brown–Forsythe F* test for equal means
+  const bfDen = sum(g.map((x) => (1 - x.n / N) * x.sd * x.sd));
+  const bfF = ssb / bfDen;
+  const bfDfd = bfDen ** 2 / sum(g.map((x) => ((1 - x.n / N) * x.sd * x.sd) ** 2 / (x.n - 1)));
+
+  const result: OneWayAnovaResult = {
+    table: [
+      { source: "Treatment (between columns)", ss: ssb, df: dfb, ms: msb, f, p },
+      { source: "Residual (within columns)", ss: ssw, df: dfw, ms: msw },
+      { source: "Total", ss: sst, df: N - 1, ms: NaN },
+    ],
+    f,
+    dfBetween: dfb,
+    dfWithin: dfw,
+    p,
+    r2: ssb / sst,
+    mse: msw,
+    means,
+    sds,
+    ns,
+    welch: { f: welchF, dfn: k - 1, dfd: welchDfd, p: fSf(welchF, k - 1, welchDfd) },
+    brownForsythe: { f: bfF, dfn: k - 1, dfd: bfDfd, p: fSf(bfF, k - 1, bfDfd) },
+    comparisons: [],
+    postHoc: opts.postHoc ?? "tukey",
+  };
+
+  // Tests for equal variances
+  if (g.every((x) => x.values && x.values.length > 1)) {
+    // Brown–Forsythe (Levene with medians)
+    const z = g.map((x) => {
+      const md = median(x.values!);
+      return x.values!.map((v) => Math.abs(v - md));
+    });
+    const zr = oneWayCore(z);
+    result.brownForsytheVariance = { f: zr.f, dfn: zr.dfb, dfd: zr.dfw, p: fSf(zr.f, zr.dfb, zr.dfw) };
+    // Bartlett
+    const lnTerm = sum(g.map((x) => (x.n - 1) * Math.log(x.sd * x.sd)));
+    const num = dfw * Math.log(msw) - lnTerm;
+    const c = 1 + (1 / (3 * (k - 1))) * (sum(g.map((x) => 1 / (x.n - 1))) - 1 / dfw);
+    const chi2 = num / c;
+    result.bartlett = { chi2, df: k - 1, p: chi2Sf(chi2, k - 1) };
+  }
+
+  const labels = opts.labels ?? g.map((_, i) => String.fromCharCode(65 + i));
+  result.comparisons = multipleComparisons(means, ns, msw, dfw, labels, opts.postHoc ?? "tukey", {
+    control: opts.control ?? 0,
+    pairs: opts.comparisons,
+    alpha: opts.alpha,
+  });
+  return result;
+}
+
+function oneWayCore(groups: number[][]) {
+  const all = groups.flat();
+  const N = all.length;
+  const k = groups.length;
+  const grand = mean(all);
+  let ssb = 0;
+  let ssw = 0;
+  for (const gr of groups) {
+    const m = mean(gr);
+    ssb += gr.length * (m - grand) ** 2;
+    for (const v of gr) ssw += (v - m) ** 2;
+  }
+  const dfb = k - 1;
+  const dfw = N - k;
+  return { f: ssb / dfb / (ssw / dfw), dfb, dfw };
+}
+
+/**
+ * Post-hoc multiple comparisons using a pooled error term.
+ * Mean difference reported as mean[a] - mean[b] (conventional order).
+ */
+export function multipleComparisons(
+  means: number[],
+  ns: number[],
+  mse: number,
+  df: number,
+  labels: string[],
+  method: PostHoc,
+  opts: { control?: number; pairs?: Array<[number, number]>; alpha?: number; family?: string; keys?: string[]; kOverride?: number } = {},
+): Comparison[] {
+  if (method === "none") return [];
+  const alpha = opts.alpha ?? 0.05;
+  const k = means.length;
+  let pairs: Array<[number, number]> = opts.pairs ?? [];
+  if (!opts.pairs) {
+    if (method === "dunnett") {
+      const c = opts.control ?? 0;
+      for (let i = 0; i < k; i++) if (i !== c) pairs.push([c, i]);
+    } else {
+      for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) pairs.push([i, j]);
+    }
+  }
+  const m = pairs.length;
+  const out: Comparison[] = [];
+
+  if (method === "dunnett") {
+    const c = opts.control ?? 0;
+    const treat = pairs.map(([a, b]) => (a === c ? b : a));
+    const lambdas = treat.map((i) => Math.sqrt(ns[i] / (ns[i] + ns[c])));
+    const crit = qdunnett(1 - alpha, lambdas, df);
+    for (const [a, b] of pairs) {
+      const diff = means[a] - means[b];
+      const se = Math.sqrt(mse * (1 / ns[a] + 1 / ns[b]));
+      const t = diff / se;
+      const pAdj = dunnettPValue(t, lambdas, df);
+      out.push(mk(a, b, diff, diff - crit * se, diff + crit * se, Math.abs(t), "t", pAdj, tTwoTailed(t, df)));
+    }
+    return out;
+  }
+
+  if (method === "tukey") {
+    const kk = opts.kOverride ?? k;
+    const qcrit = qtukey(1 - alpha, kk, df);
+    for (const [a, b] of pairs) {
+      const diff = means[a] - means[b];
+      const se = Math.sqrt((mse / 2) * (1 / ns[a] + 1 / ns[b]));
+      const q = Math.abs(diff) / se;
+      const pAdj = tukeyPValue(q, kk, df);
+      out.push(mk(a, b, diff, diff - qcrit * se, diff + qcrit * se, q, "q", pAdj, tTwoTailed(diff / (se * Math.SQRT2), df)));
+    }
+    return out;
+  }
+
+  // Šídák, Bonferroni, Fisher LSD
+  let tcrit: number;
+  if (method === "sidak") tcrit = tInv(1 - (1 - Math.pow(1 - alpha, 1 / m)) / 2, df);
+  else if (method === "bonferroni") tcrit = tInv(1 - alpha / (2 * m), df);
+  else tcrit = tInv(1 - alpha / 2, df);
+  for (const [a, b] of pairs) {
+    const diff = means[a] - means[b];
+    const se = Math.sqrt(mse * (1 / ns[a] + 1 / ns[b]));
+    const t = diff / se;
+    const pu = tTwoTailed(t, df);
+    let pAdj = pu;
+    if (method === "sidak") pAdj = 1 - Math.pow(1 - pu, m);
+    else if (method === "bonferroni") pAdj = Math.min(1, pu * m);
+    out.push(mk(a, b, diff, diff - tcrit * se, diff + tcrit * se, Math.abs(t), "t", pAdj, pu));
+  }
+  return out;
+
+  function mk(a: number, b: number, diff: number, lo: number, hi: number, stat: number, statLabel: "q" | "t", pAdj: number, pu: number): Comparison {
+    return {
+      a,
+      b,
+      labelA: labels[a],
+      labelB: labels[b],
+      meanDiff: diff,
+      ciLower: lo,
+      ciUpper: hi,
+      statistic: stat,
+      statLabel,
+      df,
+      pAdjusted: Math.min(1, Math.max(0, pAdj)),
+      pUnadjusted: pu,
+      significant: pAdj < alpha,
+      family: opts.family,
+      keyA: opts.keys?.[a],
+      keyB: opts.keys?.[b],
+    };
+  }
+}
+
+// ------------------------------------------------------------------ Two-way ANOVA
+
+export interface TwoWayAnovaResult {
+  table: AnovaRow[];
+  interaction: AnovaRow;
+  rowFactor: AnovaRow;
+  columnFactor: AnovaRow;
+  residual: AnovaRow;
+  cellMeans: number[][];
+  cellNs: number[][];
+  cellSds: number[][];
+  mse: number;
+  dfResidual: number;
+  comparisons: Comparison[];
+  balanced: boolean;
+}
+
+/**
+ * Two-way ANOVA (rows × columns, replicates in each cell).
+ * data[r][c] = replicate values. Uses Type III sums of squares via
+ * sum-to-zero effect coding, which equals the classical result for
+ * balanced designs and uses the regression approach otherwise.
+ */
+export function twoWayAnova(
+  data: ReadonlyArray<ReadonlyArray<ReadonlyArray<number | null>>>,
+  opts: {
+    rowLabels?: string[];
+    colLabels?: string[];
+    postHoc?: PostHoc;
+    compare?: "withinRows" | "withinColumns" | "columnMeans" | "rowMeans" | "allCells";
+    alpha?: number;
+  } = {},
+): TwoWayAnovaResult {
+  const R = data.length;
+  const C = data[0]?.length ?? 0;
+  const ys: number[] = [];
+  const ri: number[] = [];
+  const ci: number[] = [];
+  const cellMeans: number[][] = [];
+  const cellNs: number[][] = [];
+  const cellSds: number[][] = [];
+  for (let r = 0; r < R; r++) {
+    cellMeans.push([]);
+    cellNs.push([]);
+    cellSds.push([]);
+    for (let c = 0; c < C; c++) {
+      const v = clean(data[r][c] ?? []);
+      cellMeans[r].push(mean(v));
+      cellNs[r].push(v.length);
+      cellSds[r].push(Math.sqrt(variance(v)));
+      for (const y of v) {
+        ys.push(y);
+        ri.push(r);
+        ci.push(c);
+      }
+    }
+  }
+  const N = ys.length;
+  const code = (level: number, nLevels: number): number[] => {
+    const out = new Array(nLevels - 1).fill(0);
+    if (level === nLevels - 1) out.fill(-1);
+    else out[level] = 1;
+    return out;
+  };
+  const rowCols = (i: number) => code(ri[i], R);
+  const colCols = (i: number) => code(ci[i], C);
+  const intCols = (i: number) => {
+    const a = rowCols(i);
+    const b = colCols(i);
+    const out: number[] = [];
+    for (const x of a) for (const y of b) out.push(x * y);
+    return out;
+  };
+  const build = (terms: Array<"row" | "col" | "int">): Matrix =>
+    ys.map((_, i) => {
+      const row = [1];
+      for (const t of terms) row.push(...(t === "row" ? rowCols(i) : t === "col" ? colCols(i) : intCols(i)));
+      return row;
+    });
+  const full = leastSquares(build(["row", "col", "int"]), ys);
+  const noRow = leastSquares(build(["col", "int"]), ys);
+  const noCol = leastSquares(build(["row", "int"]), ys);
+  const noInt = leastSquares(build(["row", "col"]), ys);
+  const ssRes = full.rss;
+  const nCells = cellNs.flat().filter((n) => n > 0).length;
+  const dfRes = N - nCells;
+  const mse = ssRes / dfRes;
+  const grand = mean(ys);
+  const sst = sum(ys.map((y) => (y - grand) ** 2));
+  const mkRow = (source: string, ss: number, df: number): AnovaRow => {
+    const ms = ss / df;
+    const f = ms / mse;
+    return { source, ss, df, ms, f, p: fSf(f, df, dfRes), percentVariation: (100 * ss) / sst };
+  };
+  const interaction = mkRow("Interaction", noInt.rss - ssRes, (R - 1) * (C - 1));
+  const rowFactor = mkRow("Row Factor", noRow.rss - ssRes, R - 1);
+  const columnFactor = mkRow("Column Factor", noCol.rss - ssRes, C - 1);
+  const residual: AnovaRow = { source: "Residual", ss: ssRes, df: dfRes, ms: mse };
+  const balanced = cellNs.flat().every((n) => n === cellNs[0][0]);
+
+  const rowLabels = opts.rowLabels ?? Array.from({ length: R }, (_, i) => `Row ${i + 1}`);
+  const colLabels = opts.colLabels ?? Array.from({ length: C }, (_, i) => String.fromCharCode(65 + i));
+  const method = opts.postHoc ?? "sidak";
+  const compare = opts.compare ?? "withinRows";
+  let comparisons: Comparison[] = [];
+  if (method !== "none") {
+    if (compare === "withinRows" || compare === "withinColumns") {
+      // Simple effects: within each row compare columns (or vice versa). Family = all comparisons.
+      const families: Array<{ name: string; means: number[]; ns: number[]; labels: string[]; keys: string[] }> = [];
+      if (compare === "withinRows") {
+        for (let r = 0; r < R; r++)
+          families.push({ name: rowLabels[r], means: cellMeans[r], ns: cellNs[r], labels: colLabels, keys: colLabels.map((_, c) => `${r}:${c}`) });
+      } else {
+        for (let c = 0; c < C; c++)
+          families.push({
+            name: colLabels[c],
+            means: cellMeans.map((row) => row[c]),
+            ns: cellNs.map((row) => row[c]),
+            labels: rowLabels,
+            keys: rowLabels.map((_, r) => `${r}:${c}`),
+          });
+      }
+      const perFamily = (families[0]?.means.length ?? 0) * ((families[0]?.means.length ?? 1) - 1) / 2;
+      const totalM = perFamily * families.length;
+      for (const fam of families) {
+        const kk = fam.means.length;
+        const pairs: Array<[number, number]> = [];
+        for (let i = 0; i < kk; i++) for (let j = i + 1; j < kk; j++) pairs.push([i, j]);
+        if (method === "sidak" || method === "bonferroni") {
+          // Adjust across the whole family of comparisons (all rows).
+          const alpha = opts.alpha ?? 0.05;
+          const tcrit =
+            method === "sidak" ? tInv(1 - (1 - Math.pow(1 - alpha, 1 / totalM)) / 2, dfRes) : tInv(1 - alpha / (2 * totalM), dfRes);
+          for (const [a, b] of pairs) {
+            const diff = fam.means[a] - fam.means[b];
+            const se = Math.sqrt(mse * (1 / fam.ns[a] + 1 / fam.ns[b]));
+            const t = diff / se;
+            const pu = tTwoTailed(t, dfRes);
+            const pAdj = method === "sidak" ? 1 - Math.pow(1 - pu, totalM) : Math.min(1, pu * totalM);
+            comparisons.push({
+              a,
+              b,
+              labelA: fam.labels[a],
+              labelB: fam.labels[b],
+              meanDiff: diff,
+              ciLower: diff - tcrit * se,
+              ciUpper: diff + tcrit * se,
+              statistic: Math.abs(t),
+              statLabel: "t",
+              df: dfRes,
+              pAdjusted: Math.min(1, pAdj),
+              pUnadjusted: pu,
+              significant: pAdj < alpha,
+              family: fam.name,
+              keyA: fam.keys[a],
+              keyB: fam.keys[b],
+            });
+          }
+        } else {
+          comparisons.push(
+            ...multipleComparisons(fam.means, fam.ns, mse, dfRes, fam.labels, method, { family: fam.name, keys: fam.keys, alpha: opts.alpha, control: 0 }),
+          );
+        }
+      }
+    } else if (compare === "columnMeans" || compare === "rowMeans") {
+      // Main-effect comparisons on marginal means
+      const byCol = compare === "columnMeans";
+      const L = byCol ? C : R;
+      const mm: number[] = [];
+      const nn: number[] = [];
+      for (let l = 0; l < L; l++) {
+        let s = 0;
+        let n = 0;
+        for (let i = 0; i < N; i++) if ((byCol ? ci[i] : ri[i]) === l) (s += ys[i]), n++;
+        mm.push(s / n);
+        nn.push(n);
+      }
+      comparisons = multipleComparisons(mm, nn, mse, dfRes, byCol ? colLabels : rowLabels, method, {
+        alpha: opts.alpha,
+        keys: Array.from({ length: L }, (_, l) => (byCol ? `*:${l}` : `${l}:*`)),
+      });
+    } else {
+      const mm: number[] = [];
+      const nn: number[] = [];
+      const lab: string[] = [];
+      const keys: string[] = [];
+      for (let r = 0; r < R; r++)
+        for (let c = 0; c < C; c++) {
+          mm.push(cellMeans[r][c]);
+          nn.push(cellNs[r][c]);
+          lab.push(`${rowLabels[r]}:${colLabels[c]}`);
+          keys.push(`${r}:${c}`);
+        }
+      comparisons = multipleComparisons(mm, nn, mse, dfRes, lab, method, { alpha: opts.alpha, keys });
+    }
+  }
+
+  return {
+    table: [interaction, rowFactor, columnFactor, residual],
+    interaction,
+    rowFactor,
+    columnFactor,
+    residual,
+    cellMeans,
+    cellNs,
+    cellSds,
+    mse,
+    dfResidual: dfRes,
+    comparisons,
+    balanced,
+  };
+}
+
+/** Repeated-measures one-way ANOVA (rows = subjects, columns = treatments). */
+export function repeatedMeasuresAnova(columns: ReadonlyArray<ReadonlyArray<number | null>>) {
+  const k = columns.length;
+  const nRows = Math.min(...columns.map((c) => c.length));
+  const rows: number[][] = [];
+  for (let i = 0; i < nRows; i++) {
+    const r = columns.map((c) => c[i]);
+    if (r.every((v) => v != null && Number.isFinite(v))) rows.push(r as number[]);
+  }
+  const n = rows.length;
+  const all = rows.flat();
+  const grand = mean(all);
+  const colMeans = Array.from({ length: k }, (_, j) => mean(rows.map((r) => r[j])));
+  const rowMeans = rows.map((r) => mean(r));
+  const ssTreat = n * sum(colMeans.map((m) => (m - grand) ** 2));
+  const ssSubj = k * sum(rowMeans.map((m) => (m - grand) ** 2));
+  const ssTot = sum(all.map((v) => (v - grand) ** 2));
+  const ssRes = ssTot - ssTreat - ssSubj;
+  const dfT = k - 1;
+  const dfS = n - 1;
+  const dfR = dfT * dfS;
+  const f = ssTreat / dfT / (ssRes / dfR);
+  return {
+    table: [
+      { source: "Treatment (between columns)", ss: ssTreat, df: dfT, ms: ssTreat / dfT, f, p: fSf(f, dfT, dfR) },
+      { source: "Individual (between rows)", ss: ssSubj, df: dfS, ms: ssSubj / dfS, f: ssSubj / dfS / (ssRes / dfR), p: fSf(ssSubj / dfS / (ssRes / dfR), dfS, dfR) },
+      { source: "Residual (random)", ss: ssRes, df: dfR, ms: ssRes / dfR },
+      { source: "Total", ss: ssTot, df: n * k - 1, ms: NaN },
+    ] as AnovaRow[],
+    f,
+    p: fSf(f, dfT, dfR),
+    mse: ssRes / dfR,
+    df: dfR,
+    colMeans,
+    n,
+  };
+}

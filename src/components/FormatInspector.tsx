@@ -1,0 +1,532 @@
+import React from "react";
+import { Asterisk, GripVertical, Trash2, Type } from "lucide-react";
+import { useStore, findTable } from "../store/project";
+import type { GraphKind, GraphSpec, LayoutSpec } from "../types";
+import { Check, NumberInput, Select, TextInput } from "./common";
+import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
+import { useGraphSelection } from "./GraphEditor";
+import { useReorder } from "./reorder";
+import { resolveStyle } from "../lib/styles";
+import { allowedGraphKinds, letter } from "../lib/factory";
+import { addPValueBrackets, autoArrangeLayout, changeGraphKind, moveDataset, relabelBrackets } from "../lib/actions";
+import { uid } from "../lib/ids";
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="insp-row">
+      <label>{label}</label>
+      {children}
+    </div>
+  );
+}
+
+type Tab = "graph" | "axes" | "data" | "annotate";
+
+export function GraphInspector({ graph }: { graph: GraphSpec }) {
+  const apply = useStore((s) => s.apply);
+  const project = useStore((s) => s.project);
+  const t = findTable(project, graph.tableId);
+  const [tab, setTab] = React.useState<Tab>("graph");
+  const [axisTab, setAxisTab] = React.useState<"y" | "x">("y");
+  const [ds, setDs] = React.useState(0);
+  const dsDrag = useReorder("inspector-ds", "y", (from, to) => {
+    const tb = graph.tableId;
+    moveDataset(tb, from, to);
+    setDs(to);
+  });
+  const ed = useGraphEdit(graph.id);
+  const selectEl = useGraphSelection((s) => s.set);
+  const f = graph.format;
+  const setKind = (k: GraphKind) => changeGraphKind(graph.id, k);
+  const isCategory = !["xy", "km"].includes(graph.kind);
+  const kinds = t ? allowedGraphKinds(t.kind) : [];
+
+  // Bracket targets for manual brackets
+  const targets: Array<{ value: string; label: string }> = [];
+  if (t) {
+    if (t.kind === "grouped" || t.kind === "contingency") {
+      const nRows = Math.max(1, t.rowTitles.filter((_, i) => i < t.nRows).length);
+      for (let r = 0; r < nRows; r++) t.datasets.forEach((d, i) => targets.push({ value: `${r}:${i}`, label: `${t.rowTitles[r] || `Row ${r + 1}`}: ${d.title}` }));
+    } else t.datasets.forEach((d, i) => targets.push({ value: String(i), label: `${letter(i)}: ${d.title}` }));
+  }
+  const [manA, setManA] = React.useState(targets[0]?.value ?? "0");
+  const [manB, setManB] = React.useState(targets[1]?.value ?? "1");
+  const [manLabel, setManLabel] = React.useState("*");
+
+  const TABS: Array<[Tab, string]> = [
+    ["graph", "Graph"],
+    ["axes", "Axes"],
+    ["data", "Data sets"],
+    ["annotate", "Annotate"],
+  ];
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 border-b border-sp-border bg-[#eef2f7] text-[11.5px]">
+        {TABS.map(([k, label]) => (
+          <button key={k} className={`flex-1 py-1.5 ${tab === k ? "border-b-2 border-sp-blue bg-white font-semibold text-sp-navy" : "text-[#4f6479] hover:bg-white/60"}`} onClick={() => setTab(k)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="flex-1 overflow-y-auto">
+        {tab === "graph" && (
+          <>
+            <div className="insp-section">
+              <div className="insp-title">Graph type</div>
+              <Select value={graph.kind} onChange={setKind} options={kinds.map((k) => ({ value: k.id, label: k.label }))} width="100%" />
+            </div>
+            <Sec title="Title">
+              <TitlePanel graph={graph} />
+            </Sec>
+            <KindOptions graph={graph} />
+            {!["km", "heatmap", "corrmatrix", "pie", "donut", "volcano", "qq", "histogram", "stacked", "stacked100"].includes(graph.kind) && (
+              <Sec title="Data appearance (all data sets)">
+                <Row label="Error bars">
+                  <Select
+                    value={f.errorBar}
+                    onChange={(v) => ed.setF({ errorBar: v })}
+                    options={[
+                      { value: "sd", label: "Mean ± SD" },
+                      { value: "sem", label: "Mean ± SEM" },
+                      { value: "ci", label: "Mean ± 95% CI" },
+                      { value: "iqr", label: "Median ± IQR" },
+                      { value: "range", label: "Range" },
+                      { value: "none", label: graph.kind === "xy" ? "None (plot each replicate)" : "None" },
+                    ]}
+                    width={150}
+                  />
+                </Row>
+                {graph.kind !== "xy" && graph.kind !== "contingencyBar" && (
+                  <>
+                    <Toggle label="Show individual points" checked={f.showPoints} onChange={(v) => ed.setF({ showPoints: v })} />
+                    <Row label="Point arrangement">
+                      <Select
+                        value={f.pointLayout}
+                        onChange={(v) => ed.setF({ pointLayout: v })}
+                        options={[
+                          { value: "aligned", label: "Aligned (swarm)" },
+                          { value: "jitter", label: "Jittered" },
+                          { value: "center", label: "Centered" },
+                        ]}
+                        width={130}
+                      />
+                    </Row>
+                  </>
+                )}
+                <Row label="Symbol size">
+                  <NumberInput value={f.pointSize} onChange={(v) => ed.setF({ pointSize: Math.max(1, Math.min(20, v)) })} width={58} step={0.5} />
+                </Row>
+                {isCategory && (
+                  <>
+                    <Row label="Fill">
+                      <Select
+                        value={f.barFill}
+                        onChange={(v) => ed.setF({ barFill: v })}
+                        options={[
+                          { value: "light", label: "Light tint" },
+                          { value: "solid", label: "Solid" },
+                          { value: "hollow", label: "Hollow" },
+                        ]}
+                        width={130}
+                      />
+                    </Row>
+                    <Row label="Bar / box width">
+                      <input type="range" min={0.2} max={1} step={0.05} value={f.barWidth} onChange={(e) => ed.setF({ barWidth: Number(e.target.value) })} className="w-[130px]" />
+                    </Row>
+                  </>
+                )}
+                {graph.kind === "box" && (
+                  <Row label="Whiskers">
+                    <Select
+                      value={f.boxWhiskers}
+                      onChange={(v) => ed.setF({ boxWhiskers: v })}
+                      options={[
+                        { value: "tukey", label: "Tukey (1.5 × IQR)" },
+                        { value: "minmax", label: "Min to Max" },
+                        { value: "p10p90", label: "10th–90th percentile" },
+                        { value: "p5p95", label: "5th–95th percentile" },
+                      ]}
+                      width={140}
+                    />
+                  </Row>
+                )}
+                {graph.kind === "xy" && (
+                  <>
+                    <Toggle label="Connecting line through means" checked={f.connectLine} onChange={(v) => ed.setF({ connectLine: v })} />
+                    <Toggle label="Show fitted curve / regression line" checked={f.showFit} onChange={(v) => ed.setF({ showFit: v })} />
+                    <Toggle label="Shade 95% confidence band" checked={f.showBand} onChange={(v) => ed.setF({ showBand: v })} />
+                  </>
+                )}
+              </Sec>
+            )}
+            {graph.kind === "km" && (
+              <Sec title="Survival curves">
+                <SurvivalPanel graph={graph} />
+              </Sec>
+            )}
+            <Sec title="Legend" defaultOpen={false}>
+              <LegendPanel graph={graph} />
+            </Sec>
+            <FramePanel graph={graph} />
+          </>
+        )}
+        {tab === "axes" && (
+          <>
+            <div className="flex gap-1 border-b border-[#dde4ec] px-2 py-1.5">
+              {(["y", "x"] as const).map((a) => (
+                <button key={a} className={`flex-1 rounded py-0.5 text-[11.5px] ${axisTab === a ? "bg-[#dbe6f3] font-semibold text-sp-navy" : "hover:bg-[#f0f4f9]"}`} onClick={() => setAxisTab(a)}>
+                  {a === "y" ? "Y axis (left)" : isCategory ? "X axis (groups)" : "X axis"}
+                </button>
+              ))}
+            </div>
+            <AxisPanel key={axisTab} graph={graph} which={axisTab} />
+          </>
+        )}
+        {tab === "data" && t && (
+          <>
+            <div className="border-b border-[#dde4ec] px-2 py-1.5">
+              {t.datasets.map((d, i) => {
+                const st = resolveStyle(graph, i, t.kind === "grouped" || graph.kind === "contingencyBar");
+                return (
+                  <button
+                    key={d.id}
+                    {...dsDrag.attrs(i)}
+                    onPointerDown={(e) => dsDrag.start(e, i)}
+                    title="Drag up or down to reorder (changes the order in the data table and on the graph)"
+                    className={`group flex w-full items-center gap-2 rounded px-1.5 py-0.5 text-left text-[11.5px] ${ds === i ? "bg-[#dbe6f3]" : "hover:bg-[#f0f4f9]"}`}
+                    style={dsDrag.indicator(i, t.datasets.length)}
+                    onClick={() => setDs(i)}
+                  >
+                    <GripVertical size={11} className="-mx-1 shrink-0 cursor-grab text-[#a3afbc] opacity-0 group-hover:opacity-100" />
+                    <span className="h-3 w-3 shrink-0 rounded-sm border border-black/20" style={{ background: st.color }} />
+                    <span className="truncate">
+                      {letter(i)}: {graph.datasetStyles?.[i]?.legendLabel ?? d.title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {ds < t.datasets.length && <DatasetPanel key={ds} graph={graph} table={t} ds={ds} onDsChange={setDs} />}
+          </>
+        )}
+        {tab === "annotate" && (
+          <>
+            <Sec title="Text on graph">
+              {(graph.annotations ?? []).map((a) => (
+                <div key={a.id} className="flex items-center gap-1 py-0.5 text-[11.5px]">
+                  <button className="flex-1 truncate rounded px-1 text-left hover:bg-[#f0f4f9]" onClick={() => selectEl(graph.id, { type: "annotation", id: a.id }, true)}>
+                    “{a.text}”
+                  </button>
+                  <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" onClick={() => ed.removeAnnotation(a.id)}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+              <button
+                className="btn mt-1 flex w-full items-center justify-center gap-1"
+                onClick={() => {
+                  const id = ed.addAnnotation({ y: 16 + (graph.annotations?.length ?? 0) * 18 });
+                  selectEl(graph.id, { type: "annotation", id }, true);
+                }}
+              >
+                <Type size={13} /> Add text
+              </button>
+            </Sec>
+            <Sec title="Significance brackets">
+              {!isCategory ? (
+                <div className="text-[11.5px] text-[#607d8b]">Brackets are available for column, grouped and contingency graphs.</div>
+              ) : (
+                <>
+                  <Row label="Label style">
+                    <Select
+                      value={f.pLabelStyle}
+                      onChange={(v) => {
+                        ed.setF({ pLabelStyle: v });
+                        setTimeout(() => relabelBrackets(graph.id), 0);
+                      }}
+                      options={[
+                        { value: "stars", label: "Asterisks (*, **, ns)" },
+                        { value: "exact", label: "Exact P (p = 0.0032)" },
+                      ]}
+                      width={150}
+                    />
+                  </Row>
+                  <button className="btn btn-primary mt-2 flex w-full items-center justify-center gap-1" onClick={() => addPValueBrackets(graph.id)}>
+                    <Asterisk size={13} /> Add P values from results
+                  </button>
+                  <button className="btn mt-1.5 w-full" onClick={() => addPValueBrackets(graph.id, true)}>
+                    Add significant comparisons only
+                  </button>
+                  <div className="mt-2 text-[10.5px] text-[#7a8796]">Click a bracket on the graph to change its line, label or position. Drag it up or down; press Delete to remove it.</div>
+                </>
+              )}
+            </Sec>
+            {isCategory && (
+              <Sec title="Bracket line & label style (all brackets)" defaultOpen={graph.brackets.length > 0}>
+                <div className="-mx-3">
+                  <BracketStylePanel graph={graph} />
+                </div>
+              </Sec>
+            )}
+            {isCategory && (
+              <Sec title={`Brackets on this graph (${graph.brackets.length})`}>
+                {graph.brackets.map((b) => (
+                  <div key={b.id} className="flex items-center gap-1 py-0.5 text-[11.5px]">
+                    <button className="flex-1 truncate text-left hover:underline" title="Format this bracket" onClick={() => selectEl(graph.id, { type: "bracket", id: b.id })}>
+                      {targets.find((x) => x.value === b.keyA)?.label ?? b.keyA} ↔ {targets.find((x) => x.value === b.keyB)?.label ?? b.keyB}
+                    </button>
+                    <input className="insp-input w-20" value={b.label} onFocus={(e) => e.target.select()} onChange={(e) => ed.setBracket(b.id, { label: e.target.value })} />
+                    <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" onClick={() => ed.removeBracket(b.id)}>
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+                {graph.brackets.length > 0 && (
+                  <button className="btn mt-1 w-full" onClick={() => apply((d) => void (d.graphs.find((g) => g.id === graph.id)!.brackets = []))}>
+                    Remove all
+                  </button>
+                )}
+                <div className="mt-3 text-[11px] font-semibold text-[#23405f]">Add a bracket manually</div>
+                <Select value={manA} onChange={setManA} options={targets} width="100%" className="mt-1" />
+                <Select value={manB} onChange={setManB} options={targets} width="100%" className="mt-1" />
+                <div className="mt-1 flex gap-1">
+                  <TextInput value={manLabel} onChange={setManLabel} width={80} />
+                  <button
+                    className="btn flex-1"
+                    onClick={() => manA !== manB && apply((d) => void d.graphs.find((g) => g.id === graph.id)!.brackets.push({ id: uid("br"), keyA: manA, keyB: manB, label: manLabel, dy: 0 }))}
+                  >
+                    Add bracket
+                  </button>
+                </div>
+              </Sec>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layout: LayoutSpec; selectedPanel: string | null; onSelectPanel: (id: string | null) => void }) {
+  const apply = useStore((s) => s.apply);
+  const project = useStore((s) => s.project);
+  const set = (patch: Partial<LayoutSpec>) => apply((d) => Object.assign(d.layouts.find((l) => l.id === layout.id)!, patch), `lay-${layout.id}-${Object.keys(patch).join()}`);
+  const panel = layout.panels.find((p) => p.id === selectedPanel);
+  return (
+    <div className="h-full overflow-y-auto">
+      <div className="insp-section">
+        <div className="insp-title">Page</div>
+        <Row label="Size">
+          <Select
+            value={layout.page}
+            onChange={(v) => set({ page: v })}
+            options={[
+              { value: "letter", label: "US Letter (8.5 × 11 in)" },
+              { value: "a4", label: "A4 (210 × 297 mm)" },
+            ]}
+            width={160}
+          />
+        </Row>
+        <Row label="Orientation">
+          <Select
+            value={layout.orientation}
+            onChange={(v) => set({ orientation: v })}
+            options={[
+              { value: "portrait", label: "Portrait" },
+              { value: "landscape", label: "Landscape" },
+            ]}
+            width={160}
+          />
+        </Row>
+      </div>
+      <div className="insp-section">
+        <div className="insp-title">Panel labels</div>
+        <Check label="Show panel labels (A, B, C, D…)" checked={layout.showLabels} onChange={(v) => set({ showLabels: v })} />
+        <Row label="Label size (pt)">
+          <NumberInput value={layout.labelSize} onChange={(v) => set({ labelSize: Math.max(6, Math.min(48, v)) })} width={58} />
+        </Row>
+        <Row label="Label font">
+          <Select value={layout.labelFont} onChange={(v) => set({ labelFont: v })} options={["Arial", "Helvetica", "Times New Roman"].map((x) => ({ value: x, label: x }))} width={130} />
+        </Row>
+      </div>
+      <div className="insp-section">
+        <div className="insp-title">Graphs on this page</div>
+        <button className="btn btn-primary w-full" onClick={() => useStore.getState().setDialog({ kind: "layoutGraphs", layoutId: layout.id, preselect: [] })}>
+          Add graphs…
+        </button>
+        <button className="btn mt-1.5 w-full" onClick={() => autoArrangeLayout(layout.id)}>
+          Auto-arrange in grid
+        </button>
+      </div>
+      {panel && (
+        <div className="insp-section">
+          <div className="insp-title">Selected panel ({letter(layout.panels.indexOf(panel))})</div>
+          <div className="mb-1 truncate text-[11.5px]">{project.graphs.find((g) => g.id === panel.graphId)?.name}</div>
+          {(["x", "y", "w", "h"] as const).map((k) => (
+            <Row key={k} label={{ x: "Left (pt)", y: "Top (pt)", w: "Width (pt)", h: "Height (pt)" }[k]}>
+              <NumberInput
+                value={Math.round(panel[k] * 10) / 10}
+                onChange={(v) => apply((d) => void (d.layouts.find((l) => l.id === layout.id)!.panels.find((p) => p.id === panel.id)![k] = v), `pn-${panel.id}-${k}`)}
+                width={70}
+              />
+            </Row>
+          ))}
+          <button
+            className="btn mt-1 w-full"
+            onClick={() => {
+              apply((d) => {
+                const l = d.layouts.find((x) => x.id === layout.id)!;
+                l.panels = l.panels.filter((p) => p.id !== panel.id);
+              });
+              onSelectPanel(null);
+            }}
+          >
+            Remove panel from page
+          </button>
+        </div>
+      )}
+      <div className="px-3 py-2 text-[10.5px] text-[#7a8796]">Drag panels to move them; drag the corner handle to resize. Panels snap to page margins, centre and other panels’ edges.</div>
+    </div>
+  );
+}
+
+
+/** Options specific to the newer graph types. */
+function KindOptions({ graph }: { graph: GraphSpec }) {
+  const ed = useGraphEdit(graph.id);
+  const f = graph.format;
+  switch (graph.kind) {
+    case "histogram":
+      return (
+        <Sec title="Histogram">
+          <Row label="Bin width">
+            <input
+              className="w-[90px] rounded border border-sp-border px-1.5 py-0.5 text-[12px]"
+              placeholder="Automatic"
+              defaultValue={f.binWidth ?? ""}
+              onBlur={(e) => {
+                const v = Number(e.target.value);
+                ed.setF({ binWidth: e.target.value.trim() && v > 0 ? v : null });
+              }}
+            />
+          </Row>
+          <Row label="Y axis shows">
+            <Select
+              value={f.histRelative ?? "count"}
+              onChange={(v) => ed.setF({ histRelative: v })}
+              options={[
+                { value: "count", label: "Number of values" },
+                { value: "percent", label: "Percent" },
+                { value: "fraction", label: "Fraction" },
+              ]}
+              width={140}
+            />
+          </Row>
+          <Toggle label="Cumulative distribution" checked={!!f.histCumulative} onChange={(v) => ed.setF({ histCumulative: v })} />
+          <Row label="Bar width">
+            <span className="text-[11px] text-[#607d8b]">Bars fill each bin</span>
+          </Row>
+        </Sec>
+      );
+    case "heatmap":
+    case "corrmatrix":
+      return (
+        <Sec title="Heat map">
+          <Row label="Color scale">
+            <Select
+              value={f.heatPalette ?? "viridis"}
+              onChange={(v) => ed.setF({ heatPalette: v })}
+              options={[
+                { value: "viridis", label: "Viridis" },
+                { value: "magma", label: "Magma" },
+                { value: "blueRed", label: "Blue–white–red" },
+                { value: "whiteRed", label: "White–red" },
+                { value: "grayscale", label: "Grayscale" },
+              ]}
+              width={140}
+            />
+          </Row>
+          <Toggle label="Show values in cells" checked={!!f.heatShowValues} onChange={(v) => ed.setF({ heatShowValues: v })} />
+        </Sec>
+      );
+    case "pie":
+    case "donut":
+      return (
+        <Sec title="Slices">
+          <Row label="Slice labels">
+            <Select
+              value={f.pieLabels ?? "percent"}
+              onChange={(v) => ed.setF({ pieLabels: v })}
+              options={[
+                { value: "percent", label: "Percent" },
+                { value: "value", label: "Value" },
+                { value: "label", label: "Data set name" },
+                { value: "none", label: "None" },
+              ]}
+              width={140}
+            />
+          </Row>
+          <Row label="Fill">
+            <Select
+              value={f.barFill}
+              onChange={(v) => ed.setF({ barFill: v })}
+              options={[
+                { value: "solid", label: "Solid" },
+                { value: "light", label: "Light tint" },
+                { value: "hollow", label: "Hollow" },
+              ]}
+              width={140}
+            />
+          </Row>
+        </Sec>
+      );
+    case "volcano":
+      return (
+        <Sec title="Volcano plot">
+          <div className="mb-1 text-[11px] text-[#607d8b]">Compares data set B with A at every row (unpaired t test). Points above both thresholds are colored like data sets A (up) and B (down).</div>
+          <Row label="P value threshold">
+            <NumberInput value={f.volcanoP ?? 0.05} onChange={(v) => ed.setF({ volcanoP: Math.max(1e-12, Math.min(1, v)) })} step={0.01} width={70} />
+          </Row>
+          <Row label="|Difference| threshold">
+            <NumberInput value={f.volcanoDiff ?? 0} onChange={(v) => ed.setF({ volcanoDiff: Math.max(0, v) })} step={0.5} width={70} />
+          </Row>
+          <Row label="Symbol size">
+            <NumberInput value={f.pointSize} onChange={(v) => ed.setF({ pointSize: Math.max(1, Math.min(20, v)) })} width={58} step={0.5} />
+          </Row>
+        </Sec>
+      );
+    case "qq":
+      return (
+        <Sec title="QQ plot">
+          <div className="mb-1 text-[11px] text-[#607d8b]">Points fall on the dashed line of identity when data are sampled from a Gaussian distribution.</div>
+          <Row label="Symbol size">
+            <NumberInput value={f.pointSize} onChange={(v) => ed.setF({ pointSize: Math.max(1, Math.min(20, v)) })} width={58} step={0.5} />
+          </Row>
+        </Sec>
+      );
+    case "stacked":
+    case "stacked100":
+      return (
+        <Sec title="Stacked bars">
+          <Row label="Fill">
+            <Select
+              value={f.barFill}
+              onChange={(v) => ed.setF({ barFill: v })}
+              options={[
+                { value: "solid", label: "Solid" },
+                { value: "light", label: "Light tint" },
+                { value: "hollow", label: "Hollow" },
+              ]}
+              width={130}
+            />
+          </Row>
+          <Row label="Bar width">
+            <input type="range" min={0.2} max={1} step={0.05} value={f.barWidth} onChange={(e) => ed.setF({ barWidth: Number(e.target.value) })} className="w-[130px]" />
+          </Row>
+        </Sec>
+      );
+    default:
+      return null;
+  }
+}

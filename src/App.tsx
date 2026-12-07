@@ -1,0 +1,220 @@
+import React from "react";
+import { useStore, findTable, findGraph, findLayout, findAnalysis, findInfo } from "./store/project";
+import { Ribbon } from "./components/Ribbon";
+import { Navigator } from "./components/Navigator";
+import { DataGrid } from "./components/DataGrid";
+import { ResultsView, InfoView } from "./components/ResultsView";
+import { GraphEditor } from "./components/GraphEditor";
+import { GraphInspector, LayoutInspector } from "./components/FormatInspector";
+import { LayoutView } from "./components/LayoutView";
+import { WelcomeModal } from "./components/WelcomeModal";
+import { AnalyzeDialog } from "./components/AnalyzeDialog";
+import { ImportDialog, TransformDialog } from "./components/SmallDialogs";
+import { newProject, openProject, saveProject } from "./lib/actions";
+import { installNativeHandlers, runCommand } from "./lib/commands";
+import { installAutosave } from "./lib/autosave";
+import { LayoutGraphsDialog, UniformDialog } from "./components/GraphDialogs";
+import { SettingsDialog } from "./components/SettingsDialog";
+import { getSettings, installSettings } from "./lib/settings";
+import { PromptDialog, RecentDialog, SeriesDialog, ShortcutsDialog } from "./components/MoreDialogs";
+import { isTauri } from "@tauri-apps/api/core";
+
+function Toasts() {
+  const [msgs, setMsgs] = React.useState<Array<{ id: number; text: string }>>([]);
+  React.useEffect(() => {
+    const h = (e: Event) => {
+      const id = Date.now() + Math.random();
+      setMsgs((m) => [...m, { id, text: (e as CustomEvent<string>).detail }]);
+      setTimeout(() => setMsgs((m) => m.filter((x) => x.id !== id)), 4200);
+    };
+    window.addEventListener("op-toast", h);
+    return () => window.removeEventListener("op-toast", h);
+  }, []);
+  return (
+    <div className="pointer-events-none fixed bottom-8 left-1/2 z-[60] flex -translate-x-1/2 flex-col items-center gap-2">
+      {msgs.map((m) => (
+        <div key={m.id} className="max-w-[640px] truncate rounded-md bg-[#1d2733]/90 px-4 py-2 text-[12.5px] text-white shadow-lg">
+          {m.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function App() {
+  const project = useStore((s) => s.project);
+  const selection = useStore((s) => s.selection);
+  const dialog = useStore((s) => s.dialog);
+  const inspectorOpen = useStore((s) => s.inspectorOpen);
+  const navigatorOpen = useStore((s) => s.navigatorOpen);
+  const toolbarOpen = useStore((s) => s.toolbarOpen);
+  const dirty = useStore((s) => s.dirty);
+  const filePath = useStore((s) => s.filePath);
+  const [panel, setPanel] = React.useState<string | null>(null);
+
+  // Global keyboard shortcuts
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const el = document.activeElement as HTMLElement | null;
+      const inText = !!el && !el.dataset.gridClipboard && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
+      const k = e.key.toLowerCase();
+      if (k === "z" && !inText) {
+        e.preventDefault();
+        if (e.shiftKey) useStore.getState().redo();
+        else useStore.getState().undo();
+      } else if (k === "y" && !inText) {
+        e.preventDefault();
+        useStore.getState().redo();
+      } else if (k === "s") {
+        e.preventDefault();
+        saveProject(e.shiftKey);
+      } else if (k === "o") {
+        e.preventDefault();
+        openProject();
+      } else if (k === ",") {
+        e.preventDefault();
+        runCommand("settings");
+      } else if (k === "n") {
+        e.preventDefault();
+        newProject();
+      } else if (!isTauri()) {
+        // In the browser there is no native menu bar: map its shortcuts here.
+        const map: Record<string, string> = { e: "exclude", d: "duplicate_sheet", "]": "font_larger", "[": "font_smaller", "=": "zoom_in", "-": "zoom_out", "0": "zoom_actual" };
+        const cmd = e.shiftKey ? ({ a: "analyze", f: "format_graph", v: "paste_transpose", g: "new_graph", l: "new_layout", t: "new_table" } as Record<string, string>)[k] : map[k];
+        if (cmd && !(inText && (k === "v" || k === "e"))) {
+          e.preventDefault();
+          runCommand(cmd);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // ⌘C on a graph / layout copies it as a vector picture; block the WebView's
+  // built-in context menu (its "Reload" item would wipe the session) and ⌘R reload.
+  React.useEffect(() => {
+    const editable = (el: EventTarget | null) => {
+      const h = el as HTMLElement | null;
+      return !!h && (h.tagName === "INPUT" || h.tagName === "TEXTAREA" || h.isContentEditable);
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      const sel = useStore.getState().selection;
+      if (!sel || (sel.type !== "graph" && sel.type !== "layout")) return;
+      if (editable(document.activeElement) || (window.getSelection()?.toString() ?? "") !== "") return;
+      if (useStore.getState().dialog) return;
+      e.preventDefault();
+      import("./lib/actions").then((m) => m.copyGraphics());
+    };
+    const onContext = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      if (editable(e.target)) return;
+      e.preventDefault();
+    };
+    const onReload = (e: KeyboardEvent) => {
+      if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r") || e.key === "F5") e.preventDefault();
+    };
+    document.addEventListener("copy", onCopy);
+    window.addEventListener("contextmenu", onContext);
+    window.addEventListener("keydown", onReload, true);
+    return () => {
+      document.removeEventListener("copy", onCopy);
+      window.removeEventListener("contextmenu", onContext);
+      window.removeEventListener("keydown", onReload, true);
+    };
+  }, []);
+
+  React.useEffect(() => installAutosave(), []);
+  React.useEffect(() => {
+    installSettings();
+    if (!getSettings().showWelcome && useStore.getState().dialog?.kind === "welcome" && !useStore.getState().project.tables.length) useStore.getState().setDialog(null);
+  }, []);
+
+  React.useEffect(() => {
+    installNativeHandlers();
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!isTauri() && useStore.getState().dirty) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  React.useEffect(() => {
+    const name = filePath ? filePath.split("/").pop() : project.name;
+    const title = `${dirty ? "• " : ""}${name} — Finch`;
+    document.title = title;
+    if (isTauri()) import("@tauri-apps/api/window").then((w) => w.getCurrentWindow().setTitle(title)).catch(() => {});
+  }, [dirty, filePath, project.name]);
+
+  let main: React.ReactNode = null;
+  let inspector: React.ReactNode = null;
+  if (selection?.type === "table") {
+    const t = findTable(project, selection.id);
+    if (t) main = <DataGrid table={t} />;
+    const g = project.graphs.find((x) => x.tableId === selection.id);
+    if (g) inspector = <GraphInspector key={g.id} graph={g} />;
+  } else if (selection?.type === "graph") {
+    const g = findGraph(project, selection.id);
+    if (g) {
+      main = <GraphEditor graph={g} />;
+      inspector = <GraphInspector key={g.id} graph={g} />;
+    }
+  } else if (selection?.type === "analysis") {
+    const a = findAnalysis(project, selection.id);
+    if (a) main = <ResultsView analysis={a} />;
+  } else if (selection?.type === "info") {
+    const i = findInfo(project, selection.id);
+    if (i) main = <InfoView info={i} />;
+  } else if (selection?.type === "layout") {
+    const l = findLayout(project, selection.id);
+    if (l) {
+      main = <LayoutView layout={l} selectedPanel={panel} onSelectPanel={setPanel} />;
+      inspector = <LayoutInspector layout={l} selectedPanel={panel} onSelectPanel={setPanel} />;
+    }
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      {toolbarOpen && <Ribbon />}
+      <div className="flex min-h-0 flex-1">
+        {navigatorOpen && <Navigator />}
+        <div className="min-w-0 flex-1 bg-white">
+          {main ?? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-[#7a8796]">
+              <div className="text-[15px]">No sheet selected</div>
+              <button className="btn btn-primary" onClick={() => useStore.getState().setDialog({ kind: "welcome" })}>
+                Create a data table…
+              </button>
+            </div>
+          )}
+        </div>
+        {inspectorOpen && inspector && (
+          <div className="w-[268px] shrink-0 border-l border-sp-border bg-[#fafbfd]">
+            {selection?.type === "table" && <div className="border-b border-sp-border bg-[#e9eef5] px-3 py-1 text-[10.5px] text-[#4f6479]">Formatting the linked graph</div>}
+            <div className={selection?.type === "table" ? "h-[calc(100%-22px)]" : "h-full"}>{inspector}</div>
+          </div>
+        )}
+      </div>
+      <div className="flex h-[22px] shrink-0 items-center gap-4 border-t border-sp-border bg-[#e9eef5] px-3 text-[10.5px] text-[#4f6479]">
+        <span>{filePath ?? "Unsaved project"}</span>
+        <span>
+          {project.tables.length} tables · {project.analyses.length} results · {project.graphs.length} graphs · {project.layouts.length} layouts
+        </span>
+        <span className="ml-auto">Click a graph element to format it · ⌘Z undo · ⌘S save · Help ▸ Keyboard Shortcuts</span>
+      </div>
+      {dialog?.kind === "welcome" && <WelcomeModal />}
+      {dialog?.kind === "analyze" && <AnalyzeDialog tableId={dialog.tableId} preset={dialog.preset} editId={dialog.editId} />}
+      {dialog?.kind === "transform" && <TransformDialog tableId={dialog.tableId} />}
+      {dialog?.kind === "import" && dialog.rows && <ImportDialog rows={dialog.rows} fileName={dialog.fileName} />}
+      {dialog?.kind === "recent" && <RecentDialog />}
+      {dialog?.kind === "shortcuts" && <ShortcutsDialog />}
+      {dialog?.kind === "series" && <SeriesDialog tableId={dialog.tableId} />}
+      {dialog?.kind === "layoutGraphs" && <LayoutGraphsDialog layoutId={dialog.layoutId} preselect={dialog.preselect} />}
+      {dialog?.kind === "settings" && <SettingsDialog />}
+      {dialog?.kind === "uniform" && <UniformDialog graphIds={dialog.graphIds} sourceId={dialog.sourceId} />}
+      {dialog?.kind === "prompt" && <PromptDialog title={dialog.title} label={dialog.label} value={dialog.value} onOk={dialog.onOk} />}
+      <Toasts />
+    </div>
+  );
+}

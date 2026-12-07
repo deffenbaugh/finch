@@ -1,0 +1,344 @@
+import type { AnalysisSpec, Project } from "../types";
+import { newGraph, newInfo, newTable } from "./factory";
+import { uid } from "./ids";
+import { emptyProject } from "../store/project";
+
+/** Deterministic PRNG (mulberry32) + Box–Muller normal deviates. */
+function rng(seed: number) {
+  let a = seed >>> 0;
+  const uniform = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const normal = (mu = 0, sigma = 1) => {
+    const u = Math.max(uniform(), 1e-12);
+    const v = uniform();
+    return mu + sigma * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  };
+  return { uniform, normal };
+}
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+export type SampleId = "doseResponse" | "twoWay" | "paired" | "survival" | "groups" | "cytokines" | "subsets" | "nested" | "timecourse" | "biomarker" | "cohort";
+
+export const SAMPLES: Array<{ id: SampleId; title: string; description: string }> = [
+  { id: "doseResponse", title: "Dose-response: IC50 curve", description: "log[inhibitor] vs. % response, triplicates, fit with a 4-parameter logistic model." },
+  { id: "twoWay", title: "Two-way ANOVA: Drug × Genotype", description: "Grouped bar + dot plot with Šídák multiple comparisons." },
+  { id: "paired", title: "Paired: Before / After treatment", description: "Matched subjects, paired t test, before-after line plot." },
+  { id: "survival", title: "Kaplan-Meier survival", description: "Two treatment arms with censored subjects, log-rank test." },
+  { id: "groups", title: "Three groups: normality, outliers, ANOVA", description: "Column data with one aberrant value: normality tests, ROUT outliers, one-way ANOVA, QQ plot." },
+  { id: "cytokines", title: "Cytokine panel: row-by-row t tests", description: "20 analytes × 2 conditions: a t test per analyte with FDR and a volcano plot." },
+  { id: "nested", title: "Nested: cells within mice", description: "Technical replicates (cells) nested in biological replicates (mice): nested comparison and a SuperPlot." },
+  { id: "timecourse", title: "Tumor growth: mixed-effects model", description: "Mice followed over time with missing measurements: two-way repeated measures via a mixed model." },
+  { id: "biomarker", title: "Biomarker: ROC curve", description: "Marker levels in controls vs. patients: ROC curve, AUC and cutoffs." },
+  { id: "cohort", title: "Patient cohort: multiple regression", description: "Multiple variables table (one row per patient): multiple linear and logistic regression, Cox regression with covariates and a correlation matrix." },
+  { id: "subsets", title: "Immune subsets: stacked bars", description: "Percent of CD45⁺ cells per sample as 100% stacked bars and a heat map." },
+];
+
+function analysis(tableId: string, type: AnalysisSpec["type"], name: string, options: AnalysisSpec["options"]): AnalysisSpec {
+  return { id: uid("an"), name, tableId, type, options };
+}
+
+export function buildSample(id: SampleId): Project {
+  const p = emptyProject();
+  const info = newInfo("Project info");
+  p.infos = [info];
+  switch (id) {
+    case "doseResponse": {
+      p.name = "Dose-response IC50";
+      const R = rng(11);
+      const xs = [-10, -9.5, -9, -8.5, -8, -7.5, -7, -6.5, -6, -5.5, -5, -4.5];
+      const t = newTable("xy", { name: "Inhibition assay", replicates: 3, datasets: 2, rows: xs.length });
+      t.xTitle = "log[Inhibitor], M";
+      t.x = [...xs];
+      t.datasets[0].title = "Compound 1";
+      t.datasets[1].title = "Compound 2";
+      const curve = (x: number, ic50: number, hill: number) => 4 + (100 - 4) / (1 + Math.pow(10, (x - ic50) * hill));
+      t.datasets[0].values = [0, 1, 2].map(() => xs.map((x) => r2(curve(x, -7.4, 1.0) + R.normal(0, 3.5))));
+      t.datasets[1].values = [0, 1, 2].map(() => xs.map((x) => r2(curve(x, -6.2, 1.3) + R.normal(0, 3.5))));
+      p.tables.push(t);
+      const fit = analysis(t.id, "nonlin", "Nonlin fit of Inhibition assay", { datasets: [0, 1], model: "log_inhibitor_4pl", interpolate: true, unknowns: "50, 25, 75", compareParam: "LogIC50" });
+      p.analyses.push(fit);
+      const g = newGraph(t, "xy", "IC50 curves");
+      g.format.yAxis.title = "% Response";
+      g.format.xAxis.title = "log[Inhibitor], M";
+      g.format.errorBar = "sem";
+      g.format.width = 300;
+      p.graphs.push(g);
+      const res = newGraph(t, "residuals", "Residuals");
+      res.format.width = 300;
+      p.graphs.push(res);
+      info.title = "Inhibitor potency screen";
+      info.protocol = "Cells treated for 24 h with serial half-log dilutions; viability normalized to vehicle (100%) and full kill (0%).";
+      break;
+    }
+    case "twoWay": {
+      p.name = "Drug × Genotype";
+      const R = rng(23);
+      const t = newTable("grouped", { name: "Drug × Genotype", replicates: 6, datasets: 2, rows: 3 });
+      t.rowTitles = ["Vehicle", "Drug A", "Drug B"];
+      t.datasets[0].title = "Wild type";
+      t.datasets[1].title = "Knockout";
+      const mu = [
+        [20, 22],
+        [34, 24],
+        [45, 27],
+      ];
+      t.datasets.forEach((d, c) => (d.values = Array.from({ length: 6 }, () => mu.map((row) => r2(row[c] + R.normal(0, 4.5))))));
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "twoway", "2way ANOVA of Drug × Genotype", { postHoc: "sidak", compare: "withinRows" }));
+      const g = newGraph(t, "bar", "Drug × Genotype");
+      g.format.yAxis.title = "Expression (AU)";
+      g.format.palette = "colorblind";
+      g.format.errorBar = "sem";
+      g.format.width = 320;
+      p.graphs.push(g);
+      info.title = "Genotype-dependent drug response";
+      info.protocol = "n = 6 mice per group. Two-way ANOVA with Šídák's multiple comparisons (genotype within each treatment).";
+      break;
+    }
+    case "paired": {
+      p.name = "Before / After";
+      const R = rng(5);
+      const t = newTable("column", { name: "Blood pressure", datasets: 2, rows: 10 });
+      t.datasets[0].title = "Before";
+      t.datasets[1].title = "After";
+      const before = Array.from({ length: 10 }, () => r2(R.normal(148, 10)));
+      t.datasets[0].values = [before];
+      t.datasets[1].values = [before.map((b) => r2(b - 11 + R.normal(0, 6)))];
+      t.rowTitles = Array.from({ length: 10 }, (_, i) => `Subject ${i + 1}`);
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "ttest", "Paired t test of Blood pressure", { a: 0, b: 1, paired: true, welch: false, tails: "two" }));
+      const g = newGraph(t, "beforeAfter", "Before-after");
+      g.format.yAxis.title = "Systolic BP (mmHg)";
+      g.format.width = 160;
+      g.format.showLegend = false;
+      p.graphs.push(g);
+      info.title = "Antihypertensive pilot";
+      info.protocol = "Systolic pressure measured before and 4 weeks after treatment in the same 10 subjects.";
+      break;
+    }
+    case "survival": {
+      p.name = "Kaplan-Meier survival";
+      const R = rng(99);
+      const t = newTable("survival", { name: "Survival study", datasets: 2, rows: 30 });
+      t.xTitle = "Days elapsed";
+      t.datasets[0].title = "Control";
+      t.datasets[1].title = "Treated";
+      t.x = [];
+      t.datasets[0].values = [[]];
+      t.datasets[1].values = [[]];
+      const add = (group: number, scale: number) => {
+        for (let i = 0; i < 15; i++) {
+          const ev = -Math.log(Math.max(R.uniform(), 1e-9)) * scale;
+          const cens = R.uniform() < 0.3 ? 15 + R.uniform() * 100 : Infinity;
+          const time = Math.max(1, Math.round(Math.min(ev, cens, 120)));
+          const event = ev <= cens && ev <= 120 ? 1 : 0;
+          t.x.push(time);
+          t.datasets[group].values[0].push(event);
+          t.datasets[1 - group].values[0].push(null);
+        }
+      };
+      add(0, 28);
+      add(1, 110);
+      t.nRows = t.x.length;
+      t.rowTitles = new Array(t.nRows).fill("");
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "survival", "Survival of Survival study", {}));
+      p.analyses.push(analysis(t.id, "cox", "Cox regression of Survival study", { control: 0 }));
+      const g = newGraph(t, "km", "Survival curves");
+      g.format.xAxis.title = "Days elapsed";
+      g.format.yAxis.title = "Percent survival";
+      g.format.xAxis.auto = false;
+      g.format.xAxis.min = 0;
+      g.format.xAxis.max = 120;
+      g.format.xAxis.major = 20;
+      p.graphs.push(g);
+      info.title = "Survival following treatment";
+      info.protocol = "Event = death (1); subjects lost to follow-up or alive at study end are censored (0).";
+      break;
+    }
+    case "groups": {
+      p.name = "Three groups";
+      const R = rng(31);
+      const t = newTable("column", { name: "Tumor volume", datasets: 3, rows: 12 });
+      ["Vehicle", "Low dose", "High dose"].forEach((n, i) => (t.datasets[i].title = n));
+      const mus = [520, 430, 310];
+      t.datasets.forEach((d, i) => (d.values = [Array.from({ length: 12 }, () => Math.round(R.normal(mus[i], 60)))]));
+      t.datasets[1].values[0][7] = 1180; // an aberrant measurement
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "normality", "Normality of Tumor volume", { datasets: [0, 1, 2], lognormal: false }));
+      p.analyses.push(analysis(t.id, "outliers", "ROUT outliers of Tumor volume", { datasets: [0, 1, 2], outlierMethod: "rout", outlierQ: 1 }));
+      p.analyses.push(analysis(t.id, "oneway", "1way ANOVA of Tumor volume", { datasets: [0, 1, 2], postHoc: "dunnett", control: 0 }));
+      const g = newGraph(t, "scatter", "Tumor volume");
+      g.format.yAxis.title = "Tumor volume (mm³)";
+      p.graphs.push(g);
+      const q = newGraph(t, "qq", "QQ plot");
+      p.graphs.push(q);
+      info.title = "Dose finding";
+      info.protocol = "Tumor volume at day 21, n = 12 mice per group. One reading in the low-dose group is suspect (caliper error).";
+      break;
+    }
+    case "cytokines": {
+      p.name = "Cytokine panel";
+      const R = rng(77);
+      const names = ["IL-1β", "IL-2", "IL-4", "IL-5", "IL-6", "IL-8", "IL-10", "IL-12p70", "IL-13", "IL-17A", "IFN-γ", "TNF-α", "GM-CSF", "CCL2", "CCL3", "CCL4", "CXCL10", "VEGF", "TGF-β1", "IL-1RA"];
+      const t = newTable("grouped", { name: "Cytokines (log2 pg/mL)", replicates: 4, datasets: 2, rows: names.length });
+      t.rowTitles = [...names];
+      t.datasets[0].title = "Control";
+      t.datasets[1].title = "Stimulated";
+      const base = names.map(() => 4 + R.uniform() * 6);
+      const effect = names.map((_, i) => ([1, 4, 5, 10, 11, 16].includes(i) ? 1.5 + R.uniform() * 2 : i === 6 ? -1.6 : 0));
+      t.datasets[0].values = Array.from({ length: 4 }, () => base.map((b) => r2(b + R.normal(0, 0.45))));
+      t.datasets[1].values = Array.from({ length: 4 }, () => base.map((b, i) => r2(b + effect[i] + R.normal(0, 0.45))));
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "multiplet", "Row-by-row t tests of Cytokines", { a: 0, b: 1, mtTest: "ttest", fdr: "bky", fdrQ: 1 }));
+      const g = newGraph(t, "volcano", "Volcano plot");
+      g.format.volcanoDiff = 1;
+      g.format.palette = "set1";
+      p.graphs.push(g);
+      info.title = "Whole-blood stimulation";
+      info.protocol = "Multiplex bead assay, 4 donors per condition; values are log2(pg/mL).";
+      break;
+    }
+    case "nested": {
+      p.name = "Cells within mice";
+      const R = rng(8);
+      const t = newTable("nested", { name: "Mitochondrial area", replicates: 4, datasets: 2, rows: 8 });
+      t.datasets[0].title = "Vehicle";
+      t.datasets[1].title = "Drug";
+      t.datasets.forEach((d, g) => {
+        d.values = Array.from({ length: 4 }, (_, m) => {
+          const mouse = (g ? 13.5 : 11) + R.normal(0, 1.6);
+          const nCells = 5 + ((m * 3 + g) % 4);
+          return Array.from({ length: 8 }, (_, r) => (r < nCells ? r2(mouse + R.normal(0, 1.2)) : null));
+        });
+      });
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "nested", "Nested comparison of Mitochondrial area", { datasets: [0, 1], postHoc: "tukey" }));
+      const g = newGraph(t, "superplot", "SuperPlot");
+      g.format.yAxis.title = "Mitochondrial area (µm²)";
+      g.format.errorBar = "sem";
+      p.graphs.push(g);
+      const g2 = newGraph(t, "nestedScatter", "Nested scatter");
+      g2.format.yAxis.title = "Mitochondrial area (µm²)";
+      p.graphs.push(g2);
+      info.title = "Pseudoreplication-safe comparison";
+      info.protocol = "Each subcolumn is one mouse (n = 4 per group); rows are individual cells imaged from that mouse.";
+      break;
+    }
+    case "timecourse": {
+      p.name = "Tumor growth";
+      const R = rng(12);
+      const days = ["Day 0", "Day 4", "Day 8", "Day 12", "Day 16"];
+      const t = newTable("grouped", { name: "Tumor volume over time", replicates: 6, datasets: 2, rows: days.length });
+      t.rowTitles = [...days];
+      t.datasets[0].title = "Vehicle";
+      t.datasets[1].title = "Treated";
+      t.datasets.forEach((d, g) => {
+        d.values = Array.from({ length: 6 }, () => {
+          const u = R.normal(0, 18);
+          return days.map((_, r) => r2(Math.max(0, 60 + u + r * (g ? 28 : 55) + R.normal(0, 14))));
+        });
+      });
+      // a few missed measurements
+      t.datasets[0].values[2][3] = null;
+      t.datasets[1].values[4][4] = null;
+      t.datasets[1].values[0][2] = null;
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "twoway", "Mixed-effects analysis of Tumor volume", { repeated: true, postHoc: "sidak", compare: "withinRows" }));
+      const g = newGraph(t, "scatter", "Tumor growth");
+      g.format.yAxis.title = "Tumor volume (mm³)";
+      g.format.errorBar = "sem";
+      g.format.palette = "colorblind";
+      p.graphs.push(g);
+      info.title = "Tumor growth inhibition";
+      info.protocol = "Six mice per group measured every 4 days (each subcolumn is one mouse). Three measurements were missed; the mixed-effects model uses all remaining data.";
+      break;
+    }
+    case "biomarker": {
+      p.name = "Biomarker ROC";
+      const R = rng(19);
+      const t = newTable("column", { name: "Serum marker", datasets: 2, rows: 30 });
+      t.datasets[0].title = "Controls";
+      t.datasets[1].title = "Patients";
+      t.datasets[0].values = [Array.from({ length: 30 }, () => r2(Math.exp(R.normal(2.0, 0.35))))];
+      t.datasets[1].values = [Array.from({ length: 30 }, (_, i) => (i < 26 ? r2(Math.exp(R.normal(2.55, 0.4))) : null))];
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "roc", "ROC of Serum marker", { a: 0, b: 1 }));
+      const g = newGraph(t, "roc", "ROC curve");
+      p.graphs.push(g);
+      const g2 = newGraph(t, "scatter", "Marker levels");
+      g2.format.yAxis.title = "Marker (ng/mL)";
+      p.graphs.push(g2);
+      info.title = "Diagnostic accuracy";
+      info.protocol = "Serum marker in 30 healthy controls and 26 patients.";
+      break;
+    }
+    case "cohort": {
+      p.name = "Patient cohort";
+      const R = rng(31);
+      const n = 80;
+      const names = ["Age", "BMI", "Sex (0=F, 1=M)", "Dose (mg)", "Biomarker", "Response", "Months", "Died"];
+      const t = newTable("multivar", { name: "Cohort", datasets: names.length, rows: n });
+      names.forEach((nm, i) => (t.datasets[i].title = nm));
+      const col: number[][] = names.map(() => []);
+      for (let i = 0; i < n; i++) {
+        const age = Math.round(R.normal(62, 10));
+        const bmi = Math.round(R.normal(27, 4) * 10) / 10;
+        const sex = R.uniform() < 0.5 ? 1 : 0;
+        const dose = [10, 20, 40][i % 3];
+        const bio = r2(12 + 0.15 * age + 0.4 * bmi - 2.2 * sex - 0.08 * dose + R.normal(0, 3));
+        const resp = R.uniform() < 1 / (1 + Math.exp(-(-1.2 + 0.06 * dose - 0.02 * (age - 62) + 0.4 * sex))) ? 1 : 0;
+        const hazard = Math.exp(-3.6 + 0.04 * (age - 62) + 0.35 * sex - 0.02 * dose);
+        const tt = -Math.log(Math.max(1e-9, R.uniform())) / hazard;
+        const cens = 12 + R.uniform() * 48;
+        const months = Math.round(Math.min(tt, cens) * 10) / 10;
+        [age, bmi, sex, dose, bio, resp, Math.max(0.5, months), tt <= cens ? 1 : 0].forEach((v, k) => col[k].push(v));
+      }
+      t.datasets.forEach((d, k) => (d.values = [col[k]]));
+      t.rowTitles = Array.from({ length: n }, (_, i) => `Pt ${i + 1}`);
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "multreg", "Biomarker regression", { yVar: 4, xVars: [0, 1, 2, 3] }));
+      p.analyses.push(analysis(t.id, "logistic", "Response logistic", { yVar: 5, xVars: [0, 2, 3] }));
+      p.analyses.push(analysis(t.id, "cox", "Cox: survival", { yVar: 6, eventVar: 7, xVars: [0, 2, 3] }));
+      p.analyses.push(analysis(t.id, "corrmatrix", "Correlation matrix", { datasets: [0, 1, 3, 4], method: "pearson" }));
+      p.graphs.push(newGraph(t, "corrmatrix", "Correlation matrix"));
+      const g = newGraph(t, "box", "Variables");
+      p.graphs.push(g);
+      info.title = "Retrospective cohort";
+      info.protocol = "80 patients. Each row is one patient; each column a variable. Sex and Response are coded 0/1; Died = 1 if the patient died during follow-up (0 = censored at Months).";
+      break;
+    }
+    case "subsets": {
+      p.name = "Immune subsets";
+      const R = rng(4);
+      const subsets = ["CD4⁺ T", "CD8⁺ T", "B cells", "NK cells", "Monocytes"];
+      const t = newTable("grouped", { name: "Percent of CD45⁺", replicates: 1, datasets: subsets.length, rows: 4 });
+      t.rowTitles = ["Healthy", "Patient 1", "Patient 2", "Patient 3"];
+      subsets.forEach((n, i) => (t.datasets[i].title = n));
+      const mix = [
+        [40, 22, 12, 10, 16],
+        [28, 35, 8, 14, 15],
+        [22, 30, 18, 6, 24],
+        [35, 18, 6, 21, 20],
+      ];
+      t.datasets.forEach((d, c) => (d.values = [mix.map((row) => r2(row[c] + R.normal(0, 1)))]));
+      p.tables.push(t);
+      const g = newGraph(t, "stacked100", "Subset composition");
+      g.format.palette = "nature";
+      p.graphs.push(g);
+      const h = newGraph(t, "heatmap", "Subset heat map");
+      h.format.heatShowValues = true;
+      p.graphs.push(h);
+      info.title = "Peripheral blood immunophenotyping";
+      info.protocol = "Flow cytometry; each value is the percentage of live CD45⁺ events.";
+      break;
+    }
+  }
+  return p;
+}
