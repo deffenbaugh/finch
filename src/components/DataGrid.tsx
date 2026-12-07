@@ -1,14 +1,15 @@
 import React from "react";
-import { Plus, Minus, Ban, Rows3, Trash2, Wand2, Sigma } from "lucide-react";
+import { Plus, Minus, Ban, Link2, Rows3, Trash2, Wand2, Sigma } from "lucide-react";
 import type { DataTable } from "../types";
 import { useStore } from "../store/project";
 import { letter, newDataSet, subcolumnCount, TABLE_KIND_LABEL } from "../lib/factory";
 import { exKey, normalizeShape } from "../lib/tableData";
 import { NumberInput, TableIcon } from "./common";
 import { num } from "../lib/io";
-import { confirmAsk, moveDataset } from "../lib/actions";
+import { confirmAsk, linkTableToFile, moveDataset, notify, reloadLinkedTable, remapTableReferences, unlinkTable } from "../lib/actions";
+import { shortPath } from "../lib/templates";
 import { useReorder } from "./reorder";
-import { evaluateTable, previewFormula, remapFormulaKeys, shiftFormulaRows, suggestions } from "../lib/formulas";
+import { evaluateTable, previewFormula, remapFormulaKeys, rewriteFormulaRefs, shiftFormulaRows, suggestions } from "../lib/formulas";
 
 type ColDesc = { kind: "title" } | { kind: "x" } | { kind: "y"; ds: number; sub: number };
 interface Rect {
@@ -46,6 +47,12 @@ function fmtCell(v: number | null): string {
 
 export function DataGrid({ table: t }: { table: DataTable }) {
   const apply = useStore((s) => s.apply);
+  /** Linked tables take their values from the file; returns true (and explains) when an edit is blocked. */
+  const lockedNotice = () => {
+    if (!t.link) return false;
+    notify(`“${t.name}” is linked to ${t.link.path.split("/").pop()}. Edit that file (Finch updates when you save it), or click Unlink to edit here.`);
+    return true;
+  };
   const setDialog = useStore((s) => s.setDialog);
   const cols = React.useMemo(() => columnsFor(t), [t]);
   const firstY = cols.findIndex((c) => c.kind === "y");
@@ -120,6 +127,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
 
   /** Write a block of text values starting at (r, c); grows rows and data sets as needed. */
   const writeBlock = (r0: number, c0: number, block: string[][], key?: string) => {
+    if (lockedNotice()) return;
     apply((d) => {
       const tt = d.tables.find((x) => x.id === t.id)!;
       const ns = subcolumnCount(tt);
@@ -190,9 +198,14 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   };
 
   const shiftRows = (at: number, count: number) => {
+    if (lockedNotice()) return;
     apply((d) => {
       const tt = d.tables.find((x) => x.id === t.id)!;
       normalizeShape(tt);
+      const oldRows = tt.nRows;
+      // deleting past the last row only removes the rows that exist
+      if (count < 0) count = -Math.min(-count, Math.max(0, tt.nRows - at));
+      if (count === 0) return;
       const ins = <T,>(arr: T[], fill: T) => (count > 0 ? arr.splice(at, 0, ...new Array(count).fill(fill)) : arr.splice(at, -count));
       ins(tt.x, null);
       ins(tt.rowTitles, "");
@@ -207,6 +220,9 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         })
         .filter((k): k is string => !!k);
       remapFormulaKeys(tt, (a, b, r) => (r < at ? exKey(a, b, r) : count < 0 && r < at - count ? null : exKey(a, b, r + count)));
+      const rowMap = (r: number) => (r < at ? r : count < 0 && r < at - count ? null : r + count);
+      rewriteFormulaRefs(tt, { row: rowMap, oldRows });
+      remapTableReferences(d, tt.id, { row: rowMap });
       normalizeShape(tt);
     });
   };
@@ -354,12 +370,14 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   };
 
   const addDataSet = () =>
+    !lockedNotice() &&
     apply((d) => {
       const tt = d.tables.find((x) => x.id === t.id)!;
       tt.datasets.push(newDataSet(tt.kind === "column" ? `Data Set-${letter(tt.datasets.length)}` : `Group ${letter(tt.datasets.length)}`, subcolumnCount(tt), tt.nRows));
     });
 
   const deleteDataSet = (ds: number) =>
+    !lockedNotice() &&
     apply((d) => {
       const tt = d.tables.find((x) => x.id === t.id)!;
       if (tt.datasets.length <= 1) return;
@@ -372,10 +390,14 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         })
         .filter((k): k is string => !!k);
       remapFormulaKeys(tt, (a, b, r) => (a === ds ? null : exKey(a > ds ? a - 1 : a, b, r)));
+      const dsMap = (a: number) => (a === ds ? null : a > ds ? a - 1 : a);
+      rewriteFormulaRefs(tt, { col: dsMap });
+      remapTableReferences(d, tt.id, { ds: dsMap });
     });
 
   /** Reorder the data rows (rows ≥ nRows are untouched). */
   const permuteRows = (order: number[]) =>
+    !lockedNotice() &&
     apply((d) => {
       const tt = d.tables.find((x) => x.id === t.id)!;
       normalizeShape(tt);
@@ -393,6 +415,9 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         return inv.has(r) ? exKey(a, b, inv.get(r)!) : k;
       });
       remapFormulaKeys(tt, (a, b, r) => exKey(a, b, inv.has(r) ? inv.get(r)! : r));
+      const rowMap = (r: number) => (inv.has(r) ? inv.get(r)! : r);
+      rewriteFormulaRefs(tt, { row: rowMap });
+      remapTableReferences(d, tt.id, { row: rowMap });
     });
 
   const moveRow = (from: number, to: number) => {
@@ -528,6 +553,11 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           <Ban size={13} />
         </button>
         <div className="ml-auto flex gap-2">
+          {!t.link && (
+            <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => linkTableToFile(t.id)} title="Take this table's data from a CSV file and keep it updated when the file changes">
+              <Link2 size={12} /> Link to CSV…
+            </button>
+          )}
           {t.kind !== "contingency" && t.kind !== "survival" && (
             <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => setDialog({ kind: "transform", tableId: t.id })}>
               <Wand2 size={12} /> Transform
@@ -539,6 +569,30 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         </div>
       </div>
 
+      {t.link && (
+        <div className={`flex items-center gap-2 border-b px-3 py-1 text-[11.5px] ${t.link.missing ? "border-[#f0c36d] bg-[#fff8e1] text-[#7a5a00]" : "border-[#b9d3ee] bg-[#eef5fd] text-[#23405f]"}`}>
+          <Link2 size={13} className="shrink-0" />
+          <span className="truncate" title={t.link.path}>
+            {t.link.missing ? "Linked file not found: " : "Linked to "}
+            <b>{shortPath(t.link.path)}</b>
+            {t.link.missing ? ". Was it moved or renamed?" : ". Values update automatically when you save the file."}
+          </span>
+          <div className="ml-auto flex shrink-0 gap-1.5">
+            {t.link.missing ? (
+              <button className="btn h-[22px] !px-2" onClick={() => linkTableToFile(t.id)}>
+                Find file…
+              </button>
+            ) : (
+              <button className="btn h-[22px] !px-2" onClick={() => reloadLinkedTable(t.id)}>
+                Update now
+              </button>
+            )}
+            <button className="btn h-[22px] !px-2" onClick={() => confirmAsk(`Unlink “${t.name}” from ${t.link!.path.split("/").pop()}? The current values stay in the project and become editable here.`).then((ok) => ok && unlinkTable(t.id))}>
+              Unlink
+            </button>
+          </div>
+        </div>
+      )}
       <div
         ref={containerRef}
         tabIndex={-1}

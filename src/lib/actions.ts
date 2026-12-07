@@ -1,12 +1,13 @@
 import React from "react";
 import { useStore, findTable, findGraph, findLayout } from "../store/project";
-import type { AnalysisSpec, DataTable, GraphKind, Project } from "../types";
-import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout } from "./factory";
+import type { AnalysisSpec, DataTable, EntryMode, GraphKind, Project, TableKind } from "../types";
+import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout, newTable } from "./factory";
 import { uid } from "./ids";
 import { getSettings, setSettings } from "./settings";
-import { remapFormulaKeys } from "./formulas";
+import { applyTableContent, parseTableCsv, shortPath, tableCsvRows, templateFileName, templateRows, type TableContent } from "./templates";
+import { remapFormulaKeys, rewriteFormulaRefs } from "./formulas";
 import * as S from "../stats";
-import { openFile, parseDelimited, parseProject, pickDirectory, readTextFromPath, rowsToCsv, rowsToXlsx, saveFile, serializeProject, tableToRows, writeTextToPath, writeToPath, xlsxToRows } from "./io";
+import { openFile, parseDelimited, parseProject, pickDirectory, readTextFromPath, rowsToCsv, rowsToXlsx, saveFile, serializeProject, writeTextToPath, writeToPath, xlsxToRows } from "./io";
 import { analysisInfo, bracketLabel, runAnalysis } from "./analyses";
 import { elementToSvgString, exportElement, renderForExport, svgToPngBytes, type ExportFormat } from "./export";
 import { GraphView } from "../graph/GraphView";
@@ -38,9 +39,11 @@ export async function newProject() {
   st().setDialog({ kind: "welcome" });
 }
 
-export async function loadProject(p: Project, path: string | null = null) {
-  if (!(await confirmDiscard())) return;
+/** Replace the open project. Resolves false if the user chose to keep the current one. */
+export async function loadProject(p: Project, path: string | null = null): Promise<boolean> {
+  if (!(await confirmDiscard())) return false;
   st().load(p, path);
+  return true;
 }
 
 // ---------------------------------------------------------------- recent files
@@ -70,7 +73,7 @@ export async function openProject() {
   const f = await openFile([{ name: "Finch project", extensions: ["finch", "kestrel", "statplot", "json"] }], false);
   if (!f?.text) return;
   try {
-    await loadProject(parseProject(f.text), f.path);
+    if (!(await loadProject(parseProject(f.text), f.path))) return;
     addRecent(f.path);
     notify(`Opened ${f.name}`);
   } catch (e) {
@@ -85,7 +88,7 @@ export async function openRecent(path: string) {
       return notify(`File not found: ${path}`);
     }
     const text = await readTextFromPath(path);
-    await loadProject(parseProject(text), path);
+    if (!(await loadProject(parseProject(text), path))) return;
     addRecent(path);
     notify(`Opened ${path.split("/").pop()}`);
   } catch (e) {
@@ -124,7 +127,8 @@ export async function saveProject(saveAs = false): Promise<boolean> {
  */
 export async function promptSaveChanges(action = "closing"): Promise<boolean> {
   const { dirty, project } = st();
-  if (!dirty || (!project.tables.length && !project.graphs.length)) return true;
+  const empty = !project.tables.length && !project.graphs.length && !project.infos.length && !project.layouts.length && !project.analyses.length;
+  if (!dirty || empty) return true;
   const msg = `Do you want to save the changes you made to “${project.name || "Untitled"}” before ${action}?\n\nYour changes will be lost if you don’t save them.`;
   if (isTauri()) {
     const { message } = await import("@tauri-apps/plugin-dialog");
@@ -275,7 +279,7 @@ export async function importData() {
 }
 
 export async function exportTable(t: DataTable, format: "csv" | "xlsx") {
-  const rows = tableToRows(t);
+  const rows = tableCsvRows(t);
   if (format === "csv") await saveFile(rowsToCsv(rows), `${t.name}.csv`, [{ name: "CSV", extensions: ["csv"] }], "text/csv");
   else await saveFile(rowsToXlsx(rows, t.name), `${t.name}.xlsx`, [{ name: "Excel workbook", extensions: ["xlsx"] }]);
 }
@@ -389,7 +393,7 @@ export function makeUniform(sourceId: string, targetIds: string[], parts: Unifor
   if (has("type")) for (const id of targetIds) {
     const g = findGraph(st().project, id);
     const t = g && findTable(st().project, g.tableId);
-    if (g && t && g.id !== sourceId && g.kind !== src.kind && allowedGraphKinds(t.kind).some((k) => k.id === src.kind)) changeGraphKind(id, src.kind);
+    if (g && t && g.id !== sourceId && g.kind !== src.kind && allowedGraphKinds(t.kind, t.entryMode !== "replicates").some((k) => k.id === src.kind)) changeGraphKind(id, src.kind);
   }
   st().apply((d) => {
     const s = d.graphs.find((g) => g.id === sourceId)!;
@@ -507,14 +511,35 @@ export function relabelBrackets(graphId: string) {
   const p = st().project;
   const g = findGraph(p, graphId);
   if (!g || !g.brackets.length) return;
-  const sources = resultsForTable(p, g.tableId).flatMap((r) => r.brackets);
+  st().apply((d) => relabelInDraft(p, d.graphs.find((x) => x.id === graphId)!), `relabel-${graphId}`);
+}
+
+/** Rewrite a graph's bracket labels (inside an apply) from the analyses of project `p`. */
+function relabelInDraft(p: Project, gg: Project["graphs"][number]) {
+  if (!gg.brackets.length) return;
+  const sources = resultsForTable(p, gg.tableId).flatMap((r) => r.brackets);
+  gg.brackets.forEach((b) => {
+    const s = sources.find((x) => (x.keyA === b.keyA && x.keyB === b.keyB) || (x.keyA === b.keyB && x.keyB === b.keyA));
+    if (s) b.label = bracketLabel(s.p, gg.format.pLabelStyle);
+  });
+}
+
+/** Show survival as percent (0–100) or fraction (0–1); a manual Y range and the default title follow. */
+export function setKmPercent(graphId: string, percent: boolean) {
   st().apply((d) => {
-    const gg = d.graphs.find((x) => x.id === graphId)!;
-    gg.brackets.forEach((b) => {
-      const s = sources.find((x) => (x.keyA === b.keyA && x.keyB === b.keyB) || (x.keyA === b.keyB && x.keyB === b.keyA));
-      if (s) b.label = bracketLabel(s.p, gg.format.pLabelStyle);
-    });
-  }, `relabel-${graphId}`);
+    const g = d.graphs.find((x) => x.id === graphId);
+    if (!g || g.format.kmPercent === percent) return;
+    g.format.kmPercent = percent;
+    const y = g.format.yAxis;
+    const k = percent ? 100 : 0.01;
+    if (!y.auto) {
+      y.min = Number((y.min * k).toPrecision(12));
+      y.max = Number((y.max * k).toPrecision(12));
+      if (y.major) y.major = Number((y.major * k).toPrecision(12));
+    }
+    if (percent && /^fraction survival$/i.test(y.title)) y.title = "Percent survival";
+    if (!percent && /^percent survival$/i.test(y.title)) y.title = "Fraction survival";
+  });
 }
 
 /** The graph that style controls should act on, given the current selection. */
@@ -611,6 +636,9 @@ export function changeGraphKind(graphId: string, k: GraphKind) {
     const was = g.kind;
     g.kind = k;
     if (!tb || was === k) return;
+    // violins default to median & quartile lines; other graphs have no such mode
+    if (k === "violin" && was !== "violin" && getSettings().errorBar === "auto") g.format.errorBar = "quartiles";
+    else if (was === "violin" && g.format.errorBar === "quartiles") g.format.errorBar = defaultFormat(tb, k).errorBar;
     const special = (kk: GraphKind) => kindAxisTitles(tb, kk) != null;
     if (special(k) || special(was)) {
       const df = defaultFormat(tb, k);
@@ -690,32 +718,63 @@ export function moveDataset(tableId: string, from: number, to: number) {
       return a < 0 ? k : `${m(a)}:${b}:${r}`;
     });
     remapFormulaKeys(t, (a, b, r) => (a < 0 ? `${a}:${b}:${r}` : `${m(a)}:${b}:${r}`));
-    for (const g of d.graphs.filter((x) => x.tableId === tableId)) {
-      if (g.datasetStyles) {
-        const ns: typeof g.datasetStyles = {};
-        for (const [k, v] of Object.entries(g.datasetStyles)) ns[m(Number(k))] = v;
-        g.datasetStyles = ns;
-      }
-      const mk = (key: string) => {
-        const parts = key.split(":");
-        const last = Number(parts[parts.length - 1]);
-        if (!Number.isFinite(last)) return key;
-        parts[parts.length - 1] = String(m(last));
-        return parts.join(":");
-      };
-      g.brackets.forEach((b) => {
-        b.keyA = mk(b.keyA);
-        b.keyB = mk(b.keyB);
-      });
-    }
-    for (const a of d.analyses.filter((x) => x.tableId === tableId)) {
-      const o = a.options;
-      if (o.datasets) o.datasets = o.datasets.map(m).sort((x, y) => x - y);
-      if (o.a !== undefined) o.a = m(o.a);
-      if (o.b !== undefined) o.b = m(o.b);
-      if (o.control !== undefined) o.control = m(o.control);
-    }
+    rewriteFormulaRefs(t, { col: m });
+    remapTableReferences(d, tableId, { ds: m });
   });
+}
+
+/**
+ * After data sets or rows of a table move or are deleted, update everything that points at them:
+ * graph data-set styles, comparison brackets ("ds" or "row:ds" keys) and analysis options.
+ * A map returning null means the data set / row is gone.
+ */
+export function remapTableReferences(d: Project, tableId: string, maps: { ds?: (i: number) => number | null; row?: (r: number) => number | null }) {
+  const ds = maps.ds ?? ((i: number) => i);
+  const row = maps.row ?? ((r: number) => r);
+  const mapKey = (key: string): string | null => {
+    const parts = key.split(":");
+    if (parts.length === 1) {
+      if (!/^\d+$/.test(parts[0])) return key;
+      const n = ds(Number(parts[0]));
+      return n == null ? null : String(n);
+    }
+    if (parts.length !== 2) return key;
+    const [r, c] = parts;
+    const nr = /^\d+$/.test(r) ? row(Number(r)) : r;
+    const nc = /^\d+$/.test(c) ? ds(Number(c)) : c;
+    return nr == null || nc == null ? null : `${nr}:${nc}`;
+  };
+  for (const g of d.graphs.filter((x) => x.tableId === tableId)) {
+    if (g.datasetStyles && maps.ds) {
+      const ns: NonNullable<typeof g.datasetStyles> = {};
+      for (const [k, v] of Object.entries(g.datasetStyles)) {
+        const n = ds(Number(k));
+        if (n != null) ns[n] = v;
+      }
+      g.datasetStyles = ns;
+    }
+    g.brackets = g.brackets.filter((b) => {
+      const a = mapKey(b.keyA);
+      const c = mapKey(b.keyB);
+      if (a == null || c == null) return false;
+      b.keyA = a;
+      b.keyB = c;
+      return true;
+    });
+  }
+  if (!maps.ds) return;
+  for (const a of d.analyses.filter((x) => x.tableId === tableId)) {
+    const o = a.options;
+    const list = (xs: number[]) => [...new Set(xs.map(ds).filter((x): x is number => x != null))].sort((x, y) => x - y);
+    if (o.datasets) o.datasets = list(o.datasets);
+    if (o.xVars) o.xVars = o.xVars.map(ds).filter((x): x is number => x != null);
+    for (const k of ["a", "b", "control", "yVar", "eventVar"] as const) {
+      if (o[k] === undefined) continue;
+      const n = ds(o[k]!);
+      if (n == null) delete o[k];
+      else o[k] = n;
+    }
+  }
 }
 
 // ------------------------------------------------------------------ graph preferences
@@ -761,6 +820,7 @@ export function applyGraphPrefsToProject() {
   const gp = s.graph;
   const n = st().project.graphs.length;
   if (!n) return notify("This project has no graphs yet.");
+  const before = st().project;
   st().apply((d) => {
     for (const g of d.graphs) {
       const f = g.format;
@@ -770,8 +830,145 @@ export function applyGraphPrefsToProject() {
       Object.assign(f.xAxis, gp.axis);
       Object.assign(f.yAxis, gp.axis);
       f.datasetDefaults = Object.keys(gp.dataset).length ? { ...gp.dataset } : undefined;
+      relabelInDraft(before, g); // one undo step for the whole change
     }
   });
-  for (const g of st().project.graphs) relabelBrackets(g.id);
   notify(`Applied graph preferences to ${n} graph${n === 1 ? "" : "s"}`);
+}
+
+// ------------------------------------------------------------------ CSV templates and linked files
+
+/** Save a blank, ready-to-fill CSV template for a table type. */
+export async function downloadTemplate(kind: TableKind, opts: { replicates?: number; entryMode?: EntryMode } = {}) {
+  const path = await saveFile(rowsToCsv(templateRows(kind, opts)), templateFileName(kind), [{ name: "CSV", extensions: ["csv"] }], "text/csv");
+  if (path) notify(`Template saved: ${shortPath(path)}`);
+}
+
+async function pickCsv(): Promise<{ name: string; path: string | null; rows: string[][] } | null> {
+  const f = await openFile([{ name: "CSV or text", extensions: ["csv", "tsv", "txt"] }], false);
+  if (!f?.text) return null;
+  return { name: f.name, path: f.path, rows: parseDelimited(f.text) };
+}
+
+async function fileModified(path: string): Promise<number | null> {
+  return (await invoke<number | null>("file_modified", { path })) ?? null;
+}
+
+/** Create a table (and its graph) from a filled-in template, linked to the file so later edits flow in. */
+export async function newTableFromFile(kind: TableKind) {
+  const f = await pickCsv();
+  if (!f) return;
+  try {
+    const content = parseTableCsv(f.rows, kind);
+    const t = newTable(kind, { name: f.name.replace(/\.[^.]+$/, ""), rows: Math.max(1, content.nRows), datasets: content.datasets.length, replicates: content.replicates, entryMode: content.entryMode });
+    applyTableContent(t, content);
+    if (f.path && isTauri()) t.link = { path: f.path, modified: (await fileModified(f.path)) ?? Date.now() };
+    addTable(t, true);
+    st().setDialog(null);
+    notify((t.link ? `Linked to ${shortPath(f.path!)}: the table updates whenever you save the file` : `Imported ${f.name}`) + ignoredNote(content));
+  } catch (e) {
+    notify(`Couldn't read ${f.name}: ${(e as Error).message}`);
+  }
+}
+
+/**
+ * Put a file's content into a table inside an apply(), keeping graphs, brackets and analyses pointed
+ * at the same data sets (matched by title) and grouped-table rows (matched by row title).
+ */
+function applyFileContent(d: Project, tableId: string, content: TableContent) {
+  const t = d.tables.find((x) => x.id === tableId)!;
+  const oldCount = t.datasets.length;
+  const oldRows = t.rowTitles.slice(0, t.nRows);
+  // analyses that used every data set keep using every data set, including new ones
+  const usedAll = d.analyses.filter((a) => a.tableId === tableId && a.options.datasets && new Set(a.options.datasets).size >= oldCount).map((a) => a.id);
+  const dsMap = applyTableContent(t, content);
+  const byTitle = t.kind === "grouped" || t.kind === "contingency";
+  const rowMap = (r: number): number | null => {
+    if (!byTitle || !oldRows[r]) return r < t.nRows ? r : null;
+    const j = t.rowTitles.indexOf(oldRows[r]);
+    return j >= 0 ? j : null;
+  };
+  remapTableReferences(d, tableId, { ds: (i) => dsMap[i] ?? null, row: rowMap });
+  for (const a of d.analyses) if (usedAll.includes(a.id)) a.options.datasets = t.datasets.map((_, i) => i);
+}
+
+/** "3 cells had text…" note for values that could not be read as numbers. */
+function ignoredNote(c: TableContent) {
+  if (!c.ignored.count) return "";
+  return ` · ${c.ignored.count} cell${c.ignored.count === 1 ? "" : "s"} with text instead of a number ${c.ignored.count === 1 ? "was" : "were"} left blank, e.g. ${c.ignored.example}`;
+}
+
+/** Link an existing table to a CSV file (its data is replaced by the file's). */
+export async function linkTableToFile(tableId: string) {
+  const t0 = findTable(st().project, tableId);
+  if (!t0) return;
+  if (!isTauri()) return notify("Linking files needs the Finch app (not the browser preview).");
+  const f = await pickCsv();
+  if (!f?.path) return;
+  try {
+    const content = parseTableCsv(f.rows, t0.kind);
+    const modified = (await fileModified(f.path)) ?? Date.now();
+    st().apply((d) => {
+      applyFileContent(d, tableId, content);
+      d.tables.find((x) => x.id === tableId)!.link = { path: f.path!, modified };
+    });
+    notify(`Linked to ${shortPath(f.path)}: the table updates whenever you save the file${ignoredNote(content)}`);
+  } catch (e) {
+    notify(`Couldn't link ${f.name}: ${(e as Error).message}`);
+  }
+}
+
+export function unlinkTable(tableId: string) {
+  st().apply((d) => {
+    const t = d.tables.find((x) => x.id === tableId);
+    if (t) delete t.link;
+  });
+  notify("Unlinked: the data now lives only in this project and can be edited here.");
+}
+
+/** Reload one linked table from its file now. */
+export async function reloadLinkedTable(tableId: string, quiet = false) {
+  const t = findTable(st().project, tableId);
+  if (!t?.link) return;
+  const { path } = t.link;
+  const modified = await fileModified(path);
+  if (modified == null) {
+    if (!t.link.missing) st().apply((d) => void (d.tables.find((x) => x.id === tableId)!.link!.missing = true), `link-${tableId}`);
+    if (!quiet) notify(`Can't find ${shortPath(path)}. Was it moved or renamed?`);
+    return;
+  }
+  try {
+    const content = parseTableCsv(parseDelimited(await readTextFromPath(path)), t.kind);
+    st().apply((d) => {
+      if (!d.tables.some((x) => x.id === tableId)) return;
+      applyFileContent(d, tableId, content);
+      d.tables.find((x) => x.id === tableId)!.link = { path, modified };
+    }, `link-${tableId}-${modified}`);
+    notify(`Updated “${t.name}” from ${path.split("/").pop()}${ignoredNote(content)}`);
+  } catch (e) {
+    st().apply((d) => void Object.assign(d.tables.find((x) => x.id === tableId)!.link!, { modified }), `link-${tableId}`);
+    notify(`Couldn't update “${t.name}” from ${path.split("/").pop()}: ${(e as Error).message}`);
+  }
+}
+
+const pendingLink = new Map<string, number>();
+/** Check every linked file; reload tables whose file changed (once its timestamp has settled, so half-written saves are skipped). */
+export async function pollLinkedTables() {
+  if (!isTauri()) return;
+  for (const t of st().project.tables) {
+    if (!t.link) continue;
+    const m = await fileModified(t.link.path);
+    if (m == null) {
+      if (!t.link.missing) await reloadLinkedTable(t.id, true);
+      continue;
+    }
+    if (m === t.link.modified && !t.link.missing) {
+      pendingLink.delete(t.id);
+      continue;
+    }
+    if (pendingLink.get(t.id) === m) {
+      pendingLink.delete(t.id);
+      await reloadLinkedTable(t.id, true);
+    } else pendingLink.set(t.id, m);
+  }
 }

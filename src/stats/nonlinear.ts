@@ -722,6 +722,6 @@ export function aicc(ss: number, n: number, k: number): number {
 /** Compare two AICc values: probability that model 2 is correct. */
 export function aiccCompare(a1: number, a2: number) {
   const d = a2 - a1;
-  const p2 = Math.exp(-0.5 * d) / (1 + Math.exp(-0.5 * d));
+  const p2 = 1 / (1 + Math.exp(0.5 * d)); // same as e^(-d/2) / (1 + e^(-d/2)) without overflow
   return { delta: d, prob2: p2, prob1: 1 - p2 };
 }

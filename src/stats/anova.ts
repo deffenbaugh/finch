@@ -358,8 +358,8 @@ export function twoWayAnova(
   const noCol = leastSquares(build(["row", "int"]), ys);
   const noInt = leastSquares(build(["row", "col"]), ys);
   const ssRes = full.rss;
-  const nCells = cellNs.flat().filter((n) => n > 0).length;
-  const dfRes = N - nCells;
+  // degrees of freedom from model ranks (correct even when some levels are confounded)
+  const dfRes = N - full.rank;
   const mse = ssRes / dfRes;
   const grand = mean(ys);
   const sst = sum(ys.map((y) => (y - grand) ** 2));
@@ -368,9 +368,9 @@ export function twoWayAnova(
     const f = ms / mse;
     return { source, ss, df, ms, f, p: fSf(f, df, dfRes), percentVariation: (100 * ss) / sst };
   };
-  const interaction = mkRow("Interaction", noInt.rss - ssRes, (R - 1) * (C - 1));
-  const rowFactor = mkRow("Row Factor", noRow.rss - ssRes, R - 1);
-  const columnFactor = mkRow("Column Factor", noCol.rss - ssRes, C - 1);
+  const interaction = mkRow("Interaction", Math.max(0, noInt.rss - ssRes), full.rank - noInt.rank);
+  const rowFactor = mkRow("Row Factor", Math.max(0, noRow.rss - ssRes), full.rank - noRow.rank);
+  const columnFactor = mkRow("Column Factor", Math.max(0, noCol.rss - ssRes), full.rank - noCol.rank);
   const residual: AnovaRow = { source: "Residual", ss: ssRes, df: dfRes, ms: mse };
   const balanced = cellNs.flat().every((n) => n === cellNs[0][0]);
 
@@ -444,12 +444,20 @@ export function twoWayAnova(
       const L = byCol ? C : R;
       const mm: number[] = [];
       const nn: number[] = [];
+      // least-squares (estimated marginal) means: the mean of the cell means, so unequal cell sizes
+      // don't let one level of the other factor dominate; n_eff gives the matching standard error
+      const K = byCol ? R : C;
       for (let l = 0; l < L; l++) {
-        let s = 0;
-        let n = 0;
-        for (let i = 0; i < N; i++) if ((byCol ? ci[i] : ri[i]) === l) (s += ys[i]), n++;
-        mm.push(s / n);
-        nn.push(n);
+        const cm: number[] = [];
+        let inv = 0;
+        for (let k = 0; k < K; k++) {
+          const r = byCol ? k : l;
+          const c = byCol ? l : k;
+          cm.push(cellMeans[r][c]);
+          inv += 1 / cellNs[r][c];
+        }
+        mm.push(mean(cm));
+        nn.push((K * K) / inv);
       }
       comparisons = multipleComparisons(mm, nn, mse, dfRes, byCol ? colLabels : rowLabels, method, {
         alpha: opts.alpha,

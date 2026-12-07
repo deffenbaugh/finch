@@ -200,6 +200,8 @@ export function tCdf(t: number, df: number): number {
 
 /** Two-tailed p-value for a t statistic. */
 export function tTwoTailed(t: number, df: number): number {
+  // a statistic that couldn't be computed has no P value (never "significant")
+  if (Number.isNaN(t) || Number.isNaN(df) || !(df > 0)) return NaN;
   if (!isFinite(t)) return 0;
   if (!isFinite(df)) return 2 * normSf(Math.abs(t));
   return betaInc(df / (df + t * t), df / 2, 0.5);
@@ -249,6 +251,7 @@ export function tInv(p: number, df: number): number {
 
 /** Upper tail P(F > f) for the F distribution. */
 export function fSf(f: number, df1: number, df2: number): number {
+  if (Number.isNaN(f) || !(df1 > 0) || !(df2 > 0)) return NaN;
   if (f <= 0) return 1;
   if (!isFinite(f)) return 0;
   return betaInc(df2 / (df2 + df1 * f), df2 / 2, df1 / 2);
@@ -260,6 +263,7 @@ export function fCdf(f: number, df1: number, df2: number): number {
 
 /** Upper tail P(X² > x) for chi-square with k degrees of freedom. */
 export function chi2Sf(x: number, k: number): number {
+  if (Number.isNaN(x) || !(k > 0)) return NaN;
   if (x <= 0) return 1;
   return gammaQ(k / 2, x / 2);
 }

@@ -6,10 +6,10 @@ import { NumberInput, Select, TextInput } from "./common";
 import { ColorButton } from "./ColorPicker";
 import { DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from "../lib/styles";
 import { PALETTES } from "../lib/palettes";
-import { letter } from "../lib/factory";
+import { hasCategoryAxis, letter } from "../lib/factory";
 import { uid } from "../lib/ids";
 import { bracketLabel } from "../lib/analyses";
-import { addPValueBrackets, bracketP, relabelBrackets } from "../lib/actions";
+import { addPValueBrackets, bracketP, relabelBrackets, setKmPercent } from "../lib/actions";
 import type { DatasetPart } from "../graph/GraphView";
 
 /** Axis number formats, shown in the axis panel, the toolbar and Graph preferences. */
@@ -406,7 +406,7 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
   const key = which === "x" ? "xAxis" : "yAxis";
   const a = graph.format[key];
   const set = (p: Partial<AxisFormat>) => ed.setAxis(key, p);
-  const isCategory = which === "x" && !["xy", "km"].includes(graph.kind);
+  const isCategory = which === "x" && hasCategoryAxis(graph.kind);
   const titleRef = React.useRef<HTMLInputElement | null>(null);
   React.useEffect(() => {
     if (focusTitle && titleRef.current) {
@@ -436,7 +436,7 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
           <Row label="Scale">
             <Select
               value={a.scale}
-              onChange={(v) => set({ scale: v, auto: true, breakEnabled: v === "linear" ? a.breakEnabled : false })}
+              onChange={(v) => set({ scale: v, auto: true, major: null, breakEnabled: v === "linear" ? a.breakEnabled : false })}
               options={[
                 { value: "linear", label: "Linear" },
                 { value: "log10", label: "Log 10" },
@@ -632,7 +632,7 @@ export function FramePanel({ graph }: { graph: GraphSpec }) {
             <NumberInput value={f.height} onChange={(v) => ed.setF({ height: Math.max(50, v) })} width={58} step={10} />
           </Row>
         </div>
-        <div className="text-[10px] text-[#8a97a6]">Or drag the blue handles at the ends of the axes.</div>
+        <div className="text-[10px] text-[#8a97a6]">Or click an axis, then drag the blue handles that appear at its ends.</div>
       </Sec>
       <Sec title="Frame & origin">
         <Row label="Frame style">
@@ -942,7 +942,7 @@ export function SurvivalPanel({ graph }: { graph: GraphSpec }) {
   const f = graph.format;
   return (
     <div className="px-3 py-2">
-      <Toggle label="Y axis as percent (0–100)" checked={f.kmPercent} onChange={(v) => ed.setF({ kmPercent: v })} />
+      <Toggle label="Y axis as percent (0–100)" checked={f.kmPercent} onChange={(v) => setKmPercent(graph.id, v)} />
       <Toggle label="Tick marks for censored subjects" checked={f.showCensorTicks} onChange={(v) => ed.setF({ showCensorTicks: v })} />
       <Toggle label="Shade 95% confidence bands" checked={f.kmShowBand} onChange={(v) => ed.setF({ kmShowBand: v })} />
       <Toggle label="Number-at-risk table below graph" checked={f.kmAtRisk} onChange={(v) => ed.setF({ kmAtRisk: v })} />

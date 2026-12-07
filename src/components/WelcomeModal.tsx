@@ -1,11 +1,11 @@
 import React from "react";
-import { FolderOpen, FlaskConical } from "lucide-react";
+import { Download, FileSpreadsheet, FolderOpen, FlaskConical, Link2 } from "lucide-react";
 import type { EntryMode, TableKind } from "../types";
 import { Modal, NumberInput, Select, TableIcon } from "./common";
 import { useStore } from "../store/project";
 import { newTable, TABLE_KIND_LABEL } from "../lib/factory";
 import { buildSample, SAMPLES, type SampleId } from "../lib/samples";
-import { addTable, loadProject, openProject } from "../lib/actions";
+import { addTable, downloadTemplate, loadProject, newTableFromFile, openProject } from "../lib/actions";
 
 const KIND_INFO: Record<TableKind, { title: string; text: string; examples: string }> = {
   xy: { title: "XY", text: "Each point is defined by an X and a Y value. Enter replicate Y values in side-by-side subcolumns.", examples: "Dose-response curves, standard curves, enzyme kinetics, time courses." },
@@ -183,6 +183,22 @@ export function WelcomeModal() {
                   </label>
                 </div>
               )}
+              <div className="mt-5 max-w-md rounded border border-sp-border bg-[#f8fafc] p-3">
+                <div className="mb-1 flex items-center gap-1.5 text-[12px] font-semibold text-[#23405f]">
+                  <FileSpreadsheet size={14} /> Prefer to fill in data in Excel, Numbers or Google Sheets?
+                </div>
+                <div className="mb-2 text-[11.5px] leading-snug text-[#607d8b]">
+                  Download a blank CSV template with the headings already in place, fill it in, then create the table from it. Add or rename columns and rows freely; anything left empty is ignored. The table stays linked to the file and updates whenever you save it.
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button className="btn flex items-center gap-1" onClick={() => downloadTemplate(choice.kind, { replicates: reps, entryMode: entry })}>
+                    <Download size={13} /> Download blank template
+                  </button>
+                  <button className="btn flex items-center gap-1" onClick={() => newTableFromFile(choice.kind)}>
+                    <Link2 size={13} /> Create from a filled template…
+                  </button>
+                </div>
+              </div>
             </>
           ) : (
             <SamplePreview id={choice.id} />

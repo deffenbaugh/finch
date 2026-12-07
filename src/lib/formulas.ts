@@ -98,6 +98,7 @@ type Node =
 const REF_RE = /^([A-Z]{1,3})(\d*)$/;
 
 function parse(src: string): Node {
+  if (src.includes("#REF!")) throw new FErr("#REF!", "The formula refers to a row or data set that was deleted");
   const toks = tokenize(src);
   let p = 0;
   const peek = () => toks[p];
@@ -565,6 +566,49 @@ export function remapFormulaKeys(t: DataTable, map: (ds: number, sub: number, ro
     if (nk) next[nk] = f;
   }
   t.formulas = next;
+}
+
+/**
+ * Rewrite the references inside every formula after rows or data sets move, are inserted or deleted.
+ * `col` maps an old data-set index to its new index (null = deleted); `row` maps an old 0-based row
+ * to its new row (null = deleted). References to deleted cells become #REF!; range ends shrink to the
+ * nearest remaining row, as in other spreadsheets.
+ */
+export function rewriteFormulaRefs(t: DataTable, map: { col?: (ds: number) => number | null; row?: (r: number) => number | null; oldRows?: number }) {
+  if (!t.formulas) return;
+  const hasX = t.kind === "xy" || t.kind === "survival";
+  const maxRow = Math.max(map.oldRows ?? t.nRows, 1);
+  const mapRow = (r: number, dir: 0 | 1 | -1): number | null => {
+    if (!map.row) return r;
+    const m = map.row(r);
+    if (m != null || dir === 0) return m;
+    for (let k = r + dir; k >= 0 && k < maxRow; k += dir) {
+      const mk = map.row(k);
+      if (mk != null) return mk;
+    }
+    return null;
+  };
+  const rewrite = (f: string) =>
+    f.replace(/("[^"]*")|\b([A-Za-z]{1,3})(\d*)\b(?!\s*\()/g, (whole, q: string | undefined, colS: string, rowS: string, off: number, str: string) => {
+      if (q) return q;
+      const col = colS.toUpperCase();
+      let newCol = colS;
+      if (!(col === "X" && hasX) && map.col) {
+        let n = 0;
+        for (const ch of col) n = n * 26 + (ch.charCodeAt(0) - 64);
+        const nc = map.col(n - 1);
+        if (nc == null) return "#REF!";
+        newCol = letter(nc);
+      }
+      if (!rowS) return newCol + rowS;
+      const before = str.slice(0, off).trimEnd();
+      const after = str.slice(off + whole.length).trimStart();
+      const dir = after.startsWith(":") ? 1 : before.endsWith(":") ? -1 : 0;
+      const nr = mapRow(Number(rowS) - 1, dir);
+      if (nr == null) return "#REF!";
+      return newCol + String(nr + 1);
+    });
+  for (const k of Object.keys(t.formulas)) t.formulas[k] = rewrite(t.formulas[k]);
 }
 
 /** Copy a formula to another row, shifting explicit row numbers (A5 → A6) like Excel's fill down. */

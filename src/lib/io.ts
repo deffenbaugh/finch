@@ -7,8 +7,9 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import * as XLSX from "xlsx";
 import type { DataTable, Project, TableKind } from "../types";
 import { newTable, subcolumnCount } from "./factory";
-import { usedRows, normalizeShape } from "./tableData";
+import { normalizeShape } from "./tableData";
 import { migrateGraph } from "./styles";
+import { applyTableContent, parseTableCsv, tableCsvRows } from "./templates";
 
 export interface FileFilter {
   name: string;
@@ -109,25 +110,74 @@ export async function openFile(filters: FileFilter[], binary: boolean): Promise<
 
 // ---------------------------------------------------------------- project files
 
+/** Version 2 (Finch 1.2): violins draw what the Error bars setting says. */
+const FILE_VERSION = 2;
+
 export function serializeProject(p: Project): string {
-  return JSON.stringify({ format: "finch", ...p }, null, 1);
+  return JSON.stringify({ format: "finch", fileVersion: FILE_VERSION, ...p }, null, 1);
 }
 
 export function parseProject(text: string): Project {
   const obj = JSON.parse(text);
   if (!obj || !Array.isArray(obj.tables)) throw new Error("Not a Finch project file.");
+  const version = typeof obj.fileVersion === "number" ? obj.fileVersion : 1;
   delete obj.format;
+  delete obj.fileVersion;
   const p = obj as Project;
+  // tolerate hand-edited or partial files: fill in anything missing
+  p.version = 1;
+  p.name = typeof p.name === "string" ? p.name : "Untitled";
+  for (const k of ["infos", "analyses", "graphs", "layouts"] as const) if (!Array.isArray(p[k])) (p as unknown as Record<string, unknown[]>)[k] = [];
+  p.tables = p.tables.filter((t) => t && typeof t === "object" && typeof t.id === "string");
+  for (const t of p.tables) {
+    t.name = typeof t.name === "string" ? t.name : "Data";
+    t.entryMode = t.entryMode ?? "replicates";
+    t.replicates = Math.max(1, Number(t.replicates) || 1);
+    t.xTitle = t.xTitle ?? "X";
+    t.x = Array.isArray(t.x) ? t.x : [];
+    t.rowTitles = Array.isArray(t.rowTitles) ? t.rowTitles : [];
+    t.datasets = Array.isArray(t.datasets) ? t.datasets.filter((d) => d && typeof d === "object") : [];
+    for (const d of t.datasets) {
+      d.title = typeof d.title === "string" ? d.title : "";
+      d.values = Array.isArray(d.values) ? d.values.map((c) => (Array.isArray(c) ? c.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : null)) : [])) : [];
+    }
+    t.excluded = Array.isArray(t.excluded) ? t.excluded : [];
+    const longest = Math.max(t.x.length, t.rowTitles.length, ...t.datasets.flatMap((d) => d.values.map((c) => c.length)));
+    t.nRows = Math.max(1, Number(t.nRows) || 0, longest);
+  }
+  const tableIds = new Set(p.tables.map((t) => t.id));
+  p.analyses = p.analyses.filter((a) => a && tableIds.has(a.tableId));
+  p.graphs = p.graphs.filter((g) => g && tableIds.has(g.tableId) && g.format);
+  for (const g of p.graphs) g.brackets = Array.isArray(g.brackets) ? g.brackets : [];
+  for (const a of p.analyses) a.options = a.options && typeof a.options === "object" ? a.options : {};
   p.tables.forEach(normalizeShape);
   p.graphs.forEach(migrateGraph);
+  // older files always drew median & quartile lines in violins, whatever the error-bar setting
+  if (version < 2) p.graphs.forEach((g) => g.kind === "violin" && (g.format.errorBar = "quartiles"));
   return p;
 }
 
 // ---------------------------------------------------------------- CSV / XLSX
 
-/** Parse delimited text (CSV with quotes, or tab-separated). */
+/** Tab, semicolon (European CSV, decimal commas) or comma — whichever the first line uses outside quotes. */
+function detectDelimiter(text: string): string {
+  const counts: Record<string, number> = { "\t": 0, ";": 0, ",": 0 };
+  let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') q = !q;
+    else if (!q && (c === "\n" || c === "\r")) {
+      if (counts["\t"] + counts[";"] + counts[","] > 0) break;
+    } else if (!q && c in counts) counts[c]++;
+  }
+  if (counts["\t"] > 0) return "\t";
+  return counts[";"] > counts[","] ? ";" : ",";
+}
+
+/** Parse delimited text (CSV with quotes, semicolon-separated, or tab-separated). */
 export function parseDelimited(text: string): string[][] {
-  const delim = text.includes("\t") ? "\t" : ",";
+  text = text.replace(/^\uFEFF/, ""); // byte-order mark from Excel's "CSV UTF-8"
+  const delim = detectDelimiter(text);
   const rows: string[][] = [];
   let row: string[] = [];
   let cur = "";
@@ -140,7 +190,7 @@ export function parseDelimited(text: string): string[][] {
         i++;
       } else if (c === '"') q = false;
       else cur += c;
-    } else if (c === '"') q = true;
+    } else if (c === '"' && cur === "") q = true; // a quote inside a value (5" pipe) is just a character
     else if (c === delim) {
       row.push(cur);
       cur = "";
@@ -169,7 +219,8 @@ export function xlsxToRows(bytes: Uint8Array): string[][] {
 export const num = (s: string): number | null => {
   const t = s.trim();
   if (t === "") return null;
-  const v = Number(t);
+  let v = Number(t);
+  if (!Number.isFinite(v) && /^-?\d+,\d+$/.test(t)) v = Number(t.replace(",", ".")); // decimal comma
   return Number.isFinite(v) ? v : null;
 };
 
@@ -177,6 +228,17 @@ export const num = (s: string): number | null => {
 export function rowsToTable(rows: string[][], kind: TableKind, name: string, replicates = 1): DataTable {
   const hasHeader = rows.length > 1 && rows[0].some((c) => c.trim() !== "" && num(c) === null);
   const header = hasHeader ? rows[0] : [];
+  // files in Finch's own layout ("A:Y1", "A:Mean", "A:SD"…, e.g. exported tables or filled templates)
+  // carry their own structure: replicates, entry mode and data-set titles come from the headings
+  if (header.some((h) => /:\s*(Y\d+|Mean|SD|SEM|N)\s*$/i.test(h.trim()))) {
+    try {
+      const t = newTable(kind, { name });
+      applyTableContent(t, parseTableCsv(rows, kind));
+      return t;
+    } catch {
+      /* fall back to the plain layout below */
+    }
+  }
   const body = hasHeader ? rows.slice(1) : rows;
   const ncol = Math.max(...rows.map((r) => r.length));
   const firstIsLabel = kind === "grouped" || kind === "contingency";
@@ -213,32 +275,9 @@ export function rowsToTable(rows: string[][], kind: TableKind, name: string, rep
   return t;
 }
 
-/** Export a data table as a 2-D array of strings (header row included). */
+/** Export a data table as a 2-D array of strings (header row included), in the CSV template layout. */
 export function tableToRows(t: DataTable): string[][] {
-  const n = usedRows(t);
-  const nSub = subcolumnCount(t);
-  const header: string[] = [];
-  const hasX = t.kind === "xy" || t.kind === "survival";
-  const hasTitle = t.kind === "grouped" || t.kind === "contingency" || t.kind === "column" || t.kind === "multivar";
-  if (hasTitle) header.push("");
-  if (hasX) header.push(t.xTitle);
-  t.datasets.forEach((d) => {
-    for (let s = 0; s < nSub; s++) {
-      const sub = t.entryMode === "replicates" ? (nSub > 1 ? `:Y${s + 1}` : "") : [":Mean", t.entryMode === "meanSdN" ? ":SD" : ":SEM", ":N"][s];
-      header.push(d.title + sub);
-    }
-  });
-  const rows: string[][] = [header];
-  for (let r = 0; r < n; r++) {
-    const row: string[] = [];
-    if (hasTitle) row.push(t.rowTitles[r] ?? "");
-    if (hasX) row.push(t.x[r] == null ? "" : String(t.x[r]));
-    t.datasets.forEach((d) => {
-      for (let s = 0; s < nSub; s++) row.push(d.values[s]?.[r] == null ? "" : String(d.values[s][r]));
-    });
-    rows.push(row);
-  }
-  return rows;
+  return tableCsvRows(t);
 }
 
 export function rowsToCsv(rows: string[][]): string {

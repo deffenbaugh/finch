@@ -28,6 +28,8 @@ export interface DataTable {
   excluded: string[];
   /** Cell formulas ("=A*2"), keyed like excluded cells: "ds:sub:row" (ds = -1 for X). */
   formulas?: Record<string, string>;
+  /** Live link to a CSV file: the table reloads whenever the file changes. */
+  link?: { path: string; modified: number; missing?: boolean };
 }
 
 export type AnalysisType =
@@ -155,7 +157,8 @@ export type PaletteId =
   | "cool"
   | "earth"
   | "neon";
-export type ErrorBarMode = "sd" | "sem" | "ci" | "iqr" | "range" | "none";
+/** "quartiles" = median and quartile lines inside violins (treated as median ± IQR elsewhere). */
+export type ErrorBarMode = "sd" | "sem" | "ci" | "iqr" | "quartiles" | "range" | "none";
 export type AxisScale = "linear" | "log10" | "log2";
 export type SymbolShape = "circle" | "square" | "triangle" | "triangleDown" | "diamond" | "plus" | "cross" | "star" | "hexagon" | "none";
 export type LineDash = "solid" | "dash" | "longdash" | "dot" | "dashdot";
@@ -332,6 +335,8 @@ export interface GraphFormat {
   boxWhiskers: "tukey" | "minmax" | "p10p90" | "p5p95";
   centerLine: "mean" | "median";
   connectLine: boolean;
+  /** Before-after graphs: draw lines joining each subject's values (default on). */
+  pairedLines?: boolean;
   showFit: boolean;
   showBand: boolean;
   showCensorTicks: boolean;

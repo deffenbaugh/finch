@@ -44,6 +44,8 @@ export function usedRows(t: DataTable): number {
  * tests when only one subcolumn exists.
  */
 export function columnValues(t: DataTable, ds: number): Cell[] {
+  // Mean / SD / N tables have no raw values (the three cells are a summary, not three data points)
+  if (isSummaryMode(t)) return [];
   const n = usedRows(t);
   const nSub = subcolumnCount(t);
   const out: Cell[] = [];
@@ -67,7 +69,7 @@ export interface Summary {
   fromSummary: boolean;
 }
 
-function summaryFromValues(values: number[]): Summary {
+export function summaryFromValues(values: number[]): Summary {
   const n = values.length;
   const s = sortedCopy(values);
   const m = mean(values);

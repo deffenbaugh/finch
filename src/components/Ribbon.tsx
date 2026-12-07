@@ -60,7 +60,7 @@ import { useStore, findGraph, findTable } from "../store/project";
 import { PALETTES } from "../lib/palettes";
 import type { ErrorBarMode, GraphFormat, GraphKind, NumberFormat, PaletteId, ShapeKind } from "../types";
 import { activeGraphId, addGraphFor, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
-import { allowedGraphKinds } from "../lib/factory";
+import { allowedGraphKinds, hasCategoryAxis } from "../lib/factory";
 import { ANALYSES } from "../lib/analyses";
 import { runCommand, broadcast } from "../lib/commands";
 import { useGraphSelection } from "./GraphEditor";
@@ -242,7 +242,7 @@ export function Ribbon() {
   const setFmt = (patch: Partial<GraphFormat>, key: string) => gid && apply((d) => void Object.assign(d.graphs.find((g) => g.id === gid)!.format, patch), `${key}-${gid}`);
   const canExport = !!graph || onLayout;
   const setAxisNF = (which: "xAxis" | "yAxis", v: NumberFormat) => gid && apply((d) => void (d.graphs.find((g) => g.id === gid)!.format[which].numberFormat = v), `nf-${which}-${gid}`);
-  const isCategory = !!graph && !["xy", "km"].includes(graph.kind);
+  const isCategory = !!graph && hasCategoryAxis(graph.kind);
 
   /** Show the graph (if a table is selected) before graph-editing tools act. */
   const toGraph = (then?: () => void) => {
@@ -369,7 +369,7 @@ export function Ribbon() {
       ]
     : [{ label: "Add a Notes sheet first", onClick: addInfo }];
 
-  const graphKinds = table ? allowedGraphKinds(table.kind) : [];
+  const graphKinds = table ? allowedGraphKinds(table.kind, table.entryMode !== "replicates") : [];
   const otherGraphs = project.graphs.filter((g) => g.id !== gid);
   const copyFormatFrom = (srcId: string) => {
     const src = project.graphs.find((g) => g.id === srcId);

@@ -201,7 +201,7 @@ export function resolveStyle(graph: GraphSpec, ds: number, grouped = false): Res
     errorWidth: o.errorWidth ?? aw,
     errorCapWidth: o.errorCapWidth ?? 8,
     errorDirection: o.errorDirection ?? "both",
-    lineShow: o.lineShow ?? (kind === "km" ? true : f.connectLine),
+    lineShow: o.lineShow ?? (kind === "km" ? true : kind === "beforeAfter" ? f.pairedLines !== false : f.connectLine),
     lineColor: o.lineColor ?? (kind === "beforeAfter" ? "#555555" : color),
     lineWidth: o.lineWidth ?? (kind === "km" ? Math.max(1.2, f.axisThickness * 1.5) : kind === "beforeAfter" ? Math.max(0.6, f.axisThickness * 0.8) : Math.max(1, f.axisThickness * 1.2)),
     lineDash: o.lineDash ?? "solid",

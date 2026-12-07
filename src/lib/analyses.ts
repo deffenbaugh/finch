@@ -2,7 +2,7 @@ import type { AnalysisOptions, AnalysisSpec, AnalysisType, DataTable, TableKind 
 import * as S from "../stats";
 import { MODELS, type FitResult, type ModelId } from "../stats/nonlinear";
 import { formatP, stars } from "../stats/descriptive";
-import { columnValues, contingencyMatrix, groupedCells, isSummaryMode, nestedSubjects, summarize, survivalSubjects, usable, usedRows, xyPoints } from "./tableData";
+import { columnValues, contingencyMatrix, exKey, groupedCells, isSummaryMode, nestedSubjects, summarize, survivalSubjects, usable, usedRows, xyPoints } from "./tableData";
 import { subcolumnCount } from "./factory";
 import { letter } from "./factory";
 
@@ -126,7 +126,7 @@ const fmtCI = (lo: number, hi: number) => `${fmt(lo)} to ${fmt(hi)}`;
 const pRow = (p: number): Array<[string, string]> => [
   ["P value", formatP(p)],
   ["P value summary", stars(p)],
-  ["Significant (alpha = 0.05)?", p < 0.05 ? "Yes" : "No"],
+  ["Significant (alpha = 0.05)?", !Number.isFinite(p) ? "— (can't be computed: check for empty columns or identical values)" : p < 0.05 ? "Yes" : "No"],
 ];
 const tailText = (t?: string) => (t === "two" || !t ? "Two-tailed" : "One-tailed");
 
@@ -165,21 +165,39 @@ export function runAnalysis(spec: AnalysisSpec, t: DataTable | undefined): Resul
   if (!t) return empty(spec.name, "", "The linked data table no longer exists.");
   try {
     const r = runInner(spec, t);
+    // data sets with no values are left out (one empty column would otherwise spoil the analysis)
+    const dropped = (spec.options.datasets ?? all(t)).filter((i) => i < t.datasets.length && !dsHasValues(t, i));
+    if (dropped.length && !["multivar", "contingency", "survival"].includes(t.kind) && !r.error)
+      r.sections.push({ title: "Note", note: `Left out because ${dropped.length === 1 ? "it has" : "they have"} no values: ${dropped.map((i) => dsTitle(t, i)).join(", ")}.` });
     return r;
   } catch (e) {
     return empty(spec.name, t.name, `Unable to compute: ${(e as Error).message}`);
   }
 }
 
+function dsHasValues(t: DataTable, i: number): boolean {
+  return t.datasets[i].values.some((col, sub) => col.some((v, r) => v != null && !t.excluded.includes(exKey(i, sub, r))));
+}
+
 function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
   const o = spec.options;
   const res = empty(analysisInfo(spec.type).label, `Data table: ${t.name}`);
-  const dsList = (o.datasets ?? all(t)).filter((i) => i < t.datasets.length);
+  const dsList = (o.datasets ?? all(t)).filter((i) => i < t.datasets.length && dsHasValues(t, i));
   const summaryMode = isSummaryMode(t);
 
   switch (spec.type) {
     case "descriptive": {
       const headers = ["", ...dsList.map((i) => dsTitle(t, i))];
+      if (summaryMode) {
+        // only what the entered mean, SD/SEM and N can tell
+        const sums = dsList.map((i) => summarize(t, i, 0));
+        const line = (label: string, f: (d: NonNullable<(typeof sums)[number]>) => number) => [label, ...sums.map((d) => (d ? fmt(f(d)) : "—"))];
+        res.sections.push({
+          title: "Descriptive statistics (from the entered mean, SD/SEM and N)",
+          table: { headers, rows: [line("N", (d) => d.n), line("Mean", (d) => d.mean), line("Std. Deviation", (d) => d.sd), line("Std. Error of Mean", (d) => d.sem), line("Lower 95% CI of mean", (d) => d.mean - d.ci), line("Upper 95% CI of mean", (d) => d.mean + d.ci)] },
+        });
+        return res;
+      }
       const ds = dsList.map((i) => {
         if (t.kind === "column" || t.kind === "nested" || t.kind === "multivar") return S.describe(columnValues(t, i));
         const vals: number[] = [];
@@ -359,6 +377,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const controlLocal = Math.max(0, dsList.indexOf(o.control ?? dsList[0]));
       const postHoc = o.postHoc ?? "tukey";
       let comparisons: S.Comparison[] = [];
+      let usedMixed = false;
       if (spec.type === "oneway") {
         const r = summaryMode
           ? S.oneWayAnovaSummary(
@@ -426,6 +445,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         if (summaryMode) return empty(res.title, res.subtitle, "Repeated measures ANOVA requires raw values.");
         const cols = dsList.map((i) => columnValues(t, i));
         const mixed = rmMixedIfMissing(cols, labels, postHoc, controlLocal, res);
+        usedMixed = !!mixed;
         if (mixed) comparisons = mixed;
         else {
         const r = S.repeatedMeasuresAnova(cols);
@@ -439,7 +459,12 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         }
       }
       if (comparisons.length) {
-        res.sections.push(comparisonTable(comparisons, postHoc));
+        const tbl = comparisonTable(comparisons, postHoc);
+        if (usedMixed && postHoc === "dunnett") {
+          tbl.title = "Comparisons with the control (Šídák-adjusted)";
+          tbl.note = [tbl.note, "With missing values the mixed-effects model compares each group with the control using Šídák's correction, a close, slightly conservative stand-in for Dunnett's test."].filter(Boolean).join(" ");
+        }
+        res.sections.push(tbl);
         comparisons.forEach((c) =>
           res.brackets.push({ keyA: String(dsList[c.a]), keyB: String(dsList[c.b]), p: c.pAdjusted, label: `${c.labelA} vs. ${c.labelB}` }),
         );
@@ -474,10 +499,16 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     case "twoway": {
       if (summaryMode) return empty(res.title, res.subtitle, "Two-way ANOVA here requires raw replicate values.");
       if (o.repeated) return twoWayRepeated(t, dsList, o, res);
-      const cells = groupedCells(t, dsList);
-      const nRows = usedRows(t);
-      const rowLabels = Array.from({ length: nRows }, (_, r) => t.rowTitles[r] || `Row ${r + 1}`);
+      // rows with no values at all (e.g. a titled but empty "Row 3") are not part of the design
+      const allCells = groupedCells(t, dsList);
+      const keptRows = allCells.map((row, r) => (row.some((c) => c.length > 0) ? r : -1)).filter((r) => r >= 0);
+      const cells = keptRows.map((r) => allCells[r]);
+      const nRows = keptRows.length;
+      const rowLabels = keptRows.map((r) => t.rowTitles[r] || `Row ${r + 1}`);
       const colLabels = dsList.map((i) => dsTitle(t, i));
+      if (nRows < 2 || colLabels.length < 2) return empty(res.title, res.subtitle, "Two-way ANOVA needs at least two rows and two data sets with values.");
+      const emptyCell = cells.flatMap((row, r) => row.map((c, k) => (c.length ? null : `${rowLabels[r]} × ${colLabels[k]}`))).find((x) => x);
+      if (emptyCell) return empty(res.title, res.subtitle, `Every row × data set cell needs at least one value; ${emptyCell} is empty. Fill it in, or exclude that row or data set.`);
       const r = S.twoWayAnova(cells, { rowLabels, colLabels, postHoc: basicPostHoc(o.postHoc ?? "sidak"), compare: o.compare ?? "withinRows" });
       res.title = "Two-way ANOVA";
       res.sections.push({
@@ -503,13 +534,14 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           if (!c.keyA || !c.keyB || c.keyA.includes("*") || c.keyB.includes("*")) return;
           const [ra, ca] = c.keyA.split(":").map(Number);
           const [rb, cb] = c.keyB.split(":").map(Number);
-          res.brackets.push({ keyA: `${ra}:${dsList[ca]}`, keyB: `${rb}:${dsList[cb]}`, p: c.pAdjusted, label: `${c.family ? c.family + ": " : ""}${c.labelA} vs. ${c.labelB}` });
+          res.brackets.push({ keyA: `${keptRows[ra]}:${dsList[ca]}`, keyB: `${keptRows[rb]}:${dsList[cb]}`, p: c.pAdjusted, label: `${c.family ? c.family + ": " : ""}${c.labelA} vs. ${c.labelB}` });
         });
       }
       return res;
     }
 
     case "correlation": {
+      if (summaryMode) return empty(res.title, res.subtitle, "Correlation requires raw values.");
       const method = o.method ?? "pearson";
       const fn = method === "pearson" ? S.pearson : S.spearman;
       res.title = method === "pearson" ? "Pearson correlation" : "Spearman correlation";
@@ -690,7 +722,13 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     }
 
     case "contingency": {
-      const m = contingencyMatrix(t);
+      // rows and columns that are entirely empty / zero carry no information (and would give 0/0 expected counts)
+      const full = contingencyMatrix(t);
+      const keepR = full.map((row, i) => (row.some((v) => v > 0) ? i : -1)).filter((i) => i >= 0);
+      const keepC = t.datasets.map((_, j) => (full.some((row) => (row[j] ?? 0) > 0) ? j : -1)).filter((j) => j >= 0);
+      const m = keepR.map((i) => keepC.map((j) => full[i][j]));
+      const colTitle = (k: number) => dsTitle(t, keepC[k]);
+      const rowTitle = (k: number) => t.rowTitles[keepR[k]] || `Row ${keepR[k] + 1}`;
       if (m.length < 2 || (m[0]?.length ?? 0) < 2) return empty(res.title, res.subtitle, "Enter at least a 2×2 table of counts.");
       const is2x2 = m.length === 2 && m[0].length === 2;
       const test = o.test ?? "fisher";
@@ -730,7 +768,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         }
         res.sections.push({
           title: "Expected counts",
-          table: { headers: ["", ...t.datasets.map((_, i) => dsTitle(t, i))], rows: r.expected.map((row, i) => [t.rowTitles[i] || `Row ${i + 1}`, ...row.map((e) => fmt(e))]) },
+          table: { headers: ["", ...keepC.map((_, k) => colTitle(k))], rows: r.expected.map((row, i) => [rowTitle(i), ...row.map((e) => fmt(e))]) },
         });
       }
       return res;
@@ -752,9 +790,12 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           ],
         },
       });
-      const valid = groups.filter((g) => g.length > 0);
-      if (valid.length >= 2) {
-        const lr = S.logRank(groups.filter((g) => g.length > 0));
+      // groups with subjects, by their position in the table (so labels match after skipping empty groups)
+      const idx = groups.map((_, i) => i).filter((i) => groups[i].length > 0);
+      if (idx.length >= 2) {
+        const lr = S.logRank(idx.map((i) => groups[i]));
+        const nA = dsTitle(t, idx[0]);
+        const nB = dsTitle(t, idx[1]);
         res.sections.push({
           title: "Log-rank (Mantel-Cox) test",
           rows: [["Chi square", fmt(lr.chi2)], ["df", String(lr.df)], ...pRow(lr.p), ["Are the survival curves sig different?", lr.p < 0.05 ? "Yes" : "No"]],
@@ -764,7 +805,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           res.sections.push({
             title: "Hazard Ratio",
             table: {
-              headers: ["Method", "Hazard ratio (A/B)", "95% CI of ratio", "Reciprocal (B/A)", "95% CI of reciprocal"],
+              headers: ["Method", `Hazard ratio (${nA}/${nB})`, "95% CI of ratio", `Reciprocal (${nB}/${nA})`, "95% CI of reciprocal"],
               rows: [
                 ["Mantel-Haenszel", fmt(lr.hazardRatioMH), fmtCI(lr.hazardRatioMHCI![0], lr.hazardRatioMHCI![1]), fmt(1 / lr.hazardRatioMH!), fmtCI(1 / lr.hazardRatioMHCI![1], 1 / lr.hazardRatioMHCI![0])],
                 ["Logrank", fmt(lr.hazardRatio), fmtCI(lr.hazardRatioCI![0], lr.hazardRatioCI![1]), fmt(1 / lr.hazardRatio), fmtCI(1 / lr.hazardRatioCI![1], 1 / lr.hazardRatioCI![0])],
@@ -773,7 +814,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           });
         res.sections.push({
           title: "Observed vs. expected events",
-          table: { headers: ["Group", "Observed", "Expected"], rows: lr.observed.map((ob, i) => [dsTitle(t, i), fmt(ob), fmt(lr.expected[i])]) },
+          table: { headers: ["Group", "Observed", "Expected"], rows: lr.observed.map((ob, i) => [dsTitle(t, idx[i]), fmt(ob), fmt(lr.expected[i])]) },
         });
       }
       kms.forEach((k, i) =>
@@ -962,6 +1003,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     }
 
     case "corrmatrix": {
+      if (summaryMode) return empty(res.title, res.subtitle, "A correlation matrix requires raw values.");
       const method = o.method ?? "pearson";
       const vars = dsList;
       res.title = `Correlation matrix (${method === "pearson" ? "Pearson" : "Spearman"})`;
@@ -984,6 +1026,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         if (!xs.length) return empty(res.title, res.subtitle, "Choose at least one covariate.");
         const { y: time, X, extra, dropped } = mvRows(t, tv, xs, ev);
         if (extra.some((v) => v !== 0 && v !== 1)) return empty(res.title, res.subtitle, `The event variable (${dsTitle(t, ev)}) must be 1 (event) or 0 (censored).`);
+        if (time.length < xs.length + 2 || !extra.some((v) => v === 1)) return empty(res.title, res.subtitle, `Cox regression needs more complete rows (time, event and every covariate filled in) and at least one event; ${time.length} complete row${time.length === 1 ? "" : "s"} found.`);
         const names = xs.map((i) => dsTitle(t, i));
         res.subtitle = `Time = ${dsTitle(t, tv)} · Event = ${dsTitle(t, ev)} · Covariates = ${names.join(", ")}`;
         const r = S.coxRegression(time, extra, X);
@@ -1081,6 +1124,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     }
 
     case "normality": {
+      if (summaryMode) return empty(res.title, res.subtitle, "Normality tests require raw replicate values.");
       const log = !!o.lognormal;
       res.title = log ? "Normality tests (normal and lognormal)" : "Normality tests";
       const cols = dsList.map((i) => S.clean(columnValues(t, i)));
@@ -1472,11 +1516,14 @@ function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res:
   const postHoc = o.postHoc === "tukey" || o.postHoc === "bonferroni" || o.postHoc === "fisher" || o.postHoc === "none" ? o.postHoc : "sidak";
   if (postHoc !== "none") {
     const cmp: S.Comparison[] = [];
-    if ((o.compare ?? "withinRows") === "withinColumns") {
+    const withinCols = (o.compare ?? "withinRows") === "withinColumns";
+    // within columns, each later row is compared with the first row (Tukey does not apply to those comparisons)
+    const method = withinCols && postHoc === "tukey" ? "sidak" : postHoc;
+    if (withinCols) {
       const m2 = kB * (kA - 1);
       dsList.forEach((ds, ci) => {
         const coef = (r: number) => m.cellCoef(r, ci);
-        cmp.push(...mixedComparisons(m.fit, coef, kA, rowLabels, postHoc === "tukey" ? "sidak" : postHoc, 0, { family: colLabels[ci], pairs: Array.from({ length: kA - 1 }, (_, r) => [0, r + 1] as [number, number]), m: m2, keys: rowLabels.map((_, r) => `${r}:${ds}`) }));
+        cmp.push(...mixedComparisons(m.fit, coef, kA, rowLabels, method, 0, { family: colLabels[ci], pairs: Array.from({ length: kA - 1 }, (_, r) => [0, r + 1] as [number, number]), m: m2, keys: rowLabels.map((_, r) => `${r}:${ds}`) }));
       });
     } else {
       const per = (kB * (kB - 1)) / 2;
@@ -1486,7 +1533,9 @@ function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res:
       }
     }
     if (cmp.length) {
-      res.sections.push(comparisonTable(cmp, postHoc));
+      const tbl = comparisonTable(cmp, method);
+      if (withinCols) tbl.note = [tbl.note, `Within each data set, every row is compared with ${rowLabels[0]}.`].filter(Boolean).join(" ");
+      res.sections.push(tbl);
       cmp.forEach((c) => c.keyA && c.keyB && res.brackets.push({ keyA: c.keyA, keyB: c.keyB, p: c.pAdjusted, label: `${c.family}: ${c.labelA} vs. ${c.labelB}` }));
     }
   }
@@ -1593,6 +1642,7 @@ function comparisonTable(cs: S.Comparison[], method: string): ResultSection {
 
 /** Label for a significance bracket. */
 export function bracketLabel(p: number, style: "stars" | "exact"): string {
+  if (!Number.isFinite(p)) return "n/a";
   if (style === "stars") return stars(p);
   if (p < 0.0001) return "p < 0.0001";
   return `p = ${p < 0.001 ? p.toPrecision(2) : p.toFixed(4)}`;

@@ -85,8 +85,9 @@ export function mannWhitney(
     const obs = Math.round(2 * rA);
     const { le, ge } = tailProbabilities(dist, obs);
     if (tails === "two") p = Math.min(1, 2 * Math.min(le, ge));
-    else if (tails === "greater") p = ge;
-    else p = le;
+    // "greater" means B > A (as in the t test), i.e. small ranks for A
+    else if (tails === "greater") p = le;
+    else p = ge;
   } else {
     const tieAdj = tieGroups.reduce((s, t) => s + (t ** 3 - t), 0);
     const sigma = Math.sqrt(((nA * nB) / 12) * (N + 1 - tieAdj / (N * (N - 1))));
@@ -96,9 +97,9 @@ export function mannWhitney(
       const cc = correct ? 0.5 * Math.sign(z0) : 0;
       p = Math.min(1, 2 * normSf(Math.abs((z0 - cc) / sigma)));
     } else if (tails === "greater") {
-      p = normSf((z0 - (correct ? 0.5 : 0)) / sigma);
-    } else {
       p = 1 - normSf((z0 + (correct ? 0.5 : 0)) / sigma);
+    } else {
+      p = normSf((z0 - (correct ? 0.5 : 0)) / sigma);
     }
   }
 

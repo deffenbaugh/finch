@@ -12,7 +12,11 @@ import { getSettings, resetGraphPrefs, setGraphPref, setSettings, type GraphPref
 import { axisDefaults, DEFAULT_BRACKET_STYLE } from "../lib/styles";
 import { applyGraphPrefsToProject, confirmAsk, graphPrefsFromGraph } from "../lib/actions";
 import { PALETTES } from "../lib/palettes";
-import type { LineDash, PaletteId } from "../types";
+import type { GraphKind, GraphSpec, LineDash, PaletteId } from "../types";
+import { buildSample, type SampleId } from "../lib/samples";
+import { defaultFormat } from "../lib/factory";
+import { bracketLabel, runAnalysis, type ResultSheet } from "../lib/analyses";
+import { GraphView } from "../graph/GraphView";
 
 type Opt = { value: string; label: string };
 type Field = {
@@ -210,6 +214,66 @@ function Section({ title, children, count }: { title: string; children: React.Re
   );
 }
 
+// ---------------------------------------------------------------- live preview
+
+const PREVIEWS: Array<{ id: string; label: string; sample: SampleId; kind: GraphKind; brackets?: number }> = [
+  { id: "grouped", label: "Grouped bars + brackets (Drug × Genotype)", sample: "twoWay", kind: "bar", brackets: 3 },
+  { id: "dots", label: "Dot plot + brackets (three groups)", sample: "groups", kind: "scatter", brackets: 2 },
+  { id: "violin", label: "Violin plot (Drug × Genotype)", sample: "twoWay", kind: "violin" },
+  { id: "curve", label: "Dose-response curve (XY fit)", sample: "doseResponse", kind: "xy" },
+  { id: "survival", label: "Survival curves", sample: "survival", kind: "km" },
+  { id: "paired", label: "Before-after (paired)", sample: "paired", kind: "beforeAfter" },
+];
+
+/** A tutorial graph re-created with the current preferences, as a new graph would look. */
+function GraphPrefsPreview(_props: { s: Settings }) {
+  const [which, setWhich] = React.useState(PREVIEWS[0].id);
+  const pv = PREVIEWS.find((x) => x.id === which) ?? PREVIEWS[0];
+  // the sample data and its analyses only change with the chosen preview
+  const base = React.useMemo(() => {
+    const p = buildSample(pv.sample);
+    const t = p.tables[0];
+    const results: ResultSheet[] = p.analyses.filter((a) => a.tableId === t.id).map((a) => runAnalysis(a, t));
+    const model = p.graphs.find((g) => g.tableId === t.id);
+    const sources = results.flatMap((r) => r.brackets).filter((b) => Number.isFinite(b.p));
+    const brackets = [...sources].sort((a, b) => a.p - b.p).slice(0, pv.brackets ?? 0);
+    return { t, results, model, brackets };
+  }, [pv]);
+  // rebuilt on every render so each preference change shows at once
+  const format = defaultFormat(base.t, pv.kind);
+  if (base.model) {
+    format.xAxis.title = base.model.format.xAxis.title;
+    format.yAxis.title = base.model.format.yAxis.title;
+    format.width = base.model.format.width;
+    format.height = base.model.format.height;
+  }
+  const graph: GraphSpec = {
+    id: "prefs-preview",
+    name: "Preview",
+    tableId: base.t.id,
+    kind: pv.kind,
+    format,
+    brackets: base.brackets.map((b, i) => ({ id: `pb${i}`, keyA: b.keyA, keyB: b.keyB, label: bracketLabel(b.p, format.pLabelStyle), dy: 0 })),
+    datasetStyles: {},
+    annotations: [],
+  };
+  return (
+    <div className="w-[400px] rounded-md border border-sp-border bg-[#f3f6fa] p-2">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-[#607d8b]">Live preview</span>
+        <Select value={which} onChange={(v) => setWhich(v)} options={PREVIEWS.map((x) => ({ value: x.id, label: x.label }))} width={210} />
+      </div>
+      <div className="rounded bg-white">
+        {/* the graph scales to the column width, keeping its proportions */}
+        <div className="p-1 [&>svg]:h-auto [&>svg]:max-h-[400px] [&>svg]:w-full">
+          <GraphView graph={graph} table={base.t} results={base.results} idSuffix="-prefs-preview" />
+        </div>
+      </div>
+      <div className="pt-1.5 text-[10.5px] leading-snug text-[#7a8796]">A new graph of tutorial data, drawn with your preferences. It updates as you change them.</div>
+    </div>
+  );
+}
+
 export function GraphPrefsPanel() {
   const s = useSettings();
   const selection = useStore((st) => st.selection);
@@ -218,7 +282,8 @@ export function GraphPrefsPanel() {
   const changedIn = (fields: Field[]) => fields.filter((f) => (s.graph[f.sec] as Record<string, unknown>)[f.key] !== undefined).length;
   const basicsChanged = [s.graphFont !== "Arial", s.graphFontSize !== 12, s.palette !== "classic", s.errorBar !== "auto", s.pLabelStyle !== "stars"].filter(Boolean).length;
   return (
-    <div className="py-2">
+    <div className="flex items-start gap-4">
+    <div className="min-w-0 flex-1 py-2">
       <div className="pb-2 text-[11.5px] leading-snug text-[#607d8b]">
         Defaults for every new graph. Options you leave alone keep Finch's automatic choice for each graph type. Changed options are shown in blue; click <RotateCcw size={10} className="inline" /> to undo one.
       </div>
@@ -273,6 +338,10 @@ export function GraphPrefsPanel() {
         </Section>
       ))}
       <div className="pt-2 text-[11px] text-[#7a8796]">Individual graphs can still be changed freely; preferences only set where each new graph starts.</div>
+    </div>
+    <div className="sticky top-2 shrink-0 self-start py-2">
+      <GraphPrefsPreview s={s} />
+    </div>
     </div>
   );
 }

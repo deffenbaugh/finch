@@ -40,7 +40,7 @@ export function SettingsDialog() {
     <Modal
       title="Settings"
       onClose={close}
-      width={tab === "graphs" ? 760 : 640}
+      width={tab === "graphs" ? 1060 : 640}
       footer={
         <>
           <button className="btn mr-auto" onClick={() => resetSettings()}>

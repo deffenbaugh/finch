@@ -8,14 +8,14 @@ import { rocCurve } from "../stats/coxroc";
 import { multipleTTestRows } from "../lib/analyses";
 import { clean, mean as meanOf } from "../stats/descriptive";
 import { histogram, qqPoints } from "../stats/extras";
-import { summarize, usedRows, xyPoints, survivalSubjects, contingencyMatrix, columnValues, isSummaryMode, nestedSubjects, type Summary } from "../lib/tableData";
+import { summarize, summaryFromValues, usedRows, xyPoints, survivalSubjects, contingencyMatrix, columnValues, isSummaryMode, nestedSubjects, type Summary } from "../lib/tableData";
 import { kaplanMeier } from "../stats/survival";
 import type { SurvivalSubject } from "../stats/survival";
 import { sd as sdOf, sortedCopy, percentile } from "../stats/descriptive";
-import { letter } from "../lib/factory";
+import { hasCategoryAxis, letter } from "../lib/factory";
 import { dashArray, DEFAULT_BRACKET_STYLE, resolveStyle, type ResolvedStyle } from "../lib/styles";
 import { RichText, plainLength } from "./RichText";
-import { buildAxis, formatTick, type AxisMap } from "./scales";
+import { buildAxis, formatTick, valueLabel, type AxisMap } from "./scales";
 
 // ------------------------------------------------------------------ element references
 
@@ -160,7 +160,15 @@ function pointOffsets(ysPx: number[], width: number, size: number, layout: Graph
 }
 
 function errorExtent(s: Summary, mode: GraphFormat["errorBar"]): { center: number; lo: number; hi: number } {
-  const c = mode === "iqr" ? s.median : s.mean;
+  const r = rawErrorExtent(s, mode);
+  // e.g. median/IQR requested for data entered as mean, SD, N: fall back to the mean without a bar
+  if (!Number.isFinite(r.center)) return { center: s.mean, lo: s.mean, hi: s.mean };
+  if (!Number.isFinite(r.lo) || !Number.isFinite(r.hi)) return { center: r.center, lo: r.center, hi: r.center };
+  return r;
+}
+
+function rawErrorExtent(s: Summary, mode: GraphFormat["errorBar"]): { center: number; lo: number; hi: number } {
+  const c = mode === "iqr" || mode === "quartiles" ? s.median : s.mean;
   switch (mode) {
     case "sd":
       return { center: c, lo: c - s.sd, hi: c + s.sd };
@@ -169,6 +177,7 @@ function errorExtent(s: Summary, mode: GraphFormat["errorBar"]): { center: numbe
     case "ci":
       return { center: c, lo: c - s.ci, hi: c + s.ci };
     case "iqr":
+    case "quartiles":
       return { center: c, lo: s.q1, hi: s.q3 };
     case "range":
       return { center: c, lo: s.min, hi: s.max };
@@ -273,7 +282,7 @@ export function GraphView(props: GraphViewProps) {
   const isHeat = kind === "heatmap";
   const isPie = kind === "pie" || kind === "donut";
   const isNestedPlot = kind === "nestedScatter" || kind === "superplot";
-  const isCategory = kind === "bar" || kind === "scatter" || kind === "box" || kind === "violin" || kind === "beforeAfter" || kind === "contingencyBar" || stacked || isHeat || isNestedPlot;
+  const isCategory = hasCategoryAxis(kind);
   const grouped = isCategory && !stacked && !isHeat && (t.kind === "grouped" || kind === "contingencyBar");
   const gid = `${graph.id}${idSuffix}`;
   const clipId = `clip-${gid}`;
@@ -335,8 +344,11 @@ export function GraphView(props: GraphViewProps) {
   let yHi = -Infinity;
   let xLo = Infinity;
   let xHi = -Infinity;
-  const extendY = (...v: number[]) => v.forEach((x) => isFiniteNum(x) && ((yLo = Math.min(yLo, x)), (yHi = Math.max(yHi, x))));
-  const extendX = (...v: number[]) => v.forEach((x) => isFiniteNum(x) && ((xLo = Math.min(xLo, x)), (xHi = Math.max(xHi, x))));
+  // smallest positive values too, so a log axis can start sensibly when some values are ≤ 0
+  let yPos = Infinity;
+  let xPos = Infinity;
+  const extendY = (...v: number[]) => v.forEach((x) => isFiniteNum(x) && ((yLo = Math.min(yLo, x)), (yHi = Math.max(yHi, x)), x > 0 && (yPos = Math.min(yPos, x))));
+  const extendX = (...v: number[]) => v.forEach((x) => isFiniteNum(x) && ((xLo = Math.min(xLo, x)), (xHi = Math.max(xHi, x)), x > 0 && (xPos = Math.min(xPos, x))));
 
   type ProtoGroup = Omit<Group, "x" | "width"> & { outer: number; inner: number };
   const proto: ProtoGroup[] = [];
@@ -415,10 +427,10 @@ export function GraphView(props: GraphViewProps) {
       const e = errorExtent(g.summary, f.errorBar);
       const s = st(g.ds);
       if (kind === "bar" || kind === "contingencyBar" || kind === "scatter") extendY(e.center, e.lo, e.hi);
-      if (kind === "box" || kind === "violin" || s.showSymbols || kind === "beforeAfter" || kind === "scatter") extendY(...g.values);
+      if (kind === "box" || kind === "violin" || s.showSymbols || kind === "beforeAfter" || kind === "scatter") g.values.forEach((v) => extendY(v));
       if (kind === "violin" && g.values.length > 1) {
-        const lo = Math.min(...g.values);
-        const hi = Math.max(...g.values);
+        const lo = g.values.reduce((a, b) => Math.min(a, b), Infinity);
+        const hi = g.values.reduce((a, b) => Math.max(a, b), -Infinity);
         const pad = (hi - lo) * 0.15 || 1;
         extendY(lo - pad, hi + pad);
       }
@@ -614,8 +626,9 @@ export function GraphView(props: GraphViewProps) {
     headroom,
     pad: (includeZero && kind !== "volcano") || kind === "km" || kind === "roc" ? 0 : 0.04,
     tickCount: Math.max(3, Math.round(plotH / 40)),
+    minPositive: yPos,
   });
-  const xA: AxisMap | null = isCategory ? null : buildAxis(xF, xLo, xHi, plotW, false, { includeZero: kind === "km", pad: kind === "km" || kind === "roc" ? 0 : 0.03, tickCount: Math.max(3, Math.round(plotW / 55)) });
+  const xA: AxisMap | null = isCategory ? null : buildAxis(xF, xLo, xHi, plotW, false, { includeZero: kind === "km", pad: kind === "km" || kind === "roc" ? 0 : 0.03, tickCount: Math.max(3, Math.round(plotW / 55)), minPositive: xPos });
   const yPx = (v: number) => {
     const p = yA.map(v);
     return Number.isFinite(p) ? p : plotH;
@@ -744,6 +757,25 @@ export function GraphView(props: GraphViewProps) {
       bracketGeom.push({ id: b.id, x1, x2, y: y + b.dy, label: b.label, style: s });
     }
   }
+  // grow the canvas so brackets (and their labels) above the plot are not cut off in exports
+  const bracketRise = Math.max(0, -Math.min(0, ...bracketGeom.map((b) => b.y - (b.style.fontSize ?? fs) * 1.4)));
+  {
+    const room = m.top - 10 - titleH - (showLegend && legendPos === "top" ? legendH + 6 : 0);
+    const extra = Math.max(0, bracketRise - room);
+    if (extra > 0) {
+      m.top += extra;
+      H += extra;
+    }
+    // a horizontal legend wider than the plot extends past it on both sides
+    if (showLegend && horizontalLegend && legendW > plotW) {
+      const side = (legendW - plotW) / 2 + 4;
+      const addL = Math.max(0, side - m.left);
+      const addR = Math.max(0, side - m.right);
+      m.left += addL;
+      m.right += addR;
+      W += addL + addR;
+    }
+  }
 
   // ------------------------------------------------ render helpers
   const defs: React.ReactNode[] = [];
@@ -811,7 +843,6 @@ export function GraphView(props: GraphViewProps) {
         if (!subs.length) continue;
         const means = subs.map((sj) => sj.values.reduce((a, v) => a + v, 0) / sj.values.length);
         const gm = means.reduce((a, v) => a + v, 0) / means.length;
-        const sem = means.length > 1 ? sdOf(means) / Math.sqrt(means.length) : 0;
         const nodes: React.ReactNode[] = [];
         if (kind === "nestedScatter") {
           const sbw = g.width / subs.length;
@@ -834,7 +865,13 @@ export function GraphView(props: GraphViewProps) {
         }
         const lw = g.width * 0.7;
         elements.push(wrap(dsRef(g.ds, "center"), `gm${g.key}`, <line x1={g.x - lw / 2} x2={g.x + lw / 2} y1={yPx(gm)} y2={yPx(gm)} stroke={s.centerColor} strokeWidth={s.centerWidth * 1.2} />));
-        if (f.errorBar !== "none" && sem > 0) elements.push(wrap(dsRef(g.ds, "error"), `ge${g.key}`, errBar(g.x, s, gm - sem, gm + sem, gm, "e", g.width * 0.35)));
+        if (f.errorBar !== "none" && means.length > 1) {
+          const ne = errorExtent(summaryFromValues(means), f.errorBar);
+          // the line marks the mean of subject means; median-based modes are drawn around it
+          const lo = f.errorBar === "iqr" || f.errorBar === "quartiles" || f.errorBar === "range" ? ne.lo : gm - (ne.center - ne.lo);
+          const hi = f.errorBar === "iqr" || f.errorBar === "quartiles" || f.errorBar === "range" ? ne.hi : gm + (ne.hi - ne.center);
+          if (hi > lo) elements.push(wrap(dsRef(g.ds, "error"), `ge${g.key}`, errBar(g.x, s, lo, hi, gm, "e", g.width * 0.35)));
+        }
         continue;
       }
       if (stacked) {
@@ -918,8 +955,8 @@ export function GraphView(props: GraphViewProps) {
           );
       } else if (kind === "violin") {
         if (pts.length < 2) continue;
-        const lo = Math.min(...pts);
-        const hi = Math.max(...pts);
+        const lo = pts.reduce((a, b) => Math.min(a, b), Infinity);
+        const hi = pts.reduce((a, b) => Math.max(a, b), -Infinity);
         const pad = (hi - lo) * 0.15 || 1;
         const grid = Array.from({ length: 60 }, (_, i) => lo - pad + ((hi - lo + 2 * pad) * i) / 59);
         const dens = kde(pts, grid);
@@ -937,11 +974,23 @@ export function GraphView(props: GraphViewProps) {
         elements.push(
           wrap(dsRef(g.ds, "bar"), `vi${g.key}`, [
             <path key="v" clipPath={`url(#${clipId})`} d={d} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={stroke} strokeWidth={s.barBorderWidth} />,
-            qline(sm.median, "4 2", Math.max(1.2, s.centerWidth), "m"),
-            qline(sm.q1, "1.5 1.5", Math.max(0.8, aw), "q1"),
-            qline(sm.q3, "1.5 1.5", Math.max(0.8, aw), "q3"),
+            ...(f.errorBar === "quartiles"
+              ? [qline(sm.median, "4 2", Math.max(1.2, s.centerWidth), "m"), qline(sm.q1, "1.5 1.5", Math.max(0.8, aw), "q1"), qline(sm.q3, "1.5 1.5", Math.max(0.8, aw), "q3")]
+              : []),
           ]),
         );
+        if (f.errorBar !== "quartiles" && f.errorBar !== "none") {
+          // center (mean, or median for median-based modes) plus an error bar inside the violin
+          const vc = f.errorBar === "iqr" || f.errorBar === "range" ? sm.median : f.centerLine === "median" ? sm.median : sm.mean;
+          const ve = f.errorBar === "iqr" || f.errorBar === "range" ? e : { lo: e.lo - e.center + vc, hi: e.hi - e.center + vc };
+          const cw = Math.max(4, Math.min(widthAt(vc) * 0.9, g.width * 0.18));
+          elements.push(
+            wrap(dsRef(g.ds, "error"), `ve${g.key}`, [
+              errBar(g.x, s, ve.lo, ve.hi, vc, "e", g.width * 0.2),
+              <line key="c" x1={g.x - cw} x2={g.x + cw} y1={yPx(vc)} y2={yPx(vc)} stroke={s.centerColor === "#000000" ? darken(s.color, 0.45) : s.centerColor} strokeWidth={Math.max(1.2, s.centerWidth)} />,
+            ]),
+          );
+        }
         if (s.showSymbols) {
           const ys = pts.map(yPx);
           const offs = pointOffsets(ys, g.width * 0.5, s.symbolSize * 0.8, "jitter", g.ds);
@@ -1085,7 +1134,7 @@ export function GraphView(props: GraphViewProps) {
         if (f.heatShowValues && Number.isFinite(v))
           cells.push(
             <text key={`t${r}`} x={x + band / 2} y={y + ch / 2} fontSize={Math.min(fs * 0.85, ch * 0.6, band / 3)} fontFamily={ff} textAnchor="middle" dominantBaseline="central" fill={textOn(col)}>
-              {isCorr ? v.toFixed(2) : formatTick(v, yF, [heatLo, heatHi])}
+              {isCorr ? v.toFixed(2) : valueLabel(v, yF)}
             </text>,
           );
       }
@@ -1109,7 +1158,7 @@ export function GraphView(props: GraphViewProps) {
         <rect x={bx} y={by} width={10} height={bh} fill={`url(#${gradId})`} stroke="#000" strokeWidth={0.5} />
         {[heatHi, (heatLo + heatHi) / 2, heatLo].map((v, i) => (
           <text key={i} x={bx + 14} y={by + (i * bh) / 2} fontSize={fs * 0.85} fontFamily={ff} dominantBaseline="central" fill="#000">
-            {Number.isFinite(v) ? formatTick(v, yF, [heatLo, heatHi]) : ""}
+            {Number.isFinite(v) ? valueLabel(v, yF) : ""}
           </text>
         ))}
       </g>,
@@ -1258,7 +1307,7 @@ export function GraphView(props: GraphViewProps) {
       const lr = r0 > 0 ? (R + r0) / 2 : R * 0.62;
       const mode = f.pieLabels ?? "percent";
       const frac = p.value / total;
-      const label = mode === "percent" ? `${(100 * frac).toFixed(frac < 0.1 ? 1 : 0)}%` : mode === "value" ? formatTick(p.value, f.yAxis, [p.value]) : mode === "label" ? dsLabel(p.ds) : "";
+      const label = mode === "percent" ? `${(100 * frac).toFixed(frac < 0.1 ? 1 : 0)}%` : mode === "value" ? valueLabel(p.value, f.yAxis) : mode === "label" ? dsLabel(p.ds) : "";
       const fillCol = s.barFill === "none" ? "#ffffff" : s.barFill;
       elements.push(
         wrap(dsRef(p.ds, "bar"), `pie${p.ds}`, [
@@ -1484,7 +1533,7 @@ export function GraphView(props: GraphViewProps) {
         break;
       case "top":
         lx = (plotW - legendW) / 2;
-        ly = -legendH - 6;
+        ly = -legendH - 6 - bracketRise;
         break;
       case "bottom":
         lx = (plotW - legendW) / 2;
@@ -1674,7 +1723,9 @@ export function GraphView(props: GraphViewProps) {
 
   // ---------------- resize handles
   const handleNodes: React.ReactNode[] = [];
-  if (interactive && props.onResize) {
+  // shown only once the axes or the plot area is clicked, so the graph otherwise looks exactly as exported
+  const showHandles = selected?.type === "axis" || selected?.type === "plot" || selected?.type === "axisTitle";
+  if (interactive && props.onResize && showHandles) {
     const hs = 6;
     const startResize = (e: React.PointerEvent, dir: "w" | "h" | "both") => {
       const w0 = f.width;
@@ -1703,6 +1754,9 @@ export function GraphView(props: GraphViewProps) {
   ) : null;
 
   const plotBg = f.plotBackground && f.plotBackground !== "none" ? f.plotBackground : "transparent";
+  // with a manual axis range, values outside it must not spill over the axes and labels
+  const clipData = !isPie && !isHeat && (!yF.auto || (!!xA && !xF.auto));
+  const dataClipPad = 1 + Math.max(0, ...t.datasets.map((_, i) => st(i).symbolSize / 2));
   const content = (
     <>
       <rect x={0} y={0} width={W} height={H} fill={f.pageBackground || "#ffffff"} onPointerDown={interactive ? (e) => beginDrag(e, null) : undefined} />
@@ -1710,12 +1764,15 @@ export function GraphView(props: GraphViewProps) {
         <clipPath id={clipId}>
           <rect x={0} y={-2} width={plotW} height={plotH + 4} />
         </clipPath>
+        <clipPath id={`${clipId}-data`}>
+          <rect x={-dataClipPad} y={-dataClipPad} width={plotW + 2 * dataClipPad} height={plotH + 2 * dataClipPad} />
+        </clipPath>
         {defs}
       </defs>
       {titleNode}
       <g transform={`translate(${m.left},${m.top})`}>
         <rect x={0} y={0} width={plotW} height={plotH} fill={plotBg} onPointerDown={interactive ? (e) => beginDrag(e, { type: "plot" }) : undefined} />
-        {elements}
+        {clipData ? <g clipPath={`url(#${clipId}-data)`}>{elements}</g> : elements}
         {refNodes}
         <g key="yaxis" {...hit({ type: "axis", axis: "y" })}>
           {yAxisNodes}

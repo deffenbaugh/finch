@@ -10,7 +10,7 @@ import { LayoutView } from "./components/LayoutView";
 import { WelcomeModal } from "./components/WelcomeModal";
 import { AnalyzeDialog } from "./components/AnalyzeDialog";
 import { ImportDialog, TransformDialog } from "./components/SmallDialogs";
-import { newProject, openProject, saveProject } from "./lib/actions";
+import { newProject, openProject, pollLinkedTables, saveProject } from "./lib/actions";
 import { installNativeHandlers, runCommand } from "./lib/commands";
 import { installAutosave } from "./lib/autosave";
 import { LayoutGraphsDialog, UniformDialog } from "./components/GraphDialogs";
@@ -126,6 +126,16 @@ export default function App() {
   }, []);
 
   React.useEffect(() => installAutosave(), []);
+  // tables linked to CSV files reload when the file is saved elsewhere
+  React.useEffect(() => {
+    let busy = false;
+    const id = window.setInterval(() => {
+      if (busy) return;
+      busy = true;
+      pollLinkedTables().finally(() => (busy = false));
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, []);
   React.useEffect(() => {
     installSettings();
     if (!getSettings().showWelcome && useStore.getState().dialog?.kind === "welcome" && !useStore.getState().project.tables.length) useStore.getState().setDialog(null);

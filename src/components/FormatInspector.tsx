@@ -7,7 +7,7 @@ import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, Se
 import { useGraphSelection } from "./GraphEditor";
 import { useReorder } from "./reorder";
 import { resolveStyle } from "../lib/styles";
-import { allowedGraphKinds, letter } from "../lib/factory";
+import { allowedGraphKinds, hasCategoryAxis, letter } from "../lib/factory";
 import { addPValueBrackets, autoArrangeLayout, changeGraphKind, moveDataset, relabelBrackets } from "../lib/actions";
 import { uid } from "../lib/ids";
 
@@ -21,6 +21,14 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 type Tab = "graph" | "axes" | "data" | "annotate";
+
+/** Graph types that draw error bars (or, for violins, inner summary markings). */
+const hasErrorBars = (k: GraphKind) => k === "bar" || k === "scatter" || k === "violin" || k === "xy" || k === "nestedScatter" || k === "superplot";
+const NO_ERROR_BARS: Partial<Record<GraphKind, string>> = {
+  box: "Box plots show the median and quartiles; set the whiskers below.",
+  beforeAfter: "Before-after graphs show every subject's paired values.",
+  contingencyBar: "Bars show counts, so there are no error bars.",
+};
 
 export function GraphInspector({ graph }: { graph: GraphSpec }) {
   const apply = useStore((s) => s.apply);
@@ -38,8 +46,8 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
   const selectEl = useGraphSelection((s) => s.set);
   const f = graph.format;
   const setKind = (k: GraphKind) => changeGraphKind(graph.id, k);
-  const isCategory = !["xy", "km"].includes(graph.kind);
-  const kinds = t ? allowedGraphKinds(t.kind) : [];
+  const isCategory = hasCategoryAxis(graph.kind);
+  const kinds = t ? allowedGraphKinds(t.kind, t.entryMode !== "replicates") : [];
 
   // Bracket targets for manual brackets
   const targets: Array<{ value: string; label: string }> = [];
@@ -82,21 +90,27 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
             <KindOptions graph={graph} />
             {!["km", "heatmap", "corrmatrix", "pie", "donut", "volcano", "qq", "histogram", "stacked", "stacked100"].includes(graph.kind) && (
               <Sec title="Data appearance (all data sets)">
-                <Row label="Error bars">
-                  <Select
-                    value={f.errorBar}
-                    onChange={(v) => ed.setF({ errorBar: v })}
-                    options={[
-                      { value: "sd", label: "Mean ± SD" },
-                      { value: "sem", label: "Mean ± SEM" },
-                      { value: "ci", label: "Mean ± 95% CI" },
-                      { value: "iqr", label: "Median ± IQR" },
-                      { value: "range", label: "Range" },
-                      { value: "none", label: graph.kind === "xy" ? "None (plot each replicate)" : "None" },
-                    ]}
-                    width={150}
-                  />
-                </Row>
+                {hasErrorBars(graph.kind) ? (
+                  <Row label={graph.kind === "violin" ? "Inside violins" : "Error bars"}>
+                    <Select
+                      value={f.errorBar === "quartiles" && graph.kind !== "violin" ? "iqr" : f.errorBar}
+                      onChange={(v) => ed.setF({ errorBar: v })}
+                      options={[
+                        ...(graph.kind === "violin" ? [{ value: "quartiles" as const, label: "Median & quartile lines" }] : []),
+                        { value: "sd", label: "Mean ± SD" },
+                        { value: "sem", label: "Mean ± SEM" },
+                        { value: "ci", label: "Mean ± 95% CI" },
+                        { value: "iqr", label: "Median ± IQR" },
+                        { value: "range", label: "Range (min–max)" },
+                        { value: "none", label: graph.kind === "xy" ? "None (plot each replicate)" : "None" },
+                      ]}
+                      width={150}
+                    />
+                  </Row>
+                ) : (
+                  <div className="py-1 text-[11px] leading-snug text-[#7a8796]">{NO_ERROR_BARS[graph.kind] ?? "This graph type has no error bars."}</div>
+                )}
+                {graph.kind === "beforeAfter" && <Toggle label="Lines between paired points" checked={f.pairedLines !== false} onChange={(v) => ed.setF({ pairedLines: v })} />}
                 {graph.kind !== "xy" && graph.kind !== "contingencyBar" && (
                   <>
                     <Toggle label="Show individual points" checked={f.showPoints} onChange={(v) => ed.setF({ showPoints: v })} />

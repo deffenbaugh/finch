@@ -87,49 +87,49 @@ export function solve(Ain: Matrix, bin: number[]): number[] | null {
  * Returns coefficients and the residual sum of squares.
  */
 export function leastSquares(X: Matrix, y: number[]): { beta: number[]; rss: number; rank: number } {
+  // Householder QR that skips (linearly dependent) columns: accepted columns occupy rows 0..rank-1 of R.
   const n = X.length;
   const p = X[0]?.length ?? 0;
   const A = X.map((r) => [...r]);
   const b = [...y];
-  const R_diag: number[] = [];
-  const active: boolean[] = new Array(p).fill(true);
-  for (let k = 0; k < p && k < n; k++) {
+  const rowOf: number[] = new Array(p).fill(-1); // row of R holding each accepted column
+  const colNorm = new Array<number>(p).fill(0);
+  for (let j = 0; j < p; j++) for (let i = 0; i < n; i++) colNorm[j] += X[i][j] ** 2;
+  let r = 0;
+  for (let k = 0; k < p && r < n; k++) {
     let norm = 0;
-    for (let i = k; i < n; i++) norm += A[i][k] ** 2;
+    for (let i = r; i < n; i++) norm += A[i][k] ** 2;
     norm = Math.sqrt(norm);
-    if (norm < 1e-12) {
-      active[k] = false;
-      R_diag.push(0);
-      continue;
-    }
-    const alpha = A[k][k] > 0 ? -norm : norm;
+    // dependent on earlier columns (what is left is round-off)
+    if (norm < 1e-10 * Math.max(1, Math.sqrt(colNorm[k]))) continue;
+    const alpha = A[r][k] > 0 ? -norm : norm;
     const v = new Array<number>(n).fill(0);
-    for (let i = k; i < n; i++) v[i] = A[i][k];
-    v[k] -= alpha;
+    for (let i = r; i < n; i++) v[i] = A[i][k];
+    v[r] -= alpha;
     let vnorm = 0;
-    for (let i = k; i < n; i++) vnorm += v[i] ** 2;
-    if (vnorm === 0) {
-      R_diag.push(alpha);
-      continue;
+    for (let i = r; i < n; i++) vnorm += v[i] ** 2;
+    if (vnorm > 0) {
+      for (let j = k; j < p; j++) {
+        let s2 = 0;
+        for (let i = r; i < n; i++) s2 += v[i] * A[i][j];
+        const f = (2 * s2) / vnorm;
+        for (let i = r; i < n; i++) A[i][j] -= f * v[i];
+      }
+      let s2 = 0;
+      for (let i = r; i < n; i++) s2 += v[i] * b[i];
+      const f = (2 * s2) / vnorm;
+      for (let i = r; i < n; i++) b[i] -= f * v[i];
     }
-    for (let j = k; j < p; j++) {
-      let s = 0;
-      for (let i = k; i < n; i++) s += v[i] * A[i][j];
-      const f = (2 * s) / vnorm;
-      for (let i = k; i < n; i++) A[i][j] -= f * v[i];
-    }
-    let s = 0;
-    for (let i = k; i < n; i++) s += v[i] * b[i];
-    const f = (2 * s) / vnorm;
-    for (let i = k; i < n; i++) b[i] -= f * v[i];
-    R_diag.push(A[k][k]);
+    rowOf[k] = r;
+    r++;
   }
   const beta = new Array<number>(p).fill(0);
-  for (let i = Math.min(p, n) - 1; i >= 0; i--) {
-    if (!active[i]) continue;
-    let s = b[i];
-    for (let j = i + 1; j < p; j++) s -= A[i][j] * beta[j];
-    beta[i] = s / A[i][i];
+  for (let k = p - 1; k >= 0; k--) {
+    const i = rowOf[k];
+    if (i < 0) continue;
+    let s2 = b[i];
+    for (let j = k + 1; j < p; j++) if (rowOf[j] >= 0) s2 -= A[i][j] * beta[j];
+    beta[k] = s2 / A[i][k];
   }
   let rss = 0;
   for (let i = 0; i < n; i++) {
@@ -137,5 +137,5 @@ export function leastSquares(X: Matrix, y: number[]): { beta: number[]; rss: num
     for (let j = 0; j < p; j++) fit += X[i][j] * beta[j];
     rss += (y[i] - fit) ** 2;
   }
-  return { beta, rss, rank: active.filter(Boolean).length };
+  return { beta, rss, rank: r };
 }

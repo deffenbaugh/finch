@@ -37,6 +37,11 @@ html.dark .border-\[\#9fb0c3\]:not(.keep-light) { border-color: hsl(211.7 17.3% 
 html.dark .hover\:border-sp-blue:hover:not(.keep-light) { border-color: hsl(212.0 51.6% 56.6%); }
 html.dark .bg-\[\#f5f8fb\]:not(.keep-light) { background-color: hsl(210.0 32.1% 13.7%); }
 html.dark .bg-sp-border:not(.keep-light) { background-color: hsl(212.7 19.2% 25.0%); }
+html.dark .border-\[\#f0c36d\]:not(.keep-light) { border-color: hsl(39.4 61.0% 38.9%); }
+html.dark .bg-\[\#fff8e1\]:not(.keep-light) { background-color: hsl(46.0 75.0% 16.2%); }
+html.dark .text-\[\#7a5a00\]:not(.keep-light) { color: hsl(44.3 90.0% 74.9%); }
+html.dark .border-\[\#b9d3ee\]:not(.keep-light) { border-color: hsl(210.6 45.7% 30.2%); }
+html.dark .bg-\[\#eef5fd\]:not(.keep-light) { background-color: hsl(212.0 59.2% 14.5%); }
 html.dark .border-\[\#b9c6d5\]:not(.keep-light) { border-color: hsl(212.1 18.8% 33.2%); }
 html.dark .bg-\[\#dfe7f1\]:not(.keep-light) { background-color: hsl(213.3 29.3% 18.7%); }
 html.dark .bg-\[\#d5e8d4\]:not(.keep-light) { background-color: hsl(117.0 22.7% 21.9%); }

@@ -41,6 +41,7 @@ export function kaplanMeier(subjects: SurvivalSubject[], confidence = 0.95): Kap
   const steps: KMStep[] = [{ time: 0, survival: 1, se: 0, lower: 1, upper: 1, atRisk, events: 0, censored: 0 }];
   const censorTicks: Array<{ time: number; survival: number }> = [];
   let median = NaN;
+  let halfAt = NaN; // survival is exactly 0.5 from this time: the median is midway to the next event
   for (const t of times) {
     const here = data.filter((s) => s.time === t);
     const d = here.filter((s) => s.event === 1).length;
@@ -61,7 +62,9 @@ export function kaplanMeier(subjects: SurvivalSubject[], confidence = 0.95): Kap
         upper = 0;
       }
       steps.push({ time: t, survival: S, se, lower, upper, atRisk, events: d, censored: c });
-      if (Number.isNaN(median) && S <= 0.5 + 1e-12) median = t;
+      if (Number.isNaN(median) && !Number.isNaN(halfAt)) median = (halfAt + t) / 2;
+      else if (Number.isNaN(median) && Math.abs(S - 0.5) < 1e-12) halfAt = t;
+      else if (Number.isNaN(median) && S < 0.5) median = t;
     } else if (c > 0) {
       const last = steps[steps.length - 1];
       steps.push({ ...last, time: t, atRisk, events: 0, censored: c });
@@ -69,6 +72,7 @@ export function kaplanMeier(subjects: SurvivalSubject[], confidence = 0.95): Kap
     for (let i = 0; i < c; i++) censorTicks.push({ time: t, survival: S });
     atRisk -= here.length;
   }
+  if (Number.isNaN(median) && !Number.isNaN(halfAt)) median = halfAt;
   return { steps, censorTicks, median, n: data.length, events: data.filter((s) => s.event === 1).length };
 }
 

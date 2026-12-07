@@ -95,6 +95,13 @@ fn file_exists(path: String) -> bool {
     std::path::Path::new(&path).exists()
 }
 
+/// Last-modified time of a file in milliseconds since 1970 (None if it is missing).
+#[tauri::command]
+fn file_modified(path: String) -> Option<u64> {
+    let m = fs::metadata(&path).ok()?.modified().ok()?;
+    m.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+}
+
 /// Quit after the frontend has handled unsaved changes.
 #[tauri::command]
 fn quit_app(app: AppHandle) {
@@ -387,6 +394,7 @@ pub fn run() {
             write_text_file,
             write_binary_file,
             read_text_file,
+            file_modified,
             read_binary_file,
             file_exists,
             quit_app,

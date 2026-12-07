@@ -18,6 +18,8 @@ interface BuildOpts {
   headroom?: number;
   pad?: number;
   tickCount?: number;
+  /** Smallest positive data value (log axes ignore values ≤ 0). */
+  minPositive?: number;
 }
 
 /** Resolve the axis domain (auto or manual) from the data extent. */
@@ -31,8 +33,8 @@ function resolveDomain(fmt: AxisFormat, dataLo: number, dataHi: number, opts: Bu
     hi = log ? 100 : 1;
   }
   if (!fmt.auto) {
-    lo = fmt.min;
-    hi = fmt.max;
+    lo = Math.min(fmt.min, fmt.max);
+    hi = Math.max(fmt.min, fmt.max);
     if (log) {
       if (lo <= 0) lo = 1e-3;
       if (hi <= lo) hi = lo * base;
@@ -40,7 +42,7 @@ function resolveDomain(fmt: AxisFormat, dataLo: number, dataHi: number, opts: Bu
     return [lo, hi];
   }
   if (log) {
-    lo = lo > 0 ? lo : 1;
+    if (!(lo > 0)) lo = opts.minPositive && Number.isFinite(opts.minPositive) ? opts.minPositive : hi > 0 ? hi / base : 1;
     hi = hi > lo ? hi : lo * base;
     lo = Math.pow(base, Math.floor(Math.log(lo) / Math.log(base) + 1e-9));
     hi = Math.pow(base, Math.ceil(Math.log(hi) / Math.log(base) - 1e-9));
@@ -99,6 +101,12 @@ function logTicks(fmt: AxisFormat, lo: number, hi: number): { major: number[]; m
     for (let e = e0 - 1; e <= e1; e++)
       for (let k = 2; k <= 9; k++) {
         const v = k * Math.pow(10, e);
+        if (v >= lo - eps && v <= hi + eps) minor.push(v);
+      }
+  if (fmt.minorCount > 0 && base === 2)
+    for (let e = e0 - 1; e <= e1; e++)
+      for (let k = 1; k <= fmt.minorCount; k++) {
+        const v = Math.pow(2, e) * (1 + k / (fmt.minorCount + 1));
         if (v >= lo - eps && v <= hi + eps) minor.push(v);
       }
   return { major, minor };
@@ -162,10 +170,11 @@ function withThousands(s: string): string {
 }
 
 /** Decimal places that distinguish the given tick values. */
+/** Fewest decimals (0–8) that show every tick exactly (0.25-steps need 2, not 1). */
 function autoDecimals(ticks: number[]): number {
-  if (ticks.length < 2) return 0;
-  const step = Math.abs(ticks[1] - ticks[0]) || 1;
-  return Math.max(0, Math.min(8, -Math.floor(Math.log10(step) + 1e-9)));
+  if (!ticks.length) return 0;
+  for (let d = 0; d < 8; d++) if (ticks.every((v) => Math.abs(Number(v.toFixed(d)) - v) <= Math.abs(v) * 1e-9 + 1e-12)) return d;
+  return 8;
 }
 
 const SI = ["p", "n", "µ", "m", "", "k", "M", "G", "T"];
@@ -176,6 +185,12 @@ export function siFormat(v: number, decimals: number | null): string {
   const m = v / Math.pow(1000, e3);
   const s = decimals !== null ? m.toFixed(decimals) : String(Number(m.toPrecision(3)));
   return s + SI[e3 + 4];
+}
+
+/** A data value shown as a label (heat-map cells, pie slices): 3 significant digits in the axis's number format. */
+export function valueLabel(v: number, fmt: AxisFormat): string {
+  const r = Number(v.toPrecision(3));
+  return formatTick(r, { ...fmt, scale: "linear" }, [r]);
 }
 
 /** Format a tick label (rich text: may contain ^{…} superscripts). */

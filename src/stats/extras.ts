@@ -618,10 +618,14 @@ export interface Histogram {
 
 export function histogram(sets: number[][], binWidth?: number | null, binStart?: number | null): Histogram {
   const all = sets.flat();
-  const w = binWidth && binWidth > 0 ? binWidth : autoBinWidth(all);
+  let w = binWidth && binWidth > 0 ? binWidth : autoBinWidth(all);
   if (!all.length) return { binWidth: w, start: 0, centers: [], counts: sets.map(() => []) };
-  const lo = Math.min(...all);
-  const hi = Math.max(...all);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const v of all) (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
+  // a tiny bin width would mean millions of bins: widen it to at most MAX_BINS
+  const MAX_BINS = 2000;
+  if ((hi - lo) / w > MAX_BINS) w = niceBinWidth((hi - lo) / MAX_BINS);
   const start = binStart != null && Number.isFinite(binStart) && binStart <= lo ? binStart : Math.floor(lo / w + 1e-9) * w;
   const nb = Math.max(1, Math.floor((hi - start) / w + 1e-9) + 1);
   const counts = sets.map((s) => {
