@@ -327,7 +327,7 @@ export function GraphPrefsPanel() {
           />
         </PrefRow>
         <PrefRow label="P values on brackets" changed={s.pLabelStyle !== "stars"} onReset={() => setSettings({ pLabelStyle: "stars" })}>
-          <Select value={s.pLabelStyle} onChange={(v) => setSettings({ pLabelStyle: v as Settings["pLabelStyle"] })} options={o([["stars", "Asterisks (*, **, ns)"], ["exact", "Exact (p = 0.0032)"]])} width={170} />
+          <Select value={s.pLabelStyle} onChange={(v) => setSettings({ pLabelStyle: v as Settings["pLabelStyle"] })} options={o([["stars", "Asterisks (*, **, ns)"], ["exact", "Exact (P = 0.0032)"], ["exact4", "Exact, 4 decimals (P = 0.8896)"]])} width={170} />
         </PrefRow>
       </Section>
       {SECTIONS.map((sec) => (

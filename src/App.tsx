@@ -273,9 +273,14 @@ export default function App() {
       <div className="flex h-[22px] shrink-0 items-center gap-4 border-t border-sp-border bg-[#e9eef5] px-3 text-[10.5px] text-[#4f6479]">
         <span>{filePath ?? "Unsaved project"}</span>
         <span>
-          {project.tables.length} tables · {project.analyses.length} results · {project.graphs.length} graphs · {project.layouts.length} layouts
+          {[
+            plural(project.tables.length, "table"),
+            plural(project.analyses.length, "result"),
+            plural(project.graphs.length, "graph"),
+            plural(project.layouts.length, "layout"),
+          ].join(" · ")}
         </span>
-        <span className="ml-auto">Click a graph element to format it · ⌘Z undo · ⌘S save · Help ▸ Keyboard Shortcuts</span>
+        <span className="ml-auto">⌘Z undo · ⌘S save · Help ▸ Keyboard Shortcuts</span>
       </div>
       {dialog?.kind === "welcome" && <WelcomeModal />}
       {dialog?.kind === "analyze" && <AnalyzeDialog tableId={dialog.tableId} preset={dialog.preset} editId={dialog.editId} />}
@@ -294,3 +299,6 @@ export default function App() {
     </div>
   );
 }
+
+/** "1 table", "2 tables", "0 layouts". */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;

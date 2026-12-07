@@ -131,6 +131,42 @@ export function plainLength(s: string): number {
   return parseRich(s).reduce((n, seg) => n + seg.text.length * seg.scale, 0);
 }
 
+/** Advance widths of Arial/Helvetica (thousandths of the font size) for ASCII; other characters use 0.6. */
+const ARIAL_W: Record<string, number> = (() => {
+  const w: Record<string, number> = {};
+  const set = (chars: string, v: number) => [...chars].forEach((c) => (w[c] = v));
+  set("abdeghnopqu0123456789$#_?L", 556);
+  set("cksvxyzJ", 500);
+  set("ijl'", 222);
+  set("ft ./:;!|I", 278);
+  set("r-()[]{}`", 333);
+  set("*", 389);
+  set("mM", 833);
+  set("ABEKPSVXY&", 667);
+  set("CDHNRUw", 722);
+  set("FTZ", 611);
+  set("GOQ", 778);
+  set("W", 944);
+  set("%", 889);
+  set("+=<>~^", 584);
+  set('"', 355);
+  set("@", 1015);
+  return w;
+})();
+
+/**
+ * Width estimate of a rich string that follows the real glyph widths of Arial/Helvetica (the default
+ * graph font) instead of an average, so boxes sized from it (the legend) hug the text. Slightly generous
+ * so text is never cut off; fonts known to run wider or narrower are scaled.
+ */
+export function measureRich(s: string, size: number, bold = false, family = "Arial"): number {
+  const units = parseRich(s).reduce((n, seg) => n + [...seg.text].reduce((a, c) => a + (ARIAL_W[c] ?? 600), 0) * seg.scale, 0);
+  const fam = family.toLowerCase();
+  const famScale = /courier|mono/.test(fam) ? 0 : /verdana|tahoma|geneva/.test(fam) ? 1.15 : /times|georgia|garamond|palatino|serif/.test(fam) && !/sans/.test(fam) ? 0.95 : 1;
+  if (famScale === 0) return plainLength(s) * size * (bold ? 0.62 : 0.6);
+  return (units / 1000) * size * famScale * (bold ? 1.09 : 1) * 1.03;
+}
+
 interface Props {
   text: string;
   x: number;

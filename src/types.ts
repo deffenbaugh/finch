@@ -474,7 +474,8 @@ export interface GraphFormat {
   showBand: boolean;
   showCensorTicks: boolean;
   showLegend: boolean;
-  pLabelStyle: "stars" | "exact";
+  /** stars, exact (2 significant figures) or exact4 (4 decimals). */
+  pLabelStyle: "stars" | "exact" | "exact4";
   xAxis: AxisFormat;
   yAxis: AxisFormat;
   // ---- frame & background

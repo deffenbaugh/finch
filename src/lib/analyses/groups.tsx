@@ -137,7 +137,7 @@ function runThreeWay(spec: AnalysisSpec, t: DataTable): ResultSheet {
   const main: ResultSection = {
     title: "Source of Variation",
     table: {
-      headers: ["Source of Variation", "% of total variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (alpha = ${fmt(alpha)})?`, "Partial η²"],
+      headers: ["Source of Variation", "% of total variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (α = ${fmt(alpha)})?`, "Partial η²"],
       rows: effects.map((e, k) => [e.source, fmt(e.percentVariation), `${fmt(e.f)} (${e.df}, ${resid.df})`, formatP(e.p!), stars(e.p!), sigText(e.p!, alpha), fmt(es[k].partialEta2)]),
     },
     note: `Type III sums of squares (effect coding), so unbalanced designs are handled. ${r.balanced ? "The design is balanced." : "The design is unbalanced."}`,
@@ -230,7 +230,7 @@ function runRmTwoWayBoth(spec: AnalysisSpec, t: DataTable): ResultSheet {
   res.sections.push({
     title: "Source of Variation",
     table: {
-      headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (alpha = ${fmt(alpha)})?`, "Geisser-Greenhouse P", "Huynh-Feldt P", "Partial η²"],
+      headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (α = ${fmt(alpha)})?`, "Geisser-Greenhouse P", "Huynh-Feldt P", "Partial η²"],
       rows: effs.map(([name, w]) => {
         const c = chosenP(w);
         return [name + (c.how ? ` (${c.how})` : ""), `${fmt(w.effect.f)} (${fmt(c.df1)}, ${fmt(c.df2)})`, formatP(c.p), stars(c.p), sigText(c.p, alpha), w.sphericity ? formatP(w.geisserGreenhouse.p) : "—", w.sphericity ? formatP(w.huynhFeldt.p) : "—", fmt(peta(w))];
@@ -344,7 +344,7 @@ function runEquivalence(spec: AnalysisSpec, t: DataTable): ResultSheet {
       [`${ciLevel} CI of the difference (1 − 2α)`, fmtCI(r.ciLower, r.ciUpper)],
       ...(nonInf ? [] : ([["Test against the lower margin: t, P", `t=${fmt(r.tLower)}, P=${formatP(r.pLower)}`], ["Test against the upper margin: t, P", `t=${fmt(r.tUpper)}, P=${formatP(r.pUpper)}`]] as Array<[string, string]>)),
       [nonInf ? "P value (one-sided)" : "P value (the larger of the two)", formatP(r.p)],
-      [`Conclusion (alpha = ${fmt(alpha)})`, `${nameB} is ${verdict} to ${nameA}`],
+      [`Conclusion (α = ${fmt(alpha)})`, `${nameB} is ${verdict} to ${nameA}`],
     ],
     note: nonInf
       ? `B is non-inferior when the lower limit of the ${ciLevel} CI of B - A lies above the margin (a one-sided test at alpha). Higher values are taken as better; for an outcome where lower is better, swap the columns.`
@@ -504,7 +504,7 @@ function runPCorrect(spec: AnalysisSpec, t: DataTable): ResultSheet {
   res.sections.push({
     title: fdr ? "Discoveries" : "Adjusted P values",
     table: {
-      headers: ["Comparison", "P value", "Rank", fdr ? "q value" : "Adjusted P", fdr ? "Discovery?" : `Significant (alpha = ${fmt(alpha)})?`, "Summary"],
+      headers: ["Comparison", "P value", "Rank", fdr ? "q value" : "Adjusted P", fdr ? "Discovery?" : `Significant (α = ${fmt(alpha)})?`, "Summary"],
       rows: valid.map((x, i) => [x.label, formatP(x.p), String(rankOf[i]), formatP(c.adjusted[i]), c.discovery[i] ? "Yes" : "No", stars(c.adjusted[i])]),
     },
     note: method === "bky" ? "The two-stage method decides discoveries at Q directly; the q values are the smallest Q at which each P value becomes a discovery." : undefined,

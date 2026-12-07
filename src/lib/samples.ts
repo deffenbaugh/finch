@@ -27,15 +27,15 @@ export type SampleId = "doseResponse" | "twoWay" | "paired" | "survival" | "grou
 
 export const SAMPLES: Array<{ id: SampleId; title: string; description: string }> = [
   { id: "doseResponse", title: "Dose-response: IC50 curve", description: "log[inhibitor] vs. % response, triplicates, fit with a 4-parameter logistic model." },
-  { id: "twoWay", title: "Two-way ANOVA: Drug × Genotype", description: "Grouped bar + dot plot with Šídák multiple comparisons." },
+  { id: "twoWay", title: "Two-way ANOVA: grouped bars", description: "Drug × Genotype: grouped bar + dot plot with Šídák multiple comparisons." },
   { id: "paired", title: "Paired: Before / After treatment", description: "Matched subjects, paired t test, before-after line plot." },
   { id: "survival", title: "Kaplan-Meier survival", description: "Two treatment arms with censored subjects, log-rank test." },
-  { id: "groups", title: "Three groups: normality, outliers, ANOVA", description: "Column data with one aberrant value: normality tests, ROUT outliers, one-way ANOVA, QQ plot." },
-  { id: "cytokines", title: "Cytokine panel: row-by-row t tests", description: "20 analytes × 2 conditions: a t test per analyte with FDR and a volcano plot." },
+  { id: "groups", title: "Three groups: outliers, ANOVA", description: "Column data with one aberrant value: normality tests, ROUT outliers, one-way ANOVA, QQ plot." },
+  { id: "cytokines", title: "Cytokine panel: many t tests", description: "20 analytes × 2 conditions: a t test per analyte with FDR and a volcano plot." },
   { id: "nested", title: "Nested: cells within mice", description: "Technical replicates (cells) nested in biological replicates (mice): nested comparison and a SuperPlot." },
-  { id: "timecourse", title: "Tumor growth: mixed-effects model", description: "Mice followed over time with missing measurements: two-way repeated measures via a mixed model." },
+  { id: "timecourse", title: "Tumor growth: mixed model", description: "Mice followed over time with missing measurements: two-way repeated measures via a mixed model." },
   { id: "biomarker", title: "Biomarker: ROC curve", description: "Marker levels in controls vs. patients: ROC curve, AUC and cutoffs." },
-  { id: "cohort", title: "Patient cohort: multiple regression", description: "Multiple variables table (one row per patient): multiple linear and logistic regression, Cox regression with covariates and a correlation matrix." },
+  { id: "cohort", title: "Patient cohort: regression", description: "Multiple variables table (one row per patient): multiple linear and logistic regression, Cox regression with covariates and a correlation matrix." },
   { id: "subsets", title: "Immune subsets: stacked bars", description: "Percent of CD45⁺ cells per sample as 100% stacked bars and a heat map." },
 ];
 
@@ -90,7 +90,7 @@ export function buildSample(id: SampleId): Project {
       ];
       t.datasets.forEach((d, c) => (d.values = Array.from({ length: 6 }, () => mu.map((row) => r2(row[c] + R.normal(0, 4.5))))));
       p.tables.push(t);
-      p.analyses.push(analysis(t.id, "twoway", "2way ANOVA of Drug × Genotype", { postHoc: "sidak", compare: "withinRows" }));
+      p.analyses.push(analysis(t.id, "twoway", "Two-way ANOVA of Drug × Genotype", { postHoc: "sidak", compare: "withinRows" }));
       const g = newGraph(t, "bar", "Drug × Genotype");
       g.format.yAxis.title = "Expression (AU)";
       g.format.palette = "colorblind";
@@ -173,7 +173,7 @@ export function buildSample(id: SampleId): Project {
       p.tables.push(t);
       p.analyses.push(analysis(t.id, "normality", "Normality of Tumor volume", { datasets: [0, 1, 2], lognormal: false }));
       p.analyses.push(analysis(t.id, "outliers", "ROUT outliers of Tumor volume", { datasets: [0, 1, 2], outlierMethod: "rout", outlierQ: 1 }));
-      p.analyses.push(analysis(t.id, "oneway", "1way ANOVA of Tumor volume", { datasets: [0, 1, 2], postHoc: "dunnett", control: 0 }));
+      p.analyses.push(analysis(t.id, "oneway", "One-way ANOVA of Tumor volume", { datasets: [0, 1, 2], postHoc: "dunnett", control: 0 }));
       const g = newGraph(t, "scatter", "Tumor volume");
       g.format.yAxis.title = "Tumor volume (mm³)";
       p.graphs.push(g);

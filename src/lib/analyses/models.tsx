@@ -41,7 +41,7 @@ export const pText = (p: number) => {
 const pRowsA = (p: number, alpha: number): Array<[string, string]> => [
   ["P value", formatP(p)],
   ["P value summary", stars(p)],
-  [`Significant (alpha = ${fmt(alpha)})?`, sigText(p, alpha)],
+  [`Significant (α = ${fmt(alpha)})?`, sigText(p, alpha)],
 ];
 
 /** Residual normality (Shapiro-Wilk, or D'Agostino-Pearson for larger samples). */
@@ -227,7 +227,7 @@ export function runCorrelation(spec: AnalysisSpec, t: DataTable, res: ResultShee
         ...(method !== "kendall" ? [["R squared", ...results.map((r) => fmt(r.c.r2))]] : []),
         ["P (two-tailed)", ...results.map((r) => formatP(r.c.p))],
         ["P value summary", ...results.map((r) => stars(r.c.p))],
-        [`Significant? (alpha = ${fmt(alpha)})`, ...results.map((r) => sigText(r.c.p, alpha))],
+        [`Significant (α = ${fmt(alpha)})?`, ...results.map((r) => sigText(r.c.p, alpha))],
         ["Number of XY Pairs", ...results.map((r) => String(r.c.n))],
         ...(method !== "pearson" && results.some((r) => r.c.pMethod) ? [["P value method", ...results.map((r) => r.c.pMethod ?? "—")]] : []),
       ],
@@ -306,7 +306,7 @@ export function runCorrmatrix(spec: AnalysisSpec, t: DataTable, res: ResultSheet
     title: method === "pearson" ? "Pearson r" : method === "spearman" ? "Spearman r" : "Kendall's tau-b",
     table: { headers: ["", ...names], rows: grid((a, b) => fmt(m.r[a][b])) },
     reportSentence: best
-      ? `Of ${nPairs} pairs of variables, ${nSig} ${nSig === 1 ? "was" : "were"} significantly correlated (alpha = ${fmt(alpha)}, no correction for multiple comparisons); the strongest correlation was between ${names[best[0]]} and ${names[best[1]]} (${sym} = ${fmt(m.r[best[0]][best[1]], 3)}, ${pText(m.p[best[0]][best[1]])}, n = ${m.n[best[0]][best[1]]}).`
+      ? `Of ${nPairs} pairs of variables, ${nSig} ${nSig === 1 ? "was" : "were"} significantly correlated (α = ${fmt(alpha)}, no correction for multiple comparisons); the strongest correlation was between ${names[best[0]]} and ${names[best[1]]} (${sym} = ${fmt(m.r[best[0]][best[1]], 3)}, ${pText(m.p[best[0]][best[1]])}, n = ${m.n[best[0]][best[1]]}).`
       : undefined,
   });
   res.sections.push({ title: "P value (two-tailed)", table: { headers: ["", ...names], rows: grid((a, b) => (a === b ? "" : formatP(m.p[a][b]))) } });

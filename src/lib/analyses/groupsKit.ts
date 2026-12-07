@@ -39,7 +39,7 @@ export function pRowA(p: number, o: AnalysisOptions): Array<[string, string]> {
   return [
     ["P value", formatP(p)],
     ["P value summary", stars(p)],
-    [`Significant (alpha = ${fmt(alpha)})?`, !Number.isFinite(p) ? "— (can't be computed: check for empty columns or identical values)" : p < alpha ? "Yes" : "No"],
+    [`Significant (α = ${fmt(alpha)})?`, !Number.isFinite(p) ? "— (can't be computed: check for empty columns or identical values)" : p < alpha ? "Yes" : "No"],
   ];
 }
 
@@ -74,7 +74,7 @@ export function normalityCheck(groups: ReadonlyArray<{ label: string; values: Re
   }
   if (!tested.length) return { name, ok: null, detail: "Too few values to test normality (Shapiro-Wilk needs at least 3)." };
   if (fails.length) return { name, ok: false, detail: `Departure from a Gaussian distribution in ${fails.join(", ")}. Consider a nonparametric test or a log transform.` };
-  return { name, ok: true, detail: `No significant departure from normality in ${tested.length === groups.length ? "any group" : tested.join(", ")} (alpha = ${fmt(alpha)}).` };
+  return { name, ok: true, detail: `No significant departure from normality in ${tested.length === groups.length ? "any group" : tested.join(", ")} (α = ${fmt(alpha)}).` };
 }
 
 /** Equal SDs: Brown-Forsythe test (Levene with medians). */

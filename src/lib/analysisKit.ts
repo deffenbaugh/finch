@@ -125,7 +125,7 @@ export function formatP(p: number): string {
 export const pRow = (p: number): Array<[string, string]> => [
   ["P value", formatP(p)],
   ["P value summary", stars(p)],
-  ["Significant (alpha = 0.05)?", !Number.isFinite(p) ? "— (can't be computed: check for empty columns or identical values)" : p < 0.05 ? "Yes" : "No"],
+  ["Significant (α = 0.05)?", !Number.isFinite(p) ? "— (can't be computed: check for empty columns or identical values)" : p < 0.05 ? "Yes" : "No"],
 ];
 export const tailText = (t?: string) => (t === "two" || !t ? "Two-tailed" : "One-tailed");
 

@@ -330,11 +330,13 @@ export function LayoutView({ layout, selectedPanel, onSelectPanel }: { layout: L
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-sp-border bg-[#f5f8fb] px-3 py-1.5 text-[12px]">
-        <span className="font-semibold text-[#1d3557]">{layout.name}</span>
-        <span className="text-[#7a8796]">
-          · {layout.page === "letter" ? "US Letter" : "A4"} {layout.orientation} · {nPages > 1 ? `${nPages} pages · ` : ""}{onPage.length} item{onPage.length === 1 ? "" : "s"} on this page · ⇧-click to select several · hold ⌥ to disable snapping
+        <span className="max-w-[240px] shrink-0 truncate whitespace-nowrap font-semibold text-[#1d3557]" title={layout.name}>
+          {layout.name}
         </span>
-        <div className="ml-auto flex items-center gap-0.5">
+        <span className="min-w-0 flex-1 truncate whitespace-nowrap text-[#7a8796]" title="⇧-click to select several items · hold ⌥ while dragging to turn off snapping">
+          · {layout.page === "letter" ? "US Letter" : "A4"} {layout.orientation} · {nPages > 1 ? `${nPages} pages · ` : ""}{onPage.length} item{onPage.length === 1 ? "" : "s"} on this page
+        </span>
+        <div className="flex shrink-0 items-center gap-0.5">
           {(
             [
               ["align_left", AlignStartVertical, "Align left edges"],

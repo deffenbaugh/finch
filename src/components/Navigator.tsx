@@ -159,6 +159,9 @@ function Item({ sel, label, icon, sub }: { sel: Selection; label: string; icon: 
   );
 }
 
+/** How to use the navigator (shown as its tooltip). */
+const NAV_HINT = "Double-click to rename · ⇧/⌘-click graphs to select several · right-click for more";
+
 function Folder({ title, count, onAdd, children, addTitle, extra }: { title: string; count: number; onAdd?: () => void; children: React.ReactNode; addTitle?: string; extra?: React.ReactNode }) {
   const [open, setOpen] = React.useState(true);
   return (
@@ -167,7 +170,9 @@ function Folder({ title, count, onAdd, children, addTitle, extra }: { title: str
         <button onClick={() => setOpen(!open)} className="flex flex-1 items-center gap-1 text-left" aria-expanded={open}>
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           {title}
-          <span className="ml-1 font-normal text-[#7a8796]">{count}</span>
+          <span className="ml-1.5 rounded-full bg-[#dfe6ee] px-1.5 text-[10px] font-medium leading-[15px] text-[#5d6d7e]" aria-label={`${count} ${count === 1 ? "item" : "items"}`}>
+            {count}
+          </span>
         </button>
         {extra}
         {onAdd && (
@@ -203,8 +208,11 @@ export function Navigator() {
   const multiValid = multi.filter((id) => p.graphs.some((g) => g.id === id));
   return (
     <NavMenuCtx.Provider value={setMenu}>
-    <div className="flex h-full w-[220px] shrink-0 flex-col border-r border-sp-border bg-[#f4f7fa]">
-      <div className="border-b border-sp-border bg-[#e9eef5] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#4f6479]">Navigator — {p.name}</div>
+    <div className="flex h-full w-[220px] shrink-0 flex-col border-r border-sp-border bg-[#f4f7fa]" title={NAV_HINT}>
+      <div className="flex items-baseline gap-1.5 border-b border-sp-border bg-[#e9eef5] px-3 py-1.5" title={`${p.name}\n${NAV_HINT}`}>
+        <span className="shrink-0 text-[9.5px] font-semibold uppercase tracking-wide text-[#7a8796]">Project</span>
+        <span className="truncate text-[12px] font-semibold text-[#1d3557]">{p.name}</span>
+      </div>
       <div className="flex-1 overflow-y-auto py-1">
         <Folder title="Data" count={p.tables.length} onAdd={() => setDialog({ kind: "welcome" })}>
           {p.tables.map((t) => (
@@ -281,9 +289,7 @@ export function Navigator() {
             </button>
           </div>
         </div>
-      ) : (
-        <div className="border-t border-sp-border px-3 py-1.5 text-[10.5px] text-[#7a8796]">Double-click to rename · ⇧/⌘-click graphs to select several · right-click for more</div>
-      )}
+      ) : null}
       {menu && <NavContextMenu menu={menu} multi={multiValid} onClose={() => setMenu(null)} />}
     </div>
     </NavMenuCtx.Provider>

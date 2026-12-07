@@ -13,8 +13,8 @@ import { kaplanMeier } from "../stats/survival";
 import type { SurvivalSubject } from "../stats/survival";
 import { sd as sdOf, sortedCopy, percentile } from "../stats/descriptive";
 import { hasCategoryAxis, letter } from "../lib/factory";
-import { axisDefaults, dashArray, DEFAULT_BRACKET_STYLE, resolveStyle, type ResolvedStyle } from "../lib/styles";
-import { RichText, plainLength } from "./RichText";
+import { autoAxisTitleSize, autoGraphTitleSize, axisDefaults, dashArray, DEFAULT_BRACKET_STYLE, resolveStyle, type ResolvedStyle } from "../lib/styles";
+import { RichText, measureRich, plainLength } from "./RichText";
 import { buildAxis, formatTick, isLogScale, valueLabel, type AxisMap } from "./scales";
 import { blandAltman, bubbleDiameter, bubbleRows, ecdfSteps, estimationStats, floatingExtent, type EstimationStats } from "./plotData";
 import { forestData, forestLabel, type ForestData } from "./forest";
@@ -844,8 +844,8 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
 
   const yLabelFs = yF.labelFontSize ?? fs;
   const xLabelFs = xF.labelFontSize ?? fs;
-  const yTitleFs = yF.titleFontSize ?? fs * 1.05;
-  const xTitleFs = xF.titleFontSize ?? fs * 1.05;
+  const yTitleFs = yF.titleFontSize ?? autoAxisTitleSize(fs);
+  const xTitleFs = xF.titleFontSize ?? autoAxisTitleSize(fs);
   const yTickVals = yA.major.filter((v) => {
     const p = yPx(v);
     return p >= -0.5 && p <= plotH + 0.5;
@@ -888,7 +888,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const atRiskCountW = fs * 0.9 * 1.6;
   const atRiskLabelW = atRisk ? Math.max(...kmSeries.map((s) => textW(dsLabel(s.ds), fs * 0.9))) + atRiskCountW + 12 : 0;
 
-  const titleFs = f.titleFontSize ?? fs * 1.25;
+  const titleFs = f.titleFontSize ?? autoGraphTitleSize(fs);
   let titleH = f.title ? titleFs * 1.6 : 0;
   const yTitleSpace = yF.title ? yTitleFs * 1.35 : 0;
   const xTitleSpace = xF.title ? xTitleFs * 1.5 : 0;
@@ -899,8 +899,9 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const legendPos = f.showLegend ? f.legendPosition : "none";
   const showLegend = legendPos !== "none" && legend.length > 0 && !(isCategory && !grouped && !stacked);
   const lfs = f.legendFontSize ?? fs;
-  const swatchW = lfs * 1.7;
-  const legendItemW = legend.map((l) => swatchW + lfs * 0.5 + textW(l.label, lfs));
+  // a legend of bars or symbols only needs room for the square or symbol; lines need a longer sample
+  const swatchW = kind !== "km" && legend.every((l) => l.kind === "bar" || l.kind === "symbol") ? lfs : lfs * 1.7;
+  const legendItemW = legend.map((l) => swatchW + lfs * 0.4 + measureRich(l.label, lfs, false, ff));
   const horizontalLegend = legendPos === "top" || legendPos === "bottom";
   const legendPad = f.legendFrame ? 5 : 0;
   const legendRowH = lfs * 1.45;
@@ -910,11 +911,13 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const legendColX = legendColW.map((_, c) => legendPad + legendColW.slice(0, c).reduce((a, w) => a + w + lfs, 0));
   const legendW = !showLegend ? 0 : horizontalLegend ? legendItemW.reduce((a, b) => a + b + lfs, -lfs) + 2 * legendPad : legendColW.reduce((a, w) => a + w + lfs, -lfs) + 2 * legendPad;
   const legendH = !showLegend ? 0 : horizontalLegend ? legendRowH + 2 * legendPad : Math.min(legend.length, legendRows) * legendRowH + 2 * legendPad;
+  // A legend beside the plot sits close to it (a wider gap only when it reaches down to the X tick labels)
+  const legendGap = legendH > plotH - lfs ? 14 : 8;
   // room above the plot for a warning line (negative values left out of a 100% stacked graph)
   const noteH = stackNegativesDropped ? fs * 1.2 : 0;
   // Things drawn right of the plot: the right-hand Y axis, an estimation plot's difference axis, a forest plot's values
   const y2LabelFs = y2F.labelFontSize ?? fs;
-  const y2TitleFs = y2F.titleFontSize ?? fs * 1.05;
+  const y2TitleFs = y2F.titleFontSize ?? autoAxisTitleSize(fs);
   const [y2Out] = tickExtent(y2F, y2F.tickLength);
   const maxY2Label = y2A && y2F.showLabels ? Math.max(0, ...y2Labels.map((l) => textW(l, y2LabelFs, y2F.labelBold))) : 0;
   const y2W = y2A && y2F.show ? off + y2Out + (y2F.showLabels ? 4 + maxY2Label : 0) + (y2F.title ? y2TitleFs * 1.35 : 0) + 4 : 0;
@@ -944,7 +947,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const rightExtra = y2W + estW + forestW + bubbleKeyW;
   const m = {
     left: Math.max(leftAxis, atRiskLabelW + 6),
-    right: 14 + rightExtra + (showLegend && legendPos === "right" ? legendW + 12 : 0) + (isHeat ? 30 + textW("-0.000", fs * 0.85) : 0),
+    right: rightExtra + (showLegend && legendPos === "right" ? legendGap + legendW + 8 : 14) + (isHeat ? 30 + textW("-0.000", fs * 0.85) : 0),
     top: 10 + titleH + noteH + (showLegend && legendPos === "top" ? legendH + 6 : 0),
     bottom: bottomAxis + atRiskH + (showLegend && legendPos === "bottom" ? legendH + 6 : 0),
   };
@@ -1222,14 +1225,14 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
           elements.push(
             wrap(dsRef(g.ds, "bar"), `fb${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(y0, y1)} width={g.width} height={Math.max(0.5, Math.abs(y0 - y1))} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
           );
-          if (okY(fe.mid))
-            elements.push(wrap(dsRef(g.ds, "center"), `fbc${g.key}`, <line x1={g.x - g.width / 2} x2={g.x + g.width / 2} y1={yPx(fe.mid)} y2={yPx(fe.mid)} stroke={s.centerColor === "#000000" ? darken(s.color, 0.45) : s.centerColor} strokeWidth={s.centerWidth} />));
         }
         if (s.showSymbols && pts.length) {
           const ys = pts.map(yPx);
           const offs = pointOffsets(ys, g.width, s.symbolSize, f.pointLayout, g.ds + g.x);
           elements.push(wrap(dsRef(g.ds, "symbols"), `fp${g.key}`, ys.map((y, i) => symOf(s, g.x + offs[i], y, String(i)))));
         }
+        if (fe && okY(fe.lo) && okY(fe.hi) && okY(fe.mid))
+          elements.push(wrap(dsRef(g.ds, "center"), `fbc${g.key}`, <line x1={g.x - g.width / 2} x2={g.x + g.width / 2} y1={yPx(fe.mid)} y2={yPx(fe.mid)} stroke={s.centerColor === "#000000" ? darken(s.color, 0.45) : s.centerColor} strokeWidth={s.centerWidth} />));
         continue;
       }
       if (isEstimation) {
@@ -1249,12 +1252,13 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
           elements.push(
           wrap(dsRef(g.ds, "bar"), `bar${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(y1, yBase)} width={g.width} height={Math.abs(yBase - y1)} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
         );
-        if (f.errorBar !== "none" && kind === "bar") elements.push(wrap(dsRef(g.ds, "error"), `eb${g.key}`, errBar(g.x, s, e.lo, e.hi, e.center, "e", g.width * 0.7, e.center < 0)));
+        // points first, then the error bar on top so its cap is never hidden by a point
         if (s.showSymbols && kind === "bar" && pts.length) {
           const ys = pts.map(yPx);
           const offs = pointOffsets(ys, g.width, s.symbolSize, f.pointLayout, g.ds + g.x);
           elements.push(wrap(dsRef(g.ds, "symbols"), `p${g.key}`, ys.map((y, i) => symOf(s, g.x + offs[i], y, String(i)))));
         }
+        if (f.errorBar !== "none" && kind === "bar") elements.push(wrap(dsRef(g.ds, "error"), `eb${g.key}`, errBar(g.x, s, e.lo, e.hi, e.center, "e", g.width * 0.7, e.center < 0)));
       } else if (kind === "scatter") {
         const ys = pts.map(yPx);
         const offs = pointOffsets(ys, g.width, s.symbolSize, f.pointLayout, g.ds);
@@ -2107,6 +2111,8 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const bracketNodes = bracketGeom.map((b) => {
     const s = b.style;
     const isStars = /^\*+$|^ns$/.test(b.label);
+    // journal style: the P of "P = 0.034" / "P < 0.0001" is set in italics
+    const pLead = /^([Pp])(?=\s*[=<>≤≥])/.exec(b.label);
     const lfsz = s.fontSize ?? (isStars ? fs * 1.05 : fs * 0.85);
     const ref: ElementRef = { type: "bracket", id: b.id };
     const dy0 = graph.brackets.find((x) => x.id === b.id)?.dy ?? 0;
@@ -2120,7 +2126,14 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         {interactive && <rect x={b.x1 - 4} y={b.y - lfsz * 1.3} width={b.x2 - b.x1 + 8} height={lfsz * 1.3 + Math.max(0, s.tipLength) + 4} fill="transparent" />}
         <path d={`M${b.x1},${b.y + s.tipLength}V${b.y}H${b.x2}V${b.y + s.tipLength}`} fill="none" stroke={s.color} strokeWidth={s.lineWidth} strokeDasharray={dashArray(s.dash, s.lineWidth)} />
         <text x={(b.x1 + b.x2) / 2} y={b.y - (isStars ? 1.5 : 3)} fontSize={lfsz} fontFamily={ff} fontWeight={s.bold ? "bold" : "normal"} textAnchor="middle" fill={s.labelColor}>
-          {b.label}
+          {pLead ? (
+            <>
+              <tspan fontStyle="italic">{pLead[1]}</tspan>
+              {b.label.slice(1)}
+            </>
+          ) : (
+            b.label
+          )}
         </text>
       </g>
     );
@@ -2134,7 +2147,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     const inset = 6;
     switch (legendPos) {
       case "right":
-        lx = plotW + 14 + rightExtra;
+        lx = plotW + legendGap + rightExtra;
         ly = 0;
         break;
       case "insideTopRight":

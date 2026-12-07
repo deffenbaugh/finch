@@ -83,7 +83,7 @@ describe("confidence level and alpha", () => {
     expect(r.error).toBeUndefined();
     expect(row(r, "Unpaired t test", "t, df")).toBe("t=4.224, df=14");
     expect(row(r, "Unpaired t test", "P value")).toBe("0.0009");
-    expect(row(r, "Unpaired t test", "Significant (alpha = 0.01)?")).toBe("Yes");
+    expect(row(r, "Unpaired t test", "Significant (α = 0.01)?")).toBe("Yes");
     const [lo, hi] = nums(row(r, "How big", "90% CI"));
     near(lo, 1.515787249);
     near(hi, 3.684212751);
@@ -296,9 +296,9 @@ describe("two-way ANOVA", () => {
     expect(r.error).toBeUndefined();
     expect(cell(r, "Source of Variation", "Interaction", 5)).toBe("4.262 (2, 18)");
     expect(cell(r, "Source of Variation", "Interaction", 2)).toBe("0.0305");
-    expect(cell(r, "Source of Variation", "Row Factor", 2)).toBe("0.0004");
-    near(num(cell(r, "Source of Variation", "Row Factor", 6)), 0.509787703336);
-    near(num(cell(r, "Source of Variation", "Column Factor", 6)), 0.790297216543);
+    expect(cell(r, "Source of Variation", "Row factor", 2)).toBe("0.0004");
+    near(num(cell(r, "Source of Variation", "Row factor", 6)), 0.509787703336);
+    near(num(cell(r, "Source of Variation", "Column factor", 6)), 0.790297216543);
     near(num(cell(r, "Source of Variation", "Interaction", 6)), 0.321374045802);
   };
   it("raw data: partial η²", () => {

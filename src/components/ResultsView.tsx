@@ -7,6 +7,7 @@ import { addPValueBrackets, excludeOutliers, notify } from "../lib/actions";
 import { gridTsv, noteSheetViewed, sectionGrid, sheetCsvRows, sheetFileName } from "../lib/resultSheets";
 import { rowsToCsv, saveFile } from "../lib/io";
 import { getWorkflowPrefs, setWorkflowPrefs } from "../lib/workflowPrefs";
+import { MenuButton } from "./Ribbon";
 
 /** How long changed values stay highlighted after the sheet is opened. */
 const FLASH_MS = 4000;
@@ -114,17 +115,19 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
   }, [cellSel, res]);
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-sp-border bg-[#f5f8fb] px-3 py-1.5 text-[12px]">
-        <span className="font-semibold text-[#1d3557]">{analysis.name}</span>
-        <span className="text-[#7a8796]">· auto-updates when “{t?.name ?? "?"}” changes</span>
-        <div className="ml-auto flex gap-2">
+      <div className="flex shrink-0 items-center gap-3 border-b border-sp-border bg-[#f5f8fb] px-3 py-1 text-[12px]">
+        <div className="min-w-[120px] flex-1 leading-tight">
+          <div className="truncate font-semibold text-[#1d3557]" title={analysis.name}>{analysis.name}</div>
+          <div className="truncate text-[10.5px] text-[#7a8796]" title={`These results are recalculated whenever the data in “${t?.name ?? "?"}” change`}>Updates automatically when “{t?.name ?? "?"}” changes</div>
+        </div>
+        <div className="flex shrink-0 gap-2">
           {res.brackets.length > 0 &&
             graphs
               .filter((g) => ["bar", "scatter", "box", "violin", "beforeAfter", "contingencyBar", "nestedScatter", "superplot"].includes(g.kind))
               .slice(0, 1)
               .map((g) => (
-              <button key={g.id} className="btn flex h-[22px] items-center gap-1 !px-2" onClick={() => (addPValueBrackets(g.id), select({ type: "graph", id: g.id }))}>
-                <Asterisk size={12} /> Add P values to “{g.name}”
+              <button key={g.id} className="btn flex h-[22px] items-center gap-1 !px-2" title={`Draw brackets with these P values on the graph “${g.name}”`} onClick={() => (addPValueBrackets(g.id), select({ type: "graph", id: g.id }))}>
+                <Asterisk size={12} /> Add P values to graph
               </button>
             ))}
           {analysis.type === "outliers" && t && (
@@ -147,12 +150,16 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
               <MessageSquareText size={12} /> {showReport ? "Hide" : "Show"} how to report
             </button>
           )}
-          <button className="btn flex h-[22px] items-center gap-1 !px-2" title="Save this result sheet as a CSV file" onClick={() => void exportCsv()}>
-            <Download size={12} /> Export CSV
-          </button>
-          <button className="btn flex h-[22px] items-center gap-1 !px-2" title="Copy every results table (tab-separated + formatted table)" onClick={() => copyGrids(res.sections.filter((x) => x.rows || x.table).map(gridOf), res.sections.filter((x) => x.rows || x.table).map((x) => x.title))}>
-            <Copy size={12} /> Copy all
-          </button>
+          <MenuButton
+            className="h-[22px]"
+            icon={<Download size={12} />}
+            label="Export"
+            title="Copy or save every results table"
+            items={[
+              { label: "Copy all tables", hint: "paste into Excel / Word", onClick: () => copyGrids(res.sections.filter((x) => x.rows || x.table).map(gridOf), res.sections.filter((x) => x.rows || x.table).map((x) => x.title)) },
+              { label: "Export as CSV file…", onClick: () => void exportCsv() },
+            ]}
+          />
           <button className="btn flex h-[22px] items-center gap-1 !px-2" onClick={() => t && setDialog({ kind: "analyze", tableId: t.id, editId: analysis.id })}>
             <Settings2 size={12} /> Parameters
           </button>
@@ -254,6 +261,15 @@ function copyGrids(grids: string[][][], titles?: string[]) {
   window.dispatchEvent(new CustomEvent("op-toast", { detail: grids.length > 1 ? "Copied all results tables" : "Copied the table" }));
 }
 
+const NUM = String.raw`[<>≤≥]?\s*[-−+]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?:\s*[×x]\s*10\^?[-−]?\d+)?%?`;
+const NUMERIC_RE = new RegExp(String.raw`^(?:${NUM}(?:\s+to\s+${NUM})?(?:\s*\(\s*${NUM}(?:\s*,\s*${NUM})*\s*\))?|NaN|[-−+]?∞)$`);
+/** Placeholders for "no value", which don't stop a column of numbers from lining up. */
+const BLANK = new Set(["", "—", "–", "-"]);
+/** "0.0002", "<0.0001", "-4.306 to 7.29", "11.2 (2, 30)", "12.5%": text that should line up like a number. */
+export function isNumericText(v: string): boolean {
+  return NUMERIC_RE.test(v.trim());
+}
+
 /** A read-only results table with spreadsheet-style cell selection. */
 function CellTable({ grid, header, id, sel, setSel, firstWide, changed }: { grid: string[][]; header: boolean; id: number; sel: CellSel | null; setSel: (s: CellSel | null) => void; firstWide: boolean; changed?: Set<string> }) {
   const drag = React.useRef(false);
@@ -262,6 +278,15 @@ function CellTable({ grid, header, id, sel, setSel, firstWide, changed }: { grid
     window.addEventListener("pointerup", up);
     return () => window.removeEventListener("pointerup", up);
   }, []);
+  // A column is right-aligned (so decimals line up) when every non-empty body cell in it looks like a number.
+  const numericCol = React.useMemo(() => {
+    const body = grid.slice(header ? 1 : 0);
+    const n = Math.max(0, ...grid.map((r) => r.length));
+    return Array.from({ length: n }, (_, c) => {
+      const vals = body.map((r) => (r[c] ?? "").trim()).filter((v) => !BLANK.has(v));
+      return vals.length > 0 && vals.every(isNumericText);
+    });
+  }, [grid, header]);
   const inSel = (r: number, c: number) =>
     sel?.id === id && r >= Math.min(sel.r0, sel.r1) && r <= Math.max(sel.r0, sel.r1) && c >= Math.min(sel.c0, sel.c1) && c <= Math.max(sel.c0, sel.c1);
   const down = (e: React.PointerEvent, r: number, c: number) => {
@@ -283,7 +308,7 @@ function CellTable({ grid, header, id, sel, setSel, firstWide, changed }: { grid
         key={c}
         onPointerDown={(e) => down(e, r, c)}
         onPointerEnter={() => enter(r, c)}
-        className={`cursor-cell select-none ${!th && c === 0 ? "text-[#37474f]" : th ? "" : "tabular-nums"} ${firstWide ? (c === 0 ? "min-w-[260px]" : "min-w-[160px] font-medium") : ""}`}
+        className={`cursor-cell select-none ${!th && c === 0 ? "text-[#37474f]" : th ? "" : "tabular-nums"} ${c > 0 && numericCol[c] ? "num" : ""} ${firstWide ? (c === 0 ? "min-w-[260px]" : "min-w-[160px] font-medium") : ""}`}
         style={on ? { background: th ? "var(--g-res-sel-th)" : "var(--g-res-sel)", boxShadow: "inset 0 0 0 1px #7aa3d6" } : changed?.has(`${id}:${r}:${c}`) ? { background: "#fff1a8", transition: "background 0.6s" } : undefined}
       >
         {v}

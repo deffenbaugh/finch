@@ -4,7 +4,7 @@ import { useStore } from "../store/project";
 import type { Annotation, AxisFormat, BracketStyle, DataTable, DatasetStyle, FillPattern, GraphFormat, GraphShape, GraphSpec, LegendPosition, LineDash, NumberFormat, ShapeKind, SymbolShape } from "../types";
 import { NumberInput, Select, TextInput } from "./common";
 import { ColorButton } from "./ColorPicker";
-import { axisDefaults, AXIS_EXTRA_DEFAULTS, DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from "../lib/styles";
+import { autoAxisTitleSize, autoGraphTitleSize, axisDefaults, AXIS_EXTRA_DEFAULTS, DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from "../lib/styles";
 import { RICH_TEXT_HELP } from "../graph/RichText";
 import { DATE_FORMATS } from "../graph/dates";
 import { PALETTES } from "../lib/palettes";
@@ -469,7 +469,7 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
         </div>
         {which === "y2" && <div className="mt-1 text-[10px] text-[#8a97a6]">Data sets use this axis when “Plot against the right Y axis” is chosen in their format panel.</div>}
         <Row label="Font size (pt)">
-          <NumberInput value={a.titleFontSize ?? Math.round(fs * 1.05 * 10) / 10} onChange={(v) => set({ titleFontSize: Math.max(4, Math.min(72, v)) })} width={56} step={0.5} />
+          <NumberInput value={a.titleFontSize ?? autoAxisTitleSize(fs)} onChange={(v) => set({ titleFontSize: Math.max(4, Math.min(72, v)) })} width={56} step={0.5} />
         </Row>
         <Row label="Style">
           <Toggle label="Bold" checked={a.titleBold} onChange={(v) => set({ titleBold: v })} />
@@ -798,7 +798,7 @@ export function TitlePanel({ graph, autoFocus }: { graph: GraphSpec; autoFocus?:
         <input ref={ref} className="insp-input w-[160px]" title={RICH_TEXT_HELP} value={f.title} onFocus={(e) => e.target.select()} onChange={(e) => ed.setF({ title: e.target.value })} placeholder="(none)" />
       </Row>
       <Row label="Font size (pt)">
-        <NumberInput value={f.titleFontSize ?? Math.round(f.fontSize * 1.25 * 10) / 10} onChange={(v) => ed.setF({ titleFontSize: Math.max(4, Math.min(72, v)) })} width={56} step={0.5} />
+        <NumberInput value={f.titleFontSize ?? autoGraphTitleSize(f.fontSize)} onChange={(v) => ed.setF({ titleFontSize: Math.max(4, Math.min(72, v)) })} width={56} step={0.5} />
       </Row>
       <Toggle label="Bold" checked={f.titleBold} onChange={(v) => ed.setF({ titleBold: v })} />
     </div>
@@ -887,7 +887,8 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
               value={graph.format.pLabelStyle}
               options={[
                 { value: "stars", label: "* asterisks", title: "Applies to all brackets on this graph" },
-                { value: "exact", label: "p = exact", title: "Applies to all brackets on this graph" },
+                { value: "exact", label: "P = exact", title: "2 significant figures; applies to all brackets on this graph" },
+                { value: "exact4", label: "4 decimals", title: "P = 0.8896; applies to all brackets on this graph" },
               ]}
               onChange={(v) => {
                 ed.setF({ pLabelStyle: v });

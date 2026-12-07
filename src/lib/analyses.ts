@@ -259,7 +259,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             rows: [
               ["Correlation coefficient (r)", fmt(r.pairingR)],
               ["P value (one tailed)", formatP(r.pairingP!)],
-              [`Was the pairing significantly effective (alpha = ${fmt(alpha)})?`, (r.pairingP ?? 1) < alpha ? "Yes" : "No"],
+              [`Was the pairing significantly effective (α = ${fmt(alpha)})?`, (r.pairingP ?? 1) < alpha ? "Yes" : "No"],
             ],
           });
         main.reportSentence = `The mean difference ${nameB} − ${nameA} was ${fmt(r.meanDiff)} (${ciN} ${fmtCI(r.ciLower, r.ciUpper)}, n = ${r.nA} pairs); ${stat}, Cohen's dz = ${fmt(e.d)} [${ciN} ${fmtCI(e.dCI[0], e.dCI[1])}].`;
@@ -593,7 +593,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const dunnTable = (cmp: S.DunnTestComparison[]): ResultSection => ({
         title: `Dunn's multiple comparisons test (${GK.DUNN_LABEL[correction]}${toControl ? `, vs. ${dsTitle(t, dsList[controlLocal])}` : ", all pairs"})`,
         table: {
-          headers: ["Comparison", "Mean rank diff.", "Z", "Unadjusted P", `Significant (alpha = ${fmt(alpha)})?`, "Summary", "Adjusted P Value"],
+          headers: ["Comparison", "Mean rank diff.", "Z", "Unadjusted P", `Significant (α = ${fmt(alpha)})?`, "Summary", "Adjusted P Value"],
           rows: cmp.map((d) => [`${dsTitle(t, dsList[d.a])} vs. ${dsTitle(t, dsList[d.b])}`, fmt(d.meanRankDiff), fmt(Math.abs(d.z)), formatP(d.p), sigText(d.pAdjusted, alpha), stars(d.pAdjusted), formatP(d.pAdjusted)]),
         },
       });
@@ -671,27 +671,32 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const effects = [r.interaction, r.rowFactor, r.columnFactor].filter((row): row is S.AnovaRow => !!row && !(additive && row === r.interaction && row.p === undefined));
       const es = S.anovaEffectSizes(effects.map((e) => ({ source: e.source, ss: e.ss, df: e.df })), { ss: r.residual.ss, df: r.residual.df });
       const dfRes = r.residual.df;
+      // factor names given in the options, else generic ones
+      const rowF = o.factorNames?.[0]?.trim() || "Row factor";
+      const colF = o.factorNames?.[1]?.trim() || "Column factor";
+      const srcName = (src: string) => (src === "Row Factor" ? rowF : src === "Column Factor" ? colF : src);
+      const srcLower = (src: string) => (["Interaction", "Row factor", "Column factor"].includes(srcName(src)) ? srcName(src).toLowerCase() : srcName(src));
       res.sections.push({
         title: "Source of Variation",
         table: {
-          headers: ["Source of Variation", "% of total variation", "P value", "P value summary", `Significant (alpha = ${fmt(alpha)})?`, "F (DFn, DFd)", "Partial η²"],
-          rows: effects.map((row, k) => [row.source, fmt(row.percentVariation), row.p === undefined ? "—" : formatP(row.p), row.p === undefined ? "" : stars(row.p), row.p === undefined ? "" : sigText(row.p, alpha), row.f === undefined ? "—" : `${fmt(row.f)} (${row.df}, ${dfRes})`, fmt(es[k].partialEta2)]),
+          headers: ["Source of Variation", "% of total variation", "P value", "P value summary", `Significant (α = ${fmt(alpha)})?`, "F (DFn, DFd)", "Partial η²"],
+          rows: effects.map((row, k) => [srcName(row.source), fmt(row.percentVariation), row.p === undefined ? "—" : formatP(row.p), row.p === undefined ? "" : stars(row.p), row.p === undefined ? "" : sigText(row.p, alpha), row.f === undefined ? "—" : `${fmt(row.f)} (${row.df}, ${dfRes})`, fmt(es[k].partialEta2)]),
         },
         note: [additive ? "No replicates: interaction not tested (additive model)." : "", summaryMode ? "Computed from the mean, SD and N of each cell; the results equal those from the raw data." : ""].filter(Boolean).join(" ") || undefined,
         reportSentence:
           "Two-way ANOVA: " +
           effects
-            .map((e, k) => (e.p === undefined ? "" : `${e.source.toLowerCase()} F(${e.df}, ${dfRes}) = ${fmt(e.f)}, ${GK.pText(e.p)}, partial η² = ${fmt(es[k].partialEta2)}`))
+            .map((e, k) => (e.p === undefined ? "" : `${srcLower(e.source)} F(${e.df}, ${dfRes}) = ${fmt(e.f)}, ${GK.pText(e.p)}, partial η² = ${fmt(es[k].partialEta2)}`))
             .filter(Boolean)
             .join("; ") +
           ".",
       });
-      res.sections.push(anovaTable(additive ? r.table.filter((row) => row !== r.interaction) : r.table));
+      res.sections.push(anovaTable((additive ? r.table.filter((row) => row !== r.interaction) : r.table).map((row) => ({ ...row, source: srcName(row.source) }))));
       res.sections.push({
         title: "Data summary",
         rows: [
-          ["Number of columns (Column Factor)", String(colLabels.length)],
-          ["Number of rows (Row Factor)", String(nRows)],
+          [`Number of columns (${colF})`, String(colLabels.length)],
+          [`Number of rows (${rowF})`, String(nRows)],
           ["Number of values", String(r.cellNs.flat().reduce((a, b) => a + b, 0))],
           ["Design", r.balanced ? "Balanced" : "Unbalanced (Type III sums of squares)"],
         ],
@@ -911,7 +916,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             ["t, df", ...tt.map((r) => `t=${fmt(r.t)}, df=${r.df}`)],
             ["P value", ...tt.map((r) => formatP(r.p))],
             ["P value summary", ...tt.map((r) => stars(r.p))],
-            [`Significant (alpha=${fmt(alpha)})?`, ...tt.map((r) => sigText(r.p, alpha))],
+            [`Significant (α = ${fmt(alpha)})?`, ...tt.map((r) => sigText(r.p, alpha))],
             ["One- or two-tailed P value?", ...tt.map(() => tailText(o.tails))],
             ["Discrepancy (actual - theoretical)", ...tt.map((r) => fmt(r.difference))],
             [`${ciN} of the discrepancy`, ...ci.map(([lo, hi]) => fmtCI(lo, hi))],
@@ -934,7 +939,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             ["P value", ...ww.map((r) => formatP(r.p))],
             ["Exact or estimate?", ...ww.map((r) => (r.exact ? "Exact" : "Estimate"))],
             ["P value summary", ...ww.map((r) => stars(r.p))],
-            [`Significant (alpha=${fmt(alpha)})?`, ...ww.map((r) => sigText(r.p, alpha))],
+            [`Significant (α = ${fmt(alpha)})?`, ...ww.map((r) => sigText(r.p, alpha))],
             ["Values equal to theoretical (excluded)", ...ww.map((r) => String(r.nZero))],
           ],
         },
@@ -947,7 +952,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       if (summaryMode) return empty(res.title, res.subtitle, "Outlier tests require raw replicate values.");
       const method = o.outlierMethod ?? "rout";
       const q = o.outlierQ ?? (method === "rout" ? 1 : 5);
-      res.title = method === "rout" ? `ROUT outlier test (Q = ${q}%)` : `Grubbs' outlier test (alpha = ${q / 100})`;
+      res.title = method === "rout" ? `ROUT outlier test (Q = ${q}%)` : `Grubbs' outlier test (α = ${q / 100})`;
       const rs = dsList.map((i) => {
         const x = S.clean(columnValues(t, i));
         return method === "rout" ? S.rout(x, q) : S.grubbs(x, q / 100);
@@ -963,7 +968,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             ["Outlier values", ...rs.map((r) => (r.outliers.length ? r.outliers.map((k) => fmt(r.values[k])).join(", ") : "None"))],
           ],
         },
-        reportSentence: `${method === "rout" ? `The ROUT method (Q = ${q}%)` : `Grubbs' test (alpha = ${q / 100})`} identified ${dsList.map((i, k) => `${rs[k].outliers.length} outlier${rs[k].outliers.length === 1 ? "" : "s"} in ${dsTitle(t, i)} (n = ${rs[k].values.length})`).join(", ")}.`,
+        reportSentence: `${method === "rout" ? `The ROUT method (Q = ${q}%)` : `Grubbs' test (α = ${q / 100})`} identified ${dsList.map((i, k) => `${rs[k].outliers.length} outlier${rs[k].outliers.length === 1 ? "" : "s"} in ${dsTitle(t, i)} (n = ${rs[k].values.length})`).join(", ")}.`,
       });
       const maxLen = Math.max(0, ...rs.map((r) => r.cleaned.length));
       res.sections.push({
@@ -1348,7 +1353,7 @@ function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res:
     res.sections.push({
       title: "Source of Variation",
       table: {
-        headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (alpha = ${fmt(alpha)})?`, ...(eps != null ? ["Geisser-Greenhouse P"] : [])],
+        headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (α = ${fmt(alpha)})?`, ...(eps != null ? ["Geisser-Greenhouse P"] : [])],
         rows: srcRows.map(([src, f, d1, d2, p, pg]) => [src, `${fmt(f)} (${d1}, ${d2})`, formatP(p), stars(p), sigText(p, alpha), ...(eps != null ? [pg == null ? "—" : formatP(pg)] : [])]),
       },
       note: [
@@ -1380,8 +1385,8 @@ function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res:
     res.sections.push({
       title: "Data summary",
       rows: [
-        ["Number of columns (Column Factor)", String(kB)],
-        ["Number of rows (Row Factor)", String(kA)],
+        ["Number of columns (Column factor)", String(kB)],
+        ["Number of rows (Row factor)", String(kA)],
         ["Number of subjects", `${N} (${ng.map((n, ci) => `${colLabels[ci]}: ${n}`).join(", ")})`],
         ["Number of values", String(y.length)],
       ],
@@ -1548,7 +1553,7 @@ function comparisonTable(cs: S.Comparison[], method: string, o: AnalysisOptions 
   return {
     title: POSTHOC_NAME[method] ?? "Multiple comparisons",
     table: {
-      headers: [...(hasFamily ? ["Family"] : []), "Comparison", "Mean Diff.", `${pct(confOf(o))} CI of diff.`, cs[0]?.statLabel === "q" ? "q" : "t", "DF", `Significant (alpha = ${fmt(alpha)})?`, "Summary", "Adjusted P Value"],
+      headers: [...(hasFamily ? ["Family"] : []), "Comparison", "Mean Diff.", `${pct(confOf(o))} CI of diff.`, cs[0]?.statLabel === "q" ? "q" : "t", "DF", `Significant (α = ${fmt(alpha)})?`, "Summary", "Adjusted P Value"],
       rows: cs.map((c) => [
         ...(hasFamily ? [c.family ?? ""] : []),
         `${c.labelA} vs. ${c.labelB}`,
@@ -1564,13 +1569,20 @@ function comparisonTable(cs: S.Comparison[], method: string, o: AnalysisOptions 
   };
 }
 
-/** Label for a significance bracket. */
-export function bracketLabel(p: number, style: "stars" | "exact"): string {
+/**
+ * Label for a significance bracket. "exact" gives 2 significant figures (P = 0.034, P = 0.00088);
+ * "exact4" the older four-decimal form (P = 0.0342). Neither rounds a P value up to a threshold it is below.
+ */
+export function bracketLabel(p: number, style: "stars" | "exact" | "exact4"): string {
   if (!Number.isFinite(p)) return "n/a";
   if (style === "stars") return stars(p);
-  if (p < 0.0001) return "p < 0.0001";
-  if (p >= 0.9999) return "p > 0.9999";
-  return `p = ${keepBelowCut(p, (k) => (p < 0.001 ? p.toPrecision(2 + k) : p.toFixed(4 + k)))}`;
+  if (p < 0.0001) return "P < 0.0001";
+  if (style === "exact4") {
+    if (p >= 0.9999) return "P > 0.9999";
+    return `P = ${keepBelowCut(p, (k) => (p < 0.001 ? p.toPrecision(2 + k) : p.toFixed(4 + k)))}`;
+  }
+  if (p >= 0.995) return "P > 0.99";
+  return `P = ${keepBelowCut(p, (k) => p.toPrecision(2 + k))}`;
 }
 
 /** Display order of the analysis categories in the Analyze dialog. */

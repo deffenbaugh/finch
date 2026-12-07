@@ -213,9 +213,9 @@ describe("P value display", () => {
     expect(formatP(0.0099996)).toBe("0.0099996");
     expect(formatP(0.05)).toBe("0.0500");
     expect(formatP(0.012345)).toBe("0.0123");
-    expect(bracketLabel(0.04996, "exact")).toBe("p = 0.04996");
-    expect(bracketLabel(0.00099999, "exact")).toBe("p = 0.00099999");
-    expect(bracketLabel(0.0005, "exact")).toBe("p = 0.00050");
+    expect(bracketLabel(0.04996, "exact")).toBe("P = 0.04996");
+    expect(bracketLabel(0.00099999, "exact")).toBe("P = 0.00099999");
+    expect(bracketLabel(0.0005, "exact")).toBe("P = 0.00050");
   });
 });
 

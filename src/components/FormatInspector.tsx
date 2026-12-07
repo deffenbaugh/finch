@@ -264,7 +264,8 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                       }}
                       options={[
                         { value: "stars", label: "Asterisks (*, **, ns)" },
-                        { value: "exact", label: "Exact P (p = 0.0032)" },
+                        { value: "exact", label: "Exact P (P = 0.0032)" },
+                        { value: "exact4", label: "Exact P, 4 decimals (P = 0.0032)" },
                       ]}
                       width={150}
                     />

@@ -106,6 +106,14 @@ export const FORMAT_EXTRA_DEFAULTS = {
   pieDecimals: null,
 } satisfies Partial<GraphFormat>;
 
+/**
+ * Automatic text sizes, one coherent scale built on the base font size: tick labels, category labels
+ * and the legend use the base size; axis titles are 1 pt larger and the graph title 3 pt larger.
+ * A size the user set on an element always wins over these.
+ */
+export const autoAxisTitleSize = (base: number) => base + 1;
+export const autoGraphTitleSize = (base: number) => base + 3;
+
 export function formatDefaults(): Omit<GraphFormat, "xAxis" | "yAxis"> {
   const pref = getSettings();
   return {

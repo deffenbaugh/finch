@@ -157,3 +157,21 @@ describe("React hook order", () => {
     expect(hit).toBe(true);
   });
 });
+
+describe("results sheet, status bar and default names", () => {
+  it("right-aligns number-like result cells but not text", async () => {
+    const { isNumericText } = await import("../../components/ResultsView");
+    for (const v of ["0.0002", "<0.0001", "-4.306 to 7.29", "11.219 (2, 30)", "12.5%", "1,146.715", "1.2e-5", "−3.4"]) expect(isNumericText(v), v).toBe(true);
+    for (const v of ["Yes", "ns", "****", "Balanced", "Wild type vs. Knockout", "Drug A", ""]) expect(isNumericText(v), v).toBe(false);
+  });
+  it("uses the singular for one item", async () => {
+    const { plural } = await import("../../App");
+    expect([plural(1, "table"), plural(1, "result"), plural(2, "graph"), plural(0, "layout")].join(" · ")).toBe("1 table · 1 result · 2 graphs · 0 layouts");
+  });
+  it("names new tables Table N, skipping names in use", async () => {
+    const { nextTableName } = await import("../../components/WelcomeModal");
+    expect(nextTableName(["Drug × Genotype"])).toBe("Table 2");
+    expect(nextTableName(["Table 2"])).toBe("Table 3");
+    expect(nextTableName([])).toBe("Table 1");
+  });
+});

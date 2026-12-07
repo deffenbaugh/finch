@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildSample, SAMPLES } from "../../lib/samples";
-import { runAnalysis } from "../../lib/analyses";
+import { bracketLabel, runAnalysis } from "../../lib/analyses";
 import { allowedGraphKinds } from "../../lib/factory";
 import { axisDefaults, migrateGraph, resolveStyle } from "../../lib/styles";
 import { buildAxis, formatTick } from "../../graph/scales";
 import { errorEnds, GraphView, graphOuterSize } from "../../graph/GraphView";
-import { parseRich, plainLength } from "../../graph/RichText";
+import { measureRich, parseRich, plainLength } from "../../graph/RichText";
 import { elementToSvgString, pdfFontFor, pdfFonts } from "../../lib/export";
 import { isTypingTarget } from "../../components/LayoutView";
 import { newTable } from "../../lib/factory";
@@ -287,7 +287,7 @@ describe("canvas size", () => {
     g.format.title = "Effect of a very long treatment description on the outcome of interest in a large cohort";
     const svg = renderSvg(g, t);
     const [W] = viewBox(svg);
-    const fs = g.format.titleFontSize ?? g.format.fontSize * 1.25;
+    const fs = g.format.titleFontSize ?? g.format.fontSize + 3;
     const lines = [...svg.matchAll(new RegExp(`<text x="([\\d.]+)" y="[\\d.]+" font-size="${fs}"[^>]*><tspan>([^<]*)</tspan>`, "g"))];
     expect(lines.length).toBeGreaterThan(1);
     expect(lines.map((l) => l[2]).join(" ")).toBe(g.format.title);
@@ -358,5 +358,63 @@ describe("layout keyboard", () => {
     expect(isTypingTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
     expect(isTypingTarget({ tagName: "DIV", isContentEditable: false, getAttribute: () => null } as unknown as EventTarget)).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe("default graph look (legend, P labels, text sizes, drawing order)", () => {
+  it("bracket P values use a capital P and 2 significant figures, never rounded up to a threshold", () => {
+    expect(bracketLabel(0.8896, "exact")).toBe("P = 0.89");
+    expect(bracketLabel(0.0342, "exact")).toBe("P = 0.034");
+    expect(bracketLabel(0.00088, "exact")).toBe("P = 0.00088");
+    expect(bracketLabel(0.00004, "exact")).toBe("P < 0.0001");
+    expect(bracketLabel(0.1, "exact")).toBe("P = 0.10");
+    expect(bracketLabel(0.0496, "exact")).toBe("P = 0.0496");
+    expect(bracketLabel(0.997, "exact")).toBe("P > 0.99");
+    expect(bracketLabel(0.8896, "exact4")).toBe("P = 0.8896");
+    expect(bracketLabel(0.03, "stars")).toBe("*");
+  });
+  it("the P of a bracket label is drawn in italics", () => {
+    const { t, g } = sampleGraph("groups", "bar");
+    g.brackets = [{ id: "b1", keyA: "0", keyB: "1", label: "P = 0.034", dy: 0 }];
+    expect(renderSvg(g, t)).toMatch(/<tspan font-style="italic">P<\/tspan> = 0.034<\/text>/);
+    g.brackets[0].label = "**";
+    expect(renderSvg(g, t)).not.toContain('font-style="italic"');
+  });
+  it("a legend beside the plot sits close to it and the canvas hugs it", () => {
+    const { t, g } = sampleGraph("twoWay", "bar");
+    g.format.legendPosition = "right";
+    const svg = renderSvg(g, t);
+    const [W] = viewBox(svg);
+    const [left] = plotOrigin(svg);
+    const legX = Number([...svg.matchAll(/<g transform="translate\(([\d.]+),[\d.-]+\)"><rect x="0" y="0" width="[\d.]+" height="[\d.]+" fill="transparent"/g)].pop()![1]);
+    expect(legX - g.format.width).toBe(8);
+    const longest = Math.max(...t.datasets.map((d) => measureRich(d.title, g.format.fontSize)));
+    expect(W - (left + legX + g.format.fontSize * 1.4 + longest)).toBeLessThan(12);
+    // a position the user dragged the legend to is still honoured
+    const moved = renderSvg({ ...g, format: { ...g.format, legendDx: 20, legendDy: 5 } }, t);
+    expect(moved).toContain(`translate(${(legX + 20).toFixed(2)},5.00)`);
+  });
+  it("width estimates follow Arial glyph widths and never undershoot", () => {
+    // Arial advance widths: "Wild type" = 4.112 em, "Knockout" = 4.169 em
+    expect(measureRich("Wild type", 10)).toBeGreaterThanOrEqual(41.12);
+    expect(measureRich("Wild type", 10)).toBeLessThan(43.5);
+    expect(measureRich("Knockout", 10)).toBeGreaterThanOrEqual(41.69);
+  });
+  it("automatic text sizes form one scale: axis titles base + 1, graph title base + 3", () => {
+    const { t, g } = sampleGraph("twoWay", "bar");
+    g.format.title = "Title";
+    const svg = renderSvg(g, t);
+    expect(svg).toContain(`font-size="${g.format.fontSize + 1}"`);
+    expect(svg).toContain(`font-size="${g.format.fontSize + 3}"`);
+    g.format.yAxis.titleFontSize = 20;
+    expect(renderSvg(g, t)).toContain('font-size="20"');
+  });
+  it("bar error bars are drawn above the individual points", () => {
+    const { t, g } = sampleGraph("twoWay", "bar");
+    const svg = renderSvg(g, t);
+    const firstPoint = svg.indexOf("<circle");
+    const firstError = svg.search(/<g stroke="[^"]+" stroke-width="[\d.]+" fill="none"><line/);
+    expect(firstPoint).toBeGreaterThan(0);
+    expect(firstError).toBeGreaterThan(firstPoint);
   });
 });

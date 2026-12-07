@@ -37,7 +37,7 @@ function pRows(p: number, alpha: number): Array<[string, string]> {
   return [
     ["P value", formatP(p)],
     ["P value summary", S.stars(p)],
-    [`Significant (alpha = ${fmt(alpha)})?`, !Number.isFinite(p) ? "— (can't be computed)" : p < alpha ? "Yes" : "No"],
+    [`Significant (α = ${fmt(alpha)})?`, !Number.isFinite(p) ? "— (can't be computed)" : p < alpha ? "Yes" : "No"],
   ];
 }
 
@@ -945,7 +945,7 @@ function runBinomial(spec: AnalysisSpec, t: DataTable): ResultSheet {
   res.sections.push({
     title: "Proportion of " + successName,
     table: {
-      headers: ["Group", "Successes", "Total", "Proportion", `${ciHead(level)} (${mName})`, `P value (vs. ${fmt(p0)})`, "Summary", `Significant (alpha = ${fmt(alpha)})?`],
+      headers: ["Group", "Successes", "Total", "Proportion", `${ciHead(level)} (${mName})`, `P value (vs. ${fmt(p0)})`, "Summary", `Significant (α = ${fmt(alpha)})?`],
       rows: results.map((r) => [r.name, String(r.k), String(r.n), fmt(r.k / r.n), fmtCI(r.ci[0], r.ci[1]), formatP(r.bt.p), S.stars(r.bt.p), r.bt.p < alpha ? "Yes" : "No"]),
     },
     note: `Exact binomial test (${altText}) of the hypothesis that the proportion is ${fmt(p0)}. Each column is one group: the "${successName}" row counts successes, the other rows failures.`,

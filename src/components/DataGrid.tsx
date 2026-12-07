@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Minus, Ban, Link2, Rows3, Trash2, Wand2, Sigma } from "lucide-react";
+import { Plus, Minus, Link2, Trash2, Sigma } from "lucide-react";
 import type { DataTable } from "../types";
 import { useStore, findTable } from "../store/project";
 import { letter, newDataSet, subcolumnCount, TABLE_KIND_LABEL } from "../lib/factory";
@@ -11,6 +11,7 @@ import { registerPendingEdit } from "../lib/editing";
 import { confirmAsk, confirmDeleteDataset, linkTableToFile, moveDataset, notify, reloadLinkedTable, remapTableReferences, unlinkTable } from "../lib/actions";
 import { shortPath } from "../lib/templates";
 import { useReorder } from "./reorder";
+import { MenuButton } from "./Ribbon";
 import { applyHeadingRow, copyWithHeadings, detectHeaderRow, edgeOfData, fillRightBlock, isRejectedNumber, pasteBlock, tabMove } from "../lib/gridOps";
 import { openFindReplace } from "./DataIoHost";
 
@@ -43,8 +44,15 @@ function subLabel(t: DataTable, ds: number, sub: number): string {
   if (t.entryMode === "meanSdN") return ["Mean", "SD", "N"][sub];
   if (t.entryMode === "meanSemN") return ["Mean", "SEM", "N"][sub];
   if (subcolumnCount(t) === 1) return t.kind === "survival" ? "1=event 0=cens." : t.kind === "contingency" ? "" : `${L}`;
-  if (t.kind === "nested") return `${L}:${sub + 1}`;
-  return `${L}:Y${sub + 1}`;
+  // the group letter and name are already in the heading above: just number the subcolumns
+  return String(sub + 1);
+}
+
+/** Tooltip for a subcolumn heading: its full name, as used in CSV templates. */
+function subTitle(t: DataTable, ds: number, sub: number): string | undefined {
+  if (t.entryMode !== "replicates" || subcolumnCount(t) === 1) return undefined;
+  const L = letter(ds);
+  return t.kind === "nested" ? `${L}:${sub + 1} (subject ${sub + 1} of ${L})` : `${L}:Y${sub + 1} (replicate ${sub + 1} of ${L})`;
 }
 
 function fmtCell(v: number | null): string {
@@ -794,9 +802,9 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   return (
     <div className="flex h-full flex-col">
       {/* Sheet toolbar */}
-      <div className="flex shrink-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-sp-border bg-[#f5f8fb] px-3 py-1.5 text-[12px] [&>*]:shrink-0">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap border-b border-sp-border bg-[#f5f8fb] px-3 py-1.5 text-[12px] [&>*]:shrink-0">
         <TableIcon kind={t.kind} size={16} />
-        <span className="max-w-[260px] truncate font-semibold text-[#1d3557]" title={t.name}>
+        <span className="max-w-[220px] truncate font-semibold text-[#1d3557]" title={t.name}>
           {t.name}
         </span>
         <span className="text-[#7a8796]">
@@ -833,26 +841,19 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         >
           <Minus size={12} /> Remove {noun}
         </button>
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, rMax - rMin + 1)} title="Insert rows above the selection" aria-label="Insert rows above the selection">
-          <Rows3 size={13} />
-        </button>
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, -(rMax - rMin + 1))} title="Delete selected rows" aria-label="Delete selected rows">
-          <Trash2 size={13} />
-        </button>
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => toggleExclude()} title="Exclude / include the selected values (⌘E)" aria-label="Exclude / include the selected values (⌘E)">
-          <Ban size={13} />
-        </button>
         <div className="ml-auto flex gap-2">
-          {!t.link && (
-            <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => linkTableToFile(t.id)} title="Take this table's data from a CSV file and keep it updated when the file changes">
-              <Link2 size={12} /> Link to CSV…
-            </button>
-          )}
-          {t.kind !== "contingency" && t.kind !== "survival" && (
-            <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => setDialog({ kind: "transform", tableId: t.id })}>
-              <Wand2 size={12} /> Transform
-            </button>
-          )}
+          <MenuButton
+            className="h-[24px]"
+            label="More"
+            title="More actions for this table"
+            items={[
+              { label: "Insert rows above the selection", onClick: () => shiftRows(rMin, rMax - rMin + 1) },
+              { label: "Delete selected rows", onClick: () => shiftRows(rMin, -(rMax - rMin + 1)) },
+              { label: "Exclude / include selected values", hint: "⌘E", onClick: () => toggleExclude() },
+              ...(t.kind !== "contingency" && t.kind !== "survival" ? [{ sep: true }, { label: "Transform…", onClick: () => setDialog({ kind: "transform", tableId: t.id }) }] : []),
+              ...(!t.link ? [{ sep: true }, { label: "Link to a CSV file…", hint: "updates when the file changes", onClick: () => linkTableToFile(t.id) }] : []),
+            ]}
+          />
           <button className="btn btn-primary flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => setDialog({ kind: "analyze", tableId: t.id })}>
             <Sigma size={12} /> Analyze
           </button>
@@ -958,7 +959,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
               <tr>
                 {cols.map((cd, i) =>
                   cd.kind === "y" ? (
-                    <th key={i} className="border-b border-r border-[#b9c6d5] bg-[#ebf0f6] text-[10.5px] font-medium text-[#4f6479]">
+                    <th key={i} className="border-b border-r border-[#b9c6d5] bg-[#ebf0f6] text-[10.5px] font-medium text-[#4f6479]" title={subTitle(t, cd.ds, cd.sub)}>
                       {subLabel(t, cd.ds, cd.sub)}
                     </th>
                   ) : null,

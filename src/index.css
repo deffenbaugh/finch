@@ -42,6 +42,8 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 .res-table { border-collapse: collapse; font-size: 12px; }
 .res-table td, .res-table th { border: 1px solid #d5dde7; padding: 3px 8px; text-align: left; white-space: nowrap; }
 .res-table th { background: #eef3f9; font-weight: 600; color: #22385a; }
+/* number columns: right-aligned with tabular digits so decimals line up */
+.res-table td.num, .res-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .res-table tr:nth-child(even) td { background: #fafcfe; }
 
 /* Inspector */

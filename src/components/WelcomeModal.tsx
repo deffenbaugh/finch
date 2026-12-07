@@ -84,7 +84,7 @@ export function WelcomeModal() {
       return;
     }
     const k = choice.kind;
-    const t = newTable(k, { replicates: reps, entryMode: entry, name: `Data ${useStore.getState().project.tables.length + 1}` });
+    const t = newTable(k, { replicates: reps, entryMode: entry, name: nextTableName(useStore.getState().project.tables.map((x) => x.name)) });
     addTable(t, true);
     close();
   };
@@ -112,7 +112,7 @@ export function WelcomeModal() {
       }
     >
       <div className="flex" style={{ minHeight: 440 }}>
-        <div className="w-60 shrink-0 border-r border-sp-border bg-[#f3f6fa] py-2">
+        <div className="w-64 shrink-0 border-r border-sp-border bg-[#f3f6fa] py-2">
           <div className="px-3 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-[#5b6b7d]">New table &amp; graph</div>
           {kinds.map((k) => (
             <button
@@ -129,6 +129,7 @@ export function WelcomeModal() {
             <button
               key={s.id}
               className={`flex w-full items-center gap-2 px-4 py-1.5 text-left text-[12.5px] ${choice.type === "sample" && choice.id === s.id ? "bg-sp-select font-medium text-[#0b3d75]" : "hover:bg-[#e3eaf3]"}`}
+              title={s.description}
               onClick={() => setChoice({ type: "sample", id: s.id })}
               onDoubleClick={() => loadProject(buildSample(s.id))}
             >
@@ -230,4 +231,12 @@ function SamplePreview({ id }: { id: SampleId }) {
       </div>
     </div>
   );
+}
+
+/** Default name for a new table: "Table 1", "Table 2"…, skipping names already in use. */
+export function nextTableName(existing: string[]): string {
+  const used = new Set(existing);
+  let n = existing.length + 1;
+  while (used.has(`Table ${n}`)) n++;
+  return `Table ${n}`;
 }

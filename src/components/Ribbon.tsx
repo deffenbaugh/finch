@@ -1,4 +1,5 @@
 import React from "react";
+import { autoAxisTitleSize, autoGraphTitleSize } from "../lib/styles";
 import { createPortal } from "react-dom";
 import {
   Settings,
@@ -143,6 +144,24 @@ function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => void }) 
   );
 }
 
+/** A text button that opens a small menu (used in sheet header bars, e.g. "Export ▾", "More ▾"). */
+export function MenuButton({ label, icon, title, items, className = "" }: { label: string; icon?: React.ReactNode; title?: string; items: MenuItem[]; className?: string }) {
+  const [open, setOpen] = React.useState(false);
+  const ref = React.useRef<HTMLButtonElement | null>(null);
+  return (
+    <>
+      <button ref={ref} className={`btn flex items-center gap-1 !px-2 ${className}`} title={title} aria-haspopup="menu" aria-expanded={open} onMouseDown={keepFocus} onClick={() => setOpen((o) => !o)}>
+        {icon} {label} <ChevronDown size={11} className="text-[#6b7b8d]" />
+      </button>
+      {open && ref.current && (
+        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
+          <MenuList items={items} onDone={() => setOpen(false)} />
+        </Popover>
+      )}
+    </>
+  );
+}
+
 /** Small icon button; with `menu` it becomes a split button (click = action, ▾ = choices). */
 function Tool({ icon, title, onClick, disabled, active, menu, wide }: { icon: React.ReactNode; title: string; onClick?: () => void; disabled?: boolean; active?: boolean; menu?: MenuItem[] | ((close: () => void) => React.ReactNode); wide?: string }) {
   const [open, setOpen] = React.useState(false);
@@ -282,14 +301,14 @@ export function Ribbon() {
         textWhat = "the selected text";
       }
     } else if (ref?.type === "title") {
-      tp = { size: fmt.titleFontSize ?? Math.round(fs * 1.25 * 10) / 10, family: fmt.fontFamily, bold: fmt.titleBold, color: fmt.titleColor ?? "#000000" };
+      tp = { size: fmt.titleFontSize ?? autoGraphTitleSize(fs), family: fmt.fontFamily, bold: fmt.titleBold, color: fmt.titleColor ?? "#000000" };
       setText = (p) => setFmt({ ...(p.size !== undefined && { titleFontSize: p.size }), ...(p.bold !== undefined && { titleBold: p.bold }), ...(p.family !== undefined && { fontFamily: p.family }), ...(p.color !== undefined && { titleColor: p.color }) }, "ttl");
       textWhat = "the graph title";
     } else if (ref?.type === "axisTitle" || ref?.type === "axis") {
       const key = ref.axis === "x" ? "xAxis" : "yAxis";
       const a = fmt[key];
       if (ref.type === "axisTitle") {
-        tp = { size: a.titleFontSize ?? Math.round(fs * 1.05 * 10) / 10, family: fmt.fontFamily, bold: a.titleBold, italic: a.titleItalic, color: a.titleColor };
+        tp = { size: a.titleFontSize ?? autoAxisTitleSize(fs), family: fmt.fontFamily, bold: a.titleBold, italic: a.titleItalic, color: a.titleColor };
         setText = (p) =>
           ed.setAxis(key, { ...(p.size !== undefined && { titleFontSize: p.size }), ...(p.bold !== undefined && { titleBold: p.bold }), ...(p.italic !== undefined && { titleItalic: p.italic }), ...(p.color !== undefined && { titleColor: p.color }) });
         textWhat = `the ${ref.axis.toUpperCase()} axis title`;
@@ -713,6 +732,7 @@ export function Ribbon() {
               { sep: true },
               { label: "Asterisks (*, **, ns)", checked: fmt?.pLabelStyle === "stars", onClick: () => setFmt({ pLabelStyle: "stars" }, "pls") },
               { label: "Exact P values", checked: fmt?.pLabelStyle === "exact", onClick: () => setFmt({ pLabelStyle: "exact" }, "pls") },
+              { label: "Exact P values, 4 decimals", checked: fmt?.pLabelStyle === "exact4", onClick: () => setFmt({ pLabelStyle: "exact4" }, "pls") },
               { sep: true },
               { label: "Bracket line style…", disabled: !graph?.brackets.length, onClick: () => graph?.brackets[0] && toGraph(() => gsel.set(gid!, { type: "bracket", id: graph.brackets[0].id })) },
             ]}

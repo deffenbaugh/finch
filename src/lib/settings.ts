@@ -75,7 +75,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     graphFont: pick("graphFont", str),
     graphFontSize: pick("graphFontSize", (v) => typeof v === "number" && Number.isFinite(v) && v >= 4 && v <= 96),
     palette: pick("palette", (v) => typeof v === "string" && v in PALETTES),
-    pLabelStyle: pick("pLabelStyle", (v) => v === "stars" || v === "exact"),
+    pLabelStyle: pick("pLabelStyle", (v) => v === "stars" || v === "exact" || v === "exact4"),
     errorBar: pick("errorBar", (v) => typeof v === "string" && ERROR_BARS.includes(v)),
     autosave: pick("autosave", bool),
     showWelcome: pick("showWelcome", bool),
