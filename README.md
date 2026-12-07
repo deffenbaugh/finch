@@ -1,7 +1,7 @@
-# Finch
+# Finch – Statistics in a Pinch
 
-A native macOS (Apple Silicon) desktop app for biostatistics and publication-quality scientific graphs, built around a simple workflow:
-data tables → linked results → linked graphs → multi-panel layouts.
+A lightweight, native macOS (Apple Silicon) desktop app for biostatistics and publication-quality scientific graphs, built around a simple workflow:
+data tables → results → graphs → multi-panel layouts.
 
 Built with Tauri v2, React 18, TypeScript, Tailwind, Zustand, and a custom D3 + React SVG graph engine.
 
