@@ -2,7 +2,8 @@
 name = "finch"
 version = "1.0.0"
 description = "Finch - biostatistics and scientific graphing"
-authors = ["Finch contributors"]
+authors = ["deffenbaugh"]
+license = "GPL-3.0-only"
 edition = "2021"
 
 [lib]

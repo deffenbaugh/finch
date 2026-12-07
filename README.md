@@ -39,3 +39,23 @@ The statistics reference fixture (`src/stats/__tests__/reference.json`) is gener
 * Mann-Whitney and Wilcoxon give exact p values for small samples, including ties, by enumeration; larger samples use a normal approximation with continuity correction.
 * Nonlinear regression uses Levenberg-Marquardt with analytic Jacobians. Confidence intervals are asymptotic (symmetric); EC50/IC50 intervals come from the LogEC50 interval and are therefore asymmetric.
 * Kaplan-Meier confidence limits use the log-log transform; the hazard ratio is reported by both the log-rank and Mantel-Haenszel methods.
+
+## License
+
+Copyright © 2026 deffenbaugh
+
+Finch is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License, version 3, as published by the Free Software Foundation.
+See [LICENSE](LICENSE) for the full text.
+
+Finch is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Results should be checked
+before they are relied on for publication, clinical, or regulatory decisions.
+
+The copyright holder may also offer Finch under other licenses, including commercial licenses.
+
+### Contributing
+
+Contributions are welcome. By submitting a pull request you agree that your contribution may be
+distributed under the GPL-3.0 and also under any other license, including commercial licenses,
+that the copyright holder chooses for Finch.
