@@ -36,6 +36,13 @@ interface State {
   navigatorOpen: boolean;
   toolbarOpen: boolean;
   lastCoalesce: { key: string; time: number } | null;
+  /** Bumped by every change to the project content (apply, undo, redo, load). Save compares it to know whether it wrote the latest content. */
+  revision: number;
+  /**
+   * The project content as it is in the saved file (null: nothing saved, or the saved state is unknown).
+   * Undo / redo back to this exact state clears the unsaved-changes mark again.
+   */
+  savedProject: Project | null;
   /** Graphs multi-selected in the navigator (⇧/⌘-click). */
   graphMulti: string[];
   setGraphMulti: (ids: string[]) => void;
@@ -49,8 +56,19 @@ interface State {
   setDialog: (d: Dialog) => void;
   setInspectorOpen: (v: boolean) => void;
   setView: (patch: Partial<Pick<State, "navigatorOpen" | "toolbarOpen" | "inspectorOpen">>) => void;
-  markSaved: (path: string) => void;
+  /**
+   * The project was written to `path`. Clears the unsaved-changes flag only if `revision` (the revision that
+   * was serialized) is still the current one; an edit made while the file was being written stays unsaved.
+   */
+  markSaved: (path: string, revision?: number, saved?: Project) => void;
 }
+
+/**
+ * Last file time seen for each linked table ("tableId|path"), kept outside the project and its undo
+ * history: undoing a reload brings back the old `link.modified`, and that must not trigger another reload.
+ * Cleared when another project is loaded.
+ */
+export const linkSeen = new Map<string, number>();
 
 export const useStore = create<State>((set, get) => ({
   project: emptyProject(),
@@ -64,6 +82,8 @@ export const useStore = create<State>((set, get) => ({
   navigatorOpen: true,
   toolbarOpen: true,
   lastCoalesce: null,
+  revision: 0,
+  savedProject: null,
   graphMulti: [],
   setGraphMulti: (ids) => set({ graphMulti: ids }),
 
@@ -80,26 +100,29 @@ export const useStore = create<State>((set, get) => ({
       future: [],
       dirty: true,
       lastCoalesce: coalesceKey ? { key: coalesceKey, time: now } : null,
+      revision: get().revision + 1,
     });
   },
   undo: () => {
     const { past, project, future } = get();
     if (!past.length) return;
     const prev = past[past.length - 1];
-    set({ project: prev, past: past.slice(0, -1), future: [project, ...future], dirty: true, lastCoalesce: null });
+    set({ project: prev, past: past.slice(0, -1), future: [project, ...future], dirty: prev !== get().savedProject, lastCoalesce: null, revision: get().revision + 1 });
     get().select(validSelection(prev, get().selection));
   },
   redo: () => {
     const { past, project, future } = get();
     if (!future.length) return;
     const next = future[0];
-    set({ project: next, past: [...past, project], future: future.slice(1), dirty: true, lastCoalesce: null });
+    set({ project: next, past: [...past, project], future: future.slice(1), dirty: next !== get().savedProject, lastCoalesce: null, revision: get().revision + 1 });
     get().select(validSelection(next, get().selection));
   },
   load: (p, path = null) => {
     if (!p.infos) p.infos = [];
     if (!p.layouts) p.layouts = [];
-    set({ project: p, past: [], future: [], filePath: path, dirty: false, dialog: null, lastCoalesce: null });
+    for (const l of p.layouts) if (!Array.isArray(l.panels)) l.panels = [];
+    linkSeen.clear();
+    set({ project: p, past: [], future: [], filePath: path, dirty: false, dialog: null, lastCoalesce: null, revision: get().revision + 1, savedProject: p });
     const first = p.tables[0] ? { type: "table" as const, id: p.tables[0].id } : null;
     set({ selection: first });
   },
@@ -107,7 +130,11 @@ export const useStore = create<State>((set, get) => ({
   setDialog: (d) => set({ dialog: d }),
   setInspectorOpen: (v) => set({ inspectorOpen: v }),
   setView: (patch) => set(patch),
-  markSaved: (path) => set({ filePath: path, dirty: false }),
+  markSaved: (path, revision, saved) => {
+    const current = revision === undefined || revision === get().revision;
+    // a new edit after saving starts a new undo step, so undo can come back to exactly the saved state
+    set({ filePath: path, dirty: current ? false : get().dirty, savedProject: current ? get().project : (saved ?? null), lastCoalesce: null });
+  },
 }));
 
 function validSelection(p: Project, s: Selection | null): Selection | null {
@@ -132,12 +159,12 @@ export function deleteSheet(draft: Project, sel: Selection) {
       draft.tables = draft.tables.filter((t) => t.id !== sel.id);
       draft.analyses = draft.analyses.filter((a) => a.tableId !== sel.id);
       draft.graphs = draft.graphs.filter((g) => g.tableId !== sel.id);
-      draft.layouts.forEach((l) => (l.panels = l.panels.filter((pn) => !graphIds.includes(pn.graphId))));
+      draft.layouts.forEach((l) => (l.panels = (l.panels ?? []).filter((pn) => !graphIds.includes(pn.graphId))));
       break;
     }
     case "graph":
       draft.graphs = draft.graphs.filter((g) => g.id !== sel.id);
-      draft.layouts.forEach((l) => (l.panels = l.panels.filter((pn) => pn.graphId !== sel.id)));
+      draft.layouts.forEach((l) => (l.panels = (l.panels ?? []).filter((pn) => pn.graphId !== sel.id)));
       break;
     case "analysis":
       draft.analyses = draft.analyses.filter((a) => a.id !== sel.id);

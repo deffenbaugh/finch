@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { formatTick } from "../../graph/scales";
 import { axisDefaults, resolveStyle } from "../../lib/styles";
 import { newGraph, newTable } from "../../lib/factory";
-import { getSettings, setGraphPref, resetGraphPrefs } from "../../lib/settings";
+import { getSettings, setGraphPref, resetGraphPrefs, sanitizeSettings, DEFAULT_SETTINGS } from "../../lib/settings";
 
 // settings.ts touches window/localStorage
 const mem: Record<string, string> = {};
@@ -51,5 +51,34 @@ describe("graph preferences", () => {
     setGraphPref("format", "pointSize", 9);
     setGraphPref("format", "pointSize", undefined);
     expect(newGraph(newTable("column"), "scatter").format.pointSize).toBe(5);
+  });
+});
+
+describe("stored settings are validated", () => {
+  it("wrong types fall back to the defaults field by field", () => {
+    const s = sanitizeSettings({ theme: 5, uiScale: "big", palette: "nope", graphFontSize: 14, autosave: false, graph: { dataset: null, format: { width: 400, pointSize: "large", bogus: { a: 1 } }, axis: [1, 2], bracket: "x" } });
+    expect(s.theme).toBe(DEFAULT_SETTINGS.theme);
+    expect(s.uiScale).toBe(1);
+    expect(s.palette).toBe("classic");
+    expect(s.graphFontSize).toBe(14);
+    expect(s.autosave).toBe(false);
+    expect(s.graph.dataset).toEqual({});
+    expect(s.graph.axis).toEqual({});
+    expect(s.graph.bracket).toEqual({});
+    expect(s.graph.format).toEqual({ width: 400, pointSize: "large" });
+    for (const raw of [null, "null", 42, [], { graph: null }, { graph: { dataset: null } }]) expect(() => sanitizeSettings(raw)).not.toThrow();
+  });
+  it("no stored value can break creating a graph", async () => {
+    for (const stored of [{ graph: { dataset: null } }, { graph: { format: { width: "wide", xAxis: "bad", pointSize: 7 }, axis: { tickLength: "long" }, bracket: null } }, null, "garbage"]) {
+      localStorage.setItem("finch.settings", typeof stored === "string" ? stored : JSON.stringify(stored));
+      vi.resetModules();
+      const f = await import("../../lib/factory");
+      const g = f.newGraph(f.newTable("column"), "scatter");
+      expect(typeof g.format.width).toBe("number");
+      expect(typeof g.format.xAxis).toBe("object");
+      expect(typeof g.format.yAxis.tickLength).toBe("number");
+      if (stored && typeof stored === "object" && stored.graph?.format) expect(g.format.pointSize).toBe(7);
+    }
+    localStorage.removeItem("finch.settings");
   });
 });

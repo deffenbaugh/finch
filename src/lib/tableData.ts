@@ -92,13 +92,20 @@ export function summaryFromValues(values: number[]): Summary {
 }
 
 /** Summary of one data set at a row (XY / grouped) or overall (column tables, row = null). */
-export function summarize(t: DataTable, ds: number, row: number | null): Summary | null {
+export function summarize(t: DataTable, ds: number, row: number | null, opts?: { allowMissingN?: boolean }): Summary | null {
   if (isSummaryMode(t)) {
     if (row === null) return null;
     const m = usable(t, ds, 0, row);
     const e = usable(t, ds, 1, row);
-    const n = usable(t, ds, 2, row) ?? 1;
+    const n = usable(t, ds, 2, row);
     if (m == null) return null;
+    // a blank N means the row can't be analyzed (it is not N = 1); graphs still draw the mean,
+    // and the SD when it was entered directly, but no error that needs N
+    if (n == null || !(n >= 1)) {
+      if (!opts?.allowMissingN) return null;
+      const sdv = e != null && t.entryMode === "meanSdN" ? e : NaN;
+      return { mean: m, sd: sdv, sem: NaN, n: NaN, median: m, q1: NaN, q3: NaN, min: NaN, max: NaN, ci: NaN, values: [], fromSummary: true };
+    }
     const sdv = e == null ? NaN : t.entryMode === "meanSdN" ? e : e * Math.sqrt(n);
     const sem = sdv / Math.sqrt(n);
     return { mean: m, sd: sdv, sem, n, median: m, q1: NaN, q3: NaN, min: NaN, max: NaN, ci: n > 1 ? tInv(0.975, n - 1) * sem : NaN, values: [], fromSummary: true };
@@ -153,17 +160,48 @@ export function xyPoints(t: DataTable, ds: number): Array<{ x: number; y: number
   return pts;
 }
 
-/** Survival subjects for one group: rows with a time and a 0/1 code in this column. */
-export function survivalSubjects(t: DataTable, ds: number): SurvivalSubject[] {
-  const out: SurvivalSubject[] = [];
+/** Survival rows left out of an analysis because they can't be read. */
+export interface SurvivalIssues {
+  /** Codes other than 1 (event) or 0 (censored). */
+  badCodes: number;
+  /** Negative times. */
+  negativeTimes: number;
+}
+
+/** Survival subjects for one group (rows with a time and a 0/1 code in this column), plus what was left out. */
+export function survivalSubjectsChecked(t: DataTable, ds: number): { subjects: SurvivalSubject[]; issues: SurvivalIssues } {
+  const subjects: SurvivalSubject[] = [];
+  const issues: SurvivalIssues = { badCodes: 0, negativeTimes: 0 };
   const n = usedRows(t);
   for (let r = 0; r < n; r++) {
     const time = usable(t, -1, 0, r);
     const code = usable(t, ds, 0, r);
     if (time == null || code == null) continue;
-    out.push({ time, event: code === 0 ? 0 : 1 });
+    if (code !== 0 && code !== 1) issues.badCodes++;
+    else if (time < 0) issues.negativeTimes++;
+    else subjects.push({ time, event: code });
   }
-  return out;
+  return { subjects, issues };
+}
+
+/** Survival subjects for one group: rows with a time ≥ 0 and a code of 1 (event) or 0 (censored). */
+export function survivalSubjects(t: DataTable, ds: number): SurvivalSubject[] {
+  return survivalSubjectsChecked(t, ds).subjects;
+}
+
+/** Rows of a survival table (all groups) left out for an unreadable code or a negative time, and a note to show. */
+export function survivalIssues(t: DataTable, datasets?: number[]): SurvivalIssues & { note: string | null } {
+  const total: SurvivalIssues = { badCodes: 0, negativeTimes: 0 };
+  for (const ds of datasets ?? t.datasets.map((_, i) => i)) {
+    if (ds < 0 || ds >= t.datasets.length) continue;
+    const { issues } = survivalSubjectsChecked(t, ds);
+    total.badCodes += issues.badCodes;
+    total.negativeTimes += issues.negativeTimes;
+  }
+  const parts: string[] = [];
+  if (total.badCodes) parts.push(`${total.badCodes} value${total.badCodes === 1 ? "" : "s"} other than 1 (event) or 0 (censored)`);
+  if (total.negativeTimes) parts.push(`${total.negativeTimes} negative time${total.negativeTimes === 1 ? "" : "s"}`);
+  return { ...total, note: parts.length ? `Left out: ${parts.join(" and ")}.` : null };
 }
 
 export function contingencyMatrix(t: DataTable): number[][] {
@@ -188,18 +226,53 @@ export const TRANSFORM_LABELS: Record<TransformKind, string> = {
 
 const log10 = (v: Cell): Cell => (v != null && v > 0 ? Math.log10(v) : null);
 
-/** Returns a new table containing the transformed copy of t. */
+/** Transforms that change values non-linearly: they can't be applied to a mean and its SD / SEM. */
+const NONLINEAR_Y: TransformKind[] = ["log10y"];
+
+/** Why a transform can't be applied to this table (null if it can). */
+export function transformProblem(t: DataTable, kind: TransformKind, control = 0): string | null {
+  if (isSummaryMode(t) && NONLINEAR_Y.includes(kind))
+    return "This transform can't be applied to a table of means with SD or SEM: the SD of the transformed values can't be worked out from the summary. Enter the raw replicate values instead.";
+  if ((kind === "normalizeControl" || kind === "baselineDataset") && (control < 0 || control >= t.datasets.length)) return "Choose a control data set.";
+  return null;
+}
+
+/**
+ * Returns a new table containing the transformed copy of t (a snapshot: no file link, no formulas).
+ * Mean / SD / N tables: linear transforms (normalize, subtract a baseline) are applied to the means, with
+ * SD / SEM scaled by the same factor (unchanged by a shift); nonlinear ones (log) throw an Error.
+ */
 export function transformTable(t: DataTable, kind: TransformKind, control = 0): DataTable {
+  const problem = transformProblem(t, kind, control);
+  if (problem) throw new Error(problem);
   const c: DataTable = structuredClone(t);
+  delete c.link;
+  delete c.formulas;
   c.id = uid("tbl");
   c.name = `${t.name} (${kind.startsWith("log") ? TRANSFORM_LABELS[kind] : kind.startsWith("normalize") ? "normalized" : "baseline-subtracted"})`;
   c.datasets.forEach((d) => (d.id = uid("ds")));
+  const summary = isSummaryMode(t);
+  const columnLike = (t.kind === "column" || t.kind === "multivar") && !summary;
   const mapY = (fn: (v: Cell, ds: number, sub: number, row: number) => Cell) => {
-    const summary = isSummaryMode(t);
     c.datasets.forEach((d, ds) =>
       d.values.forEach((col, sub) => {
         if (summary && sub > 0) return;
         for (let r = 0; r < col.length; r++) col[r] = fn(col[r], ds, sub, r);
+      }),
+    );
+  };
+  /** v → scale·v + shift, row by row; on Mean / SD / N tables the SD or SEM is multiplied by |scale|. */
+  const linear = (f: (ds: number, row: number) => { scale: number; shift: number } | null) => {
+    c.datasets.forEach((d, ds) =>
+      d.values.forEach((col, sub) => {
+        if (summary && sub > 1) return; // N
+        for (let r = 0; r < col.length; r++) {
+          const v = col[r];
+          if (v == null) continue;
+          const k = f(ds, r);
+          const out = k == null || !Number.isFinite(k.scale) || !Number.isFinite(k.shift) ? null : summary && sub === 1 ? Math.abs(k.scale) * v : k.scale * v + k.shift;
+          col[r] = out != null && Number.isFinite(out) ? out : null;
+        }
       }),
     );
   };
@@ -214,42 +287,62 @@ export function transformTable(t: DataTable, kind: TransformKind, control = 0): 
       break;
     case "normalizeMinMax": {
       const ranges = t.datasets.map((_, ds) => {
-        const ms = (t.kind === "column" || t.kind === "multivar") ? clean(columnValues(t, ds)) : rowMeans(ds).filter(Number.isFinite);
-        return [Math.min(...ms), Math.max(...ms)];
+        const ms = columnLike ? clean(columnValues(t, ds)) : rowMeans(ds).filter(Number.isFinite);
+        return ms.length ? [Math.min(...ms), Math.max(...ms)] : [NaN, NaN];
       });
-      mapY((v, ds) => (v == null ? null : (100 * (v - ranges[ds][0])) / (ranges[ds][1] - ranges[ds][0])));
-      if (isSummaryMode(t)) c.datasets.forEach((d, ds) => (d.values[1] = d.values[1].map((e) => (e == null ? null : (100 * e) / (ranges[ds][1] - ranges[ds][0])))));
+      linear((ds) => {
+        const [lo, hi] = ranges[ds];
+        return hi > lo ? { scale: 100 / (hi - lo), shift: (-100 * lo) / (hi - lo) } : null;
+      });
       break;
     }
     case "normalizeControl": {
-      if (t.kind === "column" || t.kind === "multivar") {
-        const ref = mean(clean(columnValues(t, control)));
-        mapY((v) => (v == null ? null : (100 * v) / ref));
+      if (columnLike || (summary && (t.kind === "column" || t.kind === "multivar"))) {
+        const ref = summary ? rowMeans(control)[0] : mean(clean(columnValues(t, control)));
+        linear(() => (Number.isFinite(ref) && ref !== 0 ? { scale: 100 / ref, shift: 0 } : null));
       } else {
         const refs = rowMeans(control);
-        mapY((v, _ds, _s, r) => (v == null || !Number.isFinite(refs[r]) ? null : (100 * v) / refs[r]));
+        linear((_ds, r) => (Number.isFinite(refs[r]) && refs[r] !== 0 ? { scale: 100 / refs[r], shift: 0 } : null));
       }
       break;
     }
     case "baselineFirstRow": {
-      const first = t.datasets.map((_, ds) => ((t.kind === "column" || t.kind === "multivar") ? usable(t, ds, 0, 0) ?? 0 : rowMeans(ds)[0]));
-      mapY((v, ds) => (v == null ? null : v - first[ds]));
+      const first = t.datasets.map((_, ds) => (columnLike ? usable(t, ds, 0, 0) ?? 0 : rowMeans(ds)[0]));
+      linear((ds) => (Number.isFinite(first[ds]) ? { scale: 1, shift: -first[ds] } : null));
       break;
     }
     case "baselineDataset": {
-      if (t.kind === "column" || t.kind === "multivar") {
-        mapY((v, _ds, _s, r) => {
+      if (columnLike) {
+        linear((_ds, r) => {
           const b = usable(t, control, 0, r);
-          return v == null || b == null ? null : v - b;
+          return b == null ? null : { scale: 1, shift: -b };
         });
       } else {
         const refs = rowMeans(control);
-        mapY((v, _ds, _s, r) => (v == null || !Number.isFinite(refs[r]) ? null : v - refs[r]));
+        linear((_ds, r) => (Number.isFinite(refs[r]) ? { scale: 1, shift: -refs[r] } : null));
       }
       break;
     }
   }
   return c;
+}
+
+/**
+ * Drop excluded-cell and formula keys that point outside the table's shape (after fewer replicates,
+ * data sets or rows). Keys are "ds:sub:row", ds = -1 for the X column.
+ */
+export function pruneOutOfShapeKeys(t: DataTable): void {
+  const nSub = subcolumnCount(t);
+  const inShape = (k: string) => {
+    const parts = k.split(":");
+    if (parts.length !== 3) return false;
+    const [ds, sub, row] = parts.map(Number);
+    if (![ds, sub, row].every(Number.isInteger) || row < 0 || row >= t.nRows || sub < 0) return false;
+    if (ds === -1) return sub === 0;
+    return ds >= 0 && ds < t.datasets.length && sub < nSub;
+  };
+  if (Array.isArray(t.excluded)) t.excluded = t.excluded.filter((k) => typeof k === "string" && inShape(k));
+  if (t.formulas) for (const k of Object.keys(t.formulas)) if (!inShape(k)) delete t.formulas[k];
 }
 
 /** Ensure every value array has at least nRows entries and the right number of subcolumns. */
@@ -262,6 +355,7 @@ export function normalizeShape(t: DataTable): void {
     if (d.values.length > nSub) d.values.length = nSub;
     for (const col of d.values) while (col.length < t.nRows) col.push(null);
   }
+  pruneOutOfShapeKeys(t);
 }
 
 /** Nested tables: values of each subcolumn (subject) of a data set; empty subjects are omitted. */

@@ -1,20 +1,24 @@
 import React from "react";
-import { useStore, findTable, findGraph, findLayout } from "../store/project";
-import type { AnalysisSpec, DataTable, EntryMode, GraphKind, Project, TableKind } from "../types";
+import { useStore, findTable, findGraph, findLayout, emptyProject, linkSeen } from "../store/project";
+import { commitPendingEdits } from "./editing";
+import type { AnalysisSpec, AxisFormat, DataTable, EntryMode, GraphFormat, GraphKind, LayoutPanel, LayoutSpec, Project, TableKind } from "../types";
 import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout, newTable } from "./factory";
 import { uid } from "./ids";
 import { getSettings, setSettings } from "./settings";
-import { applyTableContent, parseTableCsv, shortPath, tableCsvRows, templateFileName, templateRows, type TableContent } from "./templates";
+import { applyTableContent, applyTableContentMaps, parseTableCsv, shortPath, tableCsvRows, tableHasLabelColumn, templateFileName, templateRows, type TableContent } from "./templates";
 import { remapFormulaKeys, rewriteFormulaRefs } from "./formulas";
 import * as S from "../stats";
-import { openFile, parseDelimited, parseProject, pickDirectory, readTextFromPath, rowsToCsv, rowsToXlsx, saveFile, serializeProject, writeTextToPath, writeToPath, xlsxToRows } from "./io";
+import { decodeText, openFile, parseDelimited, parseProjectWithWarnings, pickDirectory, readTextFromPath, rowsToCsv, rowsToXlsx, saveFile, serializeProject, writeTextToPath, writeToPath, xlsxToRowsInfo } from "./io";
 import { analysisInfo, bracketLabel, runAnalysis } from "./analyses";
 import { elementToSvgString, exportElement, renderForExport, svgToPngBytes, type ExportFormat } from "./export";
-import { GraphView } from "../graph/GraphView";
-import { LayoutPage } from "../components/LayoutPage";
+import { GraphView, graphOuterSize } from "../graph/GraphView";
+import { LayoutPage, pageCount, pageSize, shownLayoutPage } from "../components/LayoutPage";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { deleteSheet } from "../store/project";
 import type { Selection } from "../types";
+import { getWorkflowPrefs } from "./workflowPrefs";
+import { askOtherWindowsBeforeQuit, openInNewWindow, shouldUseNewWindow } from "./windows";
+import { deleteDatasetMessage, deleteSheetMessage } from "./dependents";
 
 const st = () => useStore.getState();
 
@@ -35,12 +39,18 @@ async function confirmDiscard(): Promise<boolean> {
   return promptSaveChanges("opening another project");
 }
 
+/** New Project: offer to save the current one, start a fresh untitled project, then ask for its first table. */
 export async function newProject() {
+  commitPendingEdits();
+  if (shouldUseNewWindow()) return void (await openInNewWindow({ isNew: true }));
+  if (!(await promptSaveChanges("creating a new project"))) return;
+  st().load(emptyProject());
   st().setDialog({ kind: "welcome" });
 }
 
 /** Replace the open project. Resolves false if the user chose to keep the current one. */
 export async function loadProject(p: Project, path: string | null = null): Promise<boolean> {
+  commitPendingEdits();
   if (!(await confirmDiscard())) return false;
   st().load(p, path);
   return true;
@@ -59,38 +69,88 @@ export function recentProjects(): string[] {
   }
 }
 
+/** Remember a project in Open Recent (a full or unavailable localStorage is not an error). */
 function addRecent(path: string | null) {
   if (!path || !path.includes("/")) return;
-  const list = [path, ...recentProjects().filter((p) => p !== path)].slice(0, 12);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  try {
+    const list = [path, ...recentProjects().filter((p) => p !== path)].slice(0, 12);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch {
+    /* storage full or unavailable: the list just isn't updated */
+  }
+  void syncRecentMenu();
+}
+
+function removeRecent(path: string) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentProjects().filter((p) => p !== path)));
+  } catch {
+    /* ignore */
+  }
+  void syncRecentMenu();
 }
 
 export function clearRecent() {
-  localStorage.removeItem(RECENT_KEY);
+  try {
+    localStorage.removeItem(RECENT_KEY);
+  } catch {
+    /* ignore */
+  }
+  void syncRecentMenu();
+}
+
+/** Menu labels for recent files: the file name, plus its folder when two files share a name. */
+export function recentMenuItems(paths: string[]): Array<{ path: string; label: string }> {
+  const base = (p: string) => p.split("/").pop() || p;
+  const folder = (p: string) => p.split("/").slice(-2, -1)[0] ?? "";
+  return paths.map((path) => {
+    const same = paths.filter((q) => base(q) === base(path)).length > 1;
+    return { path, label: same && folder(path) ? `${base(path)} — ${folder(path)}` : base(path) };
+  });
+}
+
+/** Rebuild File ▸ Open Recent in the menu bar from the recent list (desktop app). */
+export async function syncRecentMenu() {
+  if (!isTauri()) return;
+  await invoke("set_recent_menu", { items: recentMenuItems(recentProjects()) }).catch(() => {});
+}
+
+/** Open a project from file text; shows any repair / version warnings. */
+async function openProjectText(text: string, path: string | null, name: string) {
+  const { project, warnings } = parseProjectWithWarnings(text);
+  if (!(await loadProject(project, path))) return;
+  addRecent(path);
+  notify(warnings.length ? `Opened ${name}. ${warnings.join(" ")}` : `Opened ${name}`);
 }
 
 export async function openProject() {
+  commitPendingEdits();
   const f = await openFile([{ name: "Finch project", extensions: ["finch", "kestrel", "statplot", "json"] }], false);
   if (!f?.text) return;
+  if (f.path && shouldUseNewWindow()) {
+    if (await openInNewWindow({ open: f.path })) addRecent(f.path);
+    return;
+  }
   try {
-    if (!(await loadProject(parseProject(f.text), f.path))) return;
-    addRecent(f.path);
-    notify(`Opened ${f.name}`);
+    await openProjectText(f.text, f.path, f.name);
   } catch (e) {
     notify(`Could not open: ${(e as Error).message}`);
   }
 }
 
 export async function openRecent(path: string) {
+  commitPendingEdits();
   try {
     if (isTauri() && !(await invoke<boolean>("file_exists", { path }))) {
-      localStorage.setItem(RECENT_KEY, JSON.stringify(recentProjects().filter((p) => p !== path)));
+      removeRecent(path);
       return notify(`File not found: ${path}`);
     }
+    if (shouldUseNewWindow()) {
+      if (await openInNewWindow({ open: path })) addRecent(path);
+      return;
+    }
     const text = await readTextFromPath(path);
-    if (!(await loadProject(parseProject(text), path))) return;
-    addRecent(path);
-    notify(`Opened ${path.split("/").pop()}`);
+    await openProjectText(text, path, path.split("/").pop() ?? path);
   } catch (e) {
     notify(`Could not open: ${(e as Error).message}`);
   }
@@ -98,27 +158,35 @@ export async function openRecent(path: string) {
 
 /** Save the project. Resolves true if it was written, false if cancelled or failed. */
 export async function saveProject(saveAs = false): Promise<boolean> {
-  const { project, filePath } = st();
+  commitPendingEdits(); // text still being typed in a cell belongs in the file
+  const { project, filePath, revision } = st();
   const text = serializeProject(project);
+  let path: string | null = null;
   try {
     if (filePath && !saveAs && isTauri()) {
+      if (getWorkflowPrefs().keepBackup) {
+        // the previous version is kept next to the project, as "<name> (backup).finch"
+        try {
+          await invoke("make_backup", { path: filePath });
+        } catch (e) {
+          notify(`Could not keep a backup copy (${(e as Error)?.message ?? e}); saving anyway.`);
+        }
+      }
       await writeTextToPath(filePath, text);
-      st().markSaved(filePath);
-      notify("Project saved");
-      return true;
+      path = filePath;
+    } else {
+      path = await saveFile(text, `${project.name || "Untitled"}.finch`, [{ name: "Finch project", extensions: ["finch"] }, { name: "JSON", extensions: ["json"] }], "application/json");
+      if (!path) return false;
     }
-    const path = await saveFile(text, `${project.name || "Untitled"}.finch`, [{ name: "Finch project", extensions: ["finch"] }, { name: "JSON", extensions: ["json"] }], "application/json");
-    if (path) {
-      st().markSaved(path);
-      addRecent(path);
-      notify("Project saved");
-      return true;
-    }
-    return false;
   } catch (e) {
     notify(`Save failed: ${(e as Error).message}`);
     return false;
   }
+  // only what was serialized is saved: an edit made while the dialog was open or the file was written stays unsaved
+  st().markSaved(path, revision, project);
+  addRecent(path);
+  notify(st().revision === revision ? "Project saved" : "Project saved (changes made while saving are not saved yet)");
+  return true;
 }
 
 /**
@@ -126,6 +194,7 @@ export async function saveProject(saveAs = false): Promise<boolean> {
  * (saved, or the user chose not to save) and false when the user cancelled.
  */
 export async function promptSaveChanges(action = "closing"): Promise<boolean> {
+  commitPendingEdits();
   const { dirty, project } = st();
   const empty = !project.tables.length && !project.graphs.length && !project.infos.length && !project.layouts.length && !project.analyses.length;
   if (!dirty || empty) return true;
@@ -133,7 +202,7 @@ export async function promptSaveChanges(action = "closing"): Promise<boolean> {
   if (isTauri()) {
     const { message } = await import("@tauri-apps/plugin-dialog");
     const r = await message(msg, { title: "Finch", kind: "warning", buttons: { yes: "Save", no: "Don’t Save", cancel: "Cancel" } });
-    if (r === "Save" || r === "Yes") return saveProject();
+    if (r === "Save" || r === "Yes") return (await saveProject()) && !st().dirty;
     if (r === "Don’t Save" || r === "No") return true;
     return false;
   }
@@ -142,43 +211,106 @@ export async function promptSaveChanges(action = "closing"): Promise<boolean> {
 
 /** Quit the app after handling unsaved changes. */
 export async function requestQuit() {
+  commitPendingEdits();
   if (!(await promptSaveChanges("quitting"))) return;
-  (await import("./autosave")).clearRecovery();
+  // every other project window asks about its own unsaved changes; any Cancel stops quitting
+  const others = await askOtherWindowsBeforeQuit();
+  if (others === null) return;
+  const autosave = await import("./autosave");
+  autosave.clearRecovery();
+  await autosave.removeRecoveryIds(others);
   if (isTauri()) await invoke("quit_app");
 }
 
+/** File ▸ Revert to Saved: throw away the changes since the last save and reopen the saved file. */
+export async function revertToSaved(): Promise<boolean> {
+  commitPendingEdits();
+  const { filePath, dirty, project } = st();
+  if (!filePath || !isTauri()) {
+    notify("This project has not been saved to a file yet.");
+    return false;
+  }
+  if (!dirty) {
+    notify("There are no changes since the last save.");
+    return false;
+  }
+  if (!(await confirmAsk(`Revert “${project.name || "Untitled"}” to the version saved on disk?\n\nAll changes since the last save will be lost. This cannot be undone.`))) return false;
+  try {
+    const text = await readTextFromPath(filePath);
+    const { project: saved, warnings } = parseProjectWithWarnings(text);
+    const sel = st().selection;
+    st().load(saved, filePath);
+    // stay on the same sheet if it still exists
+    if (sel && sheetOrder().some((x) => x.type === sel.type && x.id === sel.id)) st().select(sel);
+    (await import("./autosave")).clearRecovery();
+    notify(warnings.length ? `Reverted to the saved version. ${warnings.join(" ")}` : "Reverted to the saved version");
+    return true;
+  } catch (e) {
+    notify(`Could not revert: ${(e as Error).message}`);
+    return false;
+  }
+}
+
 export async function closeProject() {
+  commitPendingEdits();
   if (!(await promptSaveChanges("closing"))) return;
-  st().load(emptyProjectForClose());
+  st().load(emptyProject());
   st().setDialog({ kind: "welcome" });
 }
 
-function emptyProjectForClose(): Project {
-  return { version: 1, name: "Untitled", tables: [], infos: [newInfo()], analyses: [], graphs: [], layouts: [] };
-}
-
-/** Export every graph in the project into a folder. */
+/**
+ * Export every graph, and every page of every layout, into a folder. A layout becomes one PDF with a page per
+ * layout page, or one PNG / SVG per page ("Layout 1.png", "Layout 1-p2.png"…).
+ */
 export async function exportAllGraphs(format: ExportFormat) {
   const p = st().project;
-  if (!p.graphs.length) return notify("This project has no graphs.");
-  const dir = await pickDirectory(`Choose a folder for ${p.graphs.length} ${format.toUpperCase()} files`);
+  if (!p.graphs.length && !p.layouts.length) return notify("This project has no graphs.");
+  const { layoutPictures, pageFileName, pdfPages } = await import("./dataActions");
+  const nLayouts = p.layouts.filter((l) => l.panels.length).length;
+  const what = `${p.graphs.length} graph${p.graphs.length === 1 ? "" : "s"}${nLayouts ? ` and ${nLayouts} layout${nLayouts === 1 ? "" : "s"}` : ""}`;
+  const dir = await pickDirectory(`Choose a folder for ${what} (${format.toUpperCase()})`);
   if (!dir) {
     if (!isTauri()) notify("Export All is available in the desktop app.");
     return;
   }
-  let n = 0;
   const used = new Set<string>();
-  for (const g of p.graphs) {
-    const t = findTable(p, g.tableId);
-    if (!t) continue;
-    let base = g.name.replace(/[^\w\- ]+/g, "_").trim() || "graph";
+  const uniqueBase = (name: string, fallback: string) => {
+    let base = name.replace(/[^\w\- ]+/g, "_").trim() || fallback;
     while (used.has(base)) base += "_";
     used.add(base);
-    const data = await renderForExport(React.createElement(GraphView, { graph: g, table: t, results: resultsForTable(p, t.id) }), format);
-    await writeToPath(`${dir}/${base}.${format}`, data);
-    n++;
+    return base;
+  };
+  let n = 0;
+  let files = 0;
+  try {
+    for (const g of p.graphs) {
+      const t = findTable(p, g.tableId);
+      if (!t) continue;
+      const base = uniqueBase(g.name, "graph");
+      const data = await renderForExport(React.createElement(GraphView, { graph: g, table: t, results: resultsForTable(p, t.id) }), format);
+      await writeToPath(`${dir}/${base}.${format}`, data);
+      n++;
+      files++;
+    }
+    for (const l of p.layouts) {
+      if (!l.panels.length) continue;
+      const pics = layoutPictures(p, l);
+      const base = uniqueBase(l.name, "layout");
+      if (format === "pdf") {
+        await writeToPath(`${dir}/${base}.pdf`, await pdfPages(pics.map((x) => x.svg)));
+        files++;
+      } else
+        for (let i = 0; i < pics.length; i++) {
+          const el = React.createElement(LayoutPage, { layout: l, project: p, standalone: true, pageIndex: i });
+          await writeToPath(`${dir}/${pageFileName(base, i, format)}`, await renderForExport(el, format));
+          files++;
+        }
+      n++;
+    }
+  } catch (e) {
+    return notify(`Export failed: ${(e as Error).message}`);
   }
-  notify(`Exported ${n} graph${n === 1 ? "" : "s"} to ${dir}`);
+  notify(`Exported ${n} graph${n === 1 ? "" : "s"} and layout${n === 1 ? "" : "s"} as ${files} file${files === 1 ? "" : "s"} to ${dir}`);
 }
 
 /** Duplicate the selected sheet (tables bring their graphs and analyses along). */
@@ -225,10 +357,27 @@ export function duplicateSheet(sel: Selection | null = st().selection) {
   }
 }
 
+/** Name of a sheet as the navigator shows it. */
+export function sheetLabel(sel: Selection): string {
+  const p = st().project;
+  const lists: Record<Selection["type"], Array<{ id: string; name: string }>> = { table: p.tables, info: p.infos, analysis: p.analyses, graph: p.graphs, layout: p.layouts };
+  return lists[sel.type].find((x) => x.id === sel.id)?.name ?? "this sheet";
+}
+
+/** Ask before deleting a sheet, listing the results, graphs and layouts that depend on it. */
+export function confirmDeleteSheet(sel: Selection, label = sheetLabel(sel)): Promise<boolean> {
+  return confirmAsk(deleteSheetMessage(st().project, sel, label));
+}
+
+/** Ask before deleting data set `ds` of a table, listing the results, graphs and layouts that use it. */
+export function confirmDeleteDataset(tableId: string, ds: number): Promise<boolean> {
+  return confirmAsk(deleteDatasetMessage(st().project, tableId, ds));
+}
+
 export async function deleteCurrentSheet() {
   const sel = st().selection;
   if (!sel) return;
-  if (!(await confirmAsk("Delete the selected sheet? (You can undo this with ⌘Z.)"))) return;
+  if (!(await confirmDeleteSheet(sel))) return;
   st().apply((d) => deleteSheet(d, sel));
   const p = st().project;
   st().select(p.tables[0] ? { type: "table", id: p.tables[0].id } : null);
@@ -270,9 +419,11 @@ export async function importData() {
   if (!f?.bytes) return;
   try {
     const isExcel = /\.xlsx?$/i.test(f.name);
-    const rows = isExcel ? xlsxToRows(f.bytes) : parseDelimited(new TextDecoder().decode(f.bytes));
+    const book = isExcel ? xlsxToRowsInfo(f.bytes) : null;
+    const rows = book ? book.rows : parseDelimited(decodeText(f.bytes));
     if (!rows.length) throw new Error("The file contains no data.");
     st().setDialog({ kind: "import", rows, fileName: f.name.replace(/\.[^.]+$/, "") });
+    if (book?.notice) notify(book.notice);
   } catch (e) {
     notify(`Import failed: ${(e as Error).message}`);
   }
@@ -281,7 +432,7 @@ export async function importData() {
 export async function exportTable(t: DataTable, format: "csv" | "xlsx") {
   const rows = tableCsvRows(t);
   if (format === "csv") await saveFile(rowsToCsv(rows), `${t.name}.csv`, [{ name: "CSV", extensions: ["csv"] }], "text/csv");
-  else await saveFile(rowsToXlsx(rows, t.name), `${t.name}.xlsx`, [{ name: "Excel workbook", extensions: ["xlsx"] }]);
+  else await saveFile(rowsToXlsx(rows, t.name, { textColumns: tableHasLabelColumn(t) ? 1 : 0 }), `${t.name}.xlsx`, [{ name: "Excel workbook", extensions: ["xlsx"] }]);
 }
 
 export function resultsForTable(p: Project, tableId: string) {
@@ -301,10 +452,9 @@ export async function exportCurrent(format: ExportFormat) {
       graphId = p.graphs.find((g) => g.tableId === a?.tableId)?.id;
     }
     if (selection?.type === "layout") {
-      const l = findLayout(p, selection.id)!;
-      const path = await exportElement(React.createElement(LayoutPage, { layout: l, project: p, standalone: true }), l.name, format);
-      if (path) notify(`Exported ${format.toUpperCase()}: ${path}`);
-      return;
+      // every page: PDF has one page per layout page; PNG / SVG write one file per page ("-p2", "-p3"…)
+      const { exportPictures } = await import("./dataActions");
+      return await exportPictures({ kind: "layout", layoutId: selection.id }, { format, widthMm: null, dpi: 600, compression: "lzw" });
     }
     const g = findGraph(p, graphId);
     if (!g) return notify("Select a graph or layout to export.");
@@ -368,20 +518,47 @@ export type UniformPart = "size" | "type" | "text" | "axisTitles" | "yRange" | "
 export const UNIFORM_PARTS: Array<{ id: UniformPart; label: string; hint: string; def: boolean }> = [
   { id: "size", label: "Plot size", hint: "Width and height of the plotting area", def: true },
   { id: "text", label: "Fonts and text sizes", hint: "Font family, title / axis / tick-label / legend sizes, bold and colors", def: true },
-  { id: "axisStyle", label: "Axis appearance", hint: "Thickness, color, ticks, number format, grid lines", def: true },
+  { id: "axisStyle", label: "Axis appearance", hint: "Thickness, color, ticks, number and date format, grid lines (all axes)", def: true },
   { id: "frame", label: "Frame and background", hint: "Frame style, axis offset, background colors", def: true },
   { id: "legend", label: "Legend", hint: "Show / position / frame of the legend", def: true },
-  { id: "data", label: "Data appearance and colors", hint: "Palette, per-data-set colors and symbols, error bars, points, bar fill and width", def: false },
+  { id: "data", label: "Data appearance and colors", hint: "Palette, per-data-set colors and symbols, error bars, points, bars, fit lines, survival, heat-map and pie options", def: false },
   { id: "brackets", label: "P-value bracket style", hint: "Line and label style of significance brackets", def: false },
-  { id: "yRange", label: "Y-axis range and ticks", hint: "Scale (linear/log), min, max, tick interval", def: false },
+  { id: "yRange", label: "Y-axis range and ticks", hint: "Scale, min, max, tick interval, direction and break, for the left and right Y axes", def: false },
   { id: "xRange", label: "X-axis range and ticks", hint: "Only meaningful between XY graphs", def: false },
   { id: "axisTitles", label: "Axis title text", hint: "Copies the words of the axis titles", def: false },
   { id: "type", label: "Graph type", hint: "Make every graph the same kind (where the data allow it)", def: false },
 ];
 
 const AXIS_FONT_KEYS = ["titleFontSize", "titleBold", "titleItalic", "titleColor", "labelFontSize", "labelBold", "labelColor"] as const;
-const AXIS_RANGE_KEYS = ["scale", "auto", "min", "max", "major", "minorCount"] as const;
-const AXIS_STYLE_KEYS = ["show", "thickness", "color", "tickDir", "tickLength", "minorTickLength", "labelAngle", "grid", "gridColor", "gridWidth", "gridDash", "minorGrid", "numberFormat", "decimals", "thousands", "prefix", "suffix", "showLabels"] as const;
+const AXIS_RANGE_KEYS = ["scale", "auto", "min", "max", "major", "minorCount", "reverse", "symlogConstant", "logNonPositive", "breakEnabled", "breakFrom", "breakTo", "breakPosition"] as const;
+const AXIS_STYLE_KEYS = ["show", "thickness", "color", "tickDir", "tickLength", "minorTickLength", "labelAngle", "grid", "gridColor", "gridWidth", "gridDash", "minorGrid", "numberFormat", "decimals", "thousands", "prefix", "suffix", "showLabels", "dateFormat", "dateBase"] as const;
+
+/** Graph-level keys copied by each part of "apply formatting to other graphs". */
+export const UNIFORM_FORMAT_KEYS = {
+  size: ["width", "height"],
+  text: ["fontFamily", "fontSize", "titleFontSize", "titleBold", "titleColor", "legendFontSize"],
+  axisStyle: ["axisThickness"],
+  frame: ["frame", "axisOffset", "xAxisAt", "plotBackground", "pageBackground"],
+  legend: ["showLegend", "legendPosition", "legendFrame", "legendDx", "legendDy"],
+  data: [
+    "palette", "errorBar", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers", "centerLine", "connectLine", "pairedLines",
+    "showFit", "showBand", "showCensorTicks", "kmShowBand", "kmAtRisk", "kmCensorStyle", "datasetDefaults", "floatMode", "bubbleMaxSize", "ecdfScale",
+    "forestShowValues", "histCumulative", "histRelative", "heatPalette", "heatShowValues", "heatDecimals", "pieLabels", "pieDecimals",
+  ],
+  brackets: ["bracketStyle", "pLabelStyle"],
+} satisfies Partial<Record<UniformPart, Array<keyof GraphFormat>>>;
+
+/** Axis keys copied by each part (to the X, Y and right-hand Y axes alike; ranges only by their own part). */
+export const UNIFORM_AXIS_KEYS = { text: AXIS_FONT_KEYS, range: AXIS_RANGE_KEYS, axisStyle: AXIS_STYLE_KEYS } as const;
+
+/**
+ * Format keys never copied between graphs: they refer to the target's own data (which data set holds X errors
+ * or bubble sizes, a histogram's bin width, a heat map's value range, a forest plot's line of no effect,
+ * volcano-plot cutoffs), its title text, or need their own conversion (kmPercent: see setKmPercent).
+ */
+export const UNIFORM_NOT_COPIED: ReadonlyArray<keyof GraphFormat> = [
+  "title", "xAxis", "yAxis", "y2Axis", "xErrorDs", "bubbleX", "bubbleY", "bubbleSize", "bubbleColor", "binWidth", "heatRange", "forestNull", "volcanoP", "volcanoDiff", "kmPercent",
+];
 
 /** Copy chosen formatting from one graph to others. */
 export function makeUniform(sourceId: string, targetIds: string[], parts: UniformPart[]) {
@@ -389,7 +566,11 @@ export function makeUniform(sourceId: string, targetIds: string[], parts: Unifor
   if (!src) return;
   const has = (p: UniformPart) => parts.includes(p);
   const clone = <T,>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
-  const pick = <O extends object, K extends keyof O>(to: O, from: O, keys: readonly K[]) => keys.forEach((k) => (to[k] = clone(from[k])));
+  const pick = <O extends object, K extends keyof O>(to: O, from: O, keys: readonly K[]) =>
+    keys.forEach((k) => {
+      if (from[k] === undefined) delete to[k];
+      else to[k] = clone(from[k]);
+    });
   if (has("type")) for (const id of targetIds) {
     const g = findGraph(st().project, id);
     const t = g && findTable(st().project, g.tableId);
@@ -400,27 +581,17 @@ export function makeUniform(sourceId: string, targetIds: string[], parts: Unifor
     for (const g of d.graphs.filter((x) => targetIds.includes(x.id) && x.id !== sourceId)) {
       const f = g.format;
       const sf = s.format;
-      if (has("size")) pick(f, sf, ["width", "height"]);
-      if (has("text")) {
-        pick(f, sf, ["fontFamily", "fontSize", "titleFontSize", "titleBold", "titleColor", "legendFontSize"]);
-        pick(f.xAxis, sf.xAxis, AXIS_FONT_KEYS);
-        pick(f.yAxis, sf.yAxis, AXIS_FONT_KEYS);
-      }
-      if (has("axisTitles")) {
-        f.xAxis.title = sf.xAxis.title;
-        f.yAxis.title = sf.yAxis.title;
-      }
-      if (has("yRange")) pick(f.yAxis, sf.yAxis, AXIS_RANGE_KEYS);
+      // the right-hand Y axis follows the Y axis (a target without one gets one, unused until a data set is put on it)
+      if (sf.y2Axis && !f.y2Axis && (has("text") || has("axisStyle") || has("yRange") || has("axisTitles"))) f.y2Axis = clone(sf.y2Axis);
+      const yAxes: Array<[AxisFormat, AxisFormat]> = [[f.yAxis, sf.yAxis], ...(f.y2Axis && sf.y2Axis ? [[f.y2Axis, sf.y2Axis] as [AxisFormat, AxisFormat]] : [])];
+      const allAxes: Array<[AxisFormat, AxisFormat]> = [[f.xAxis, sf.xAxis], ...yAxes];
+      for (const part of Object.keys(UNIFORM_FORMAT_KEYS) as Array<keyof typeof UNIFORM_FORMAT_KEYS>) if (has(part)) pick(f, sf, UNIFORM_FORMAT_KEYS[part] as Array<keyof GraphFormat>);
+      if (has("text")) for (const [a, b] of allAxes) pick(a, b, AXIS_FONT_KEYS);
+      if (has("axisTitles")) for (const [a, b] of allAxes) a.title = b.title;
+      if (has("yRange")) for (const [a, b] of yAxes) pick(a, b, AXIS_RANGE_KEYS);
       if (has("xRange")) pick(f.xAxis, sf.xAxis, AXIS_RANGE_KEYS);
-      if (has("axisStyle")) {
-        f.axisThickness = sf.axisThickness;
-        pick(f.xAxis, sf.xAxis, AXIS_STYLE_KEYS);
-        pick(f.yAxis, sf.yAxis, AXIS_STYLE_KEYS);
-      }
-      if (has("frame")) pick(f, sf, ["frame", "axisOffset", "xAxisAt", "plotBackground", "pageBackground"]);
-      if (has("legend")) pick(f, sf, ["showLegend", "legendPosition", "legendFrame", "legendDx", "legendDy"]);
+      if (has("axisStyle")) for (const [a, b] of allAxes) pick(a, b, AXIS_STYLE_KEYS);
       if (has("data")) {
-        pick(f, sf, ["palette", "errorBar", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers", "centerLine", "connectLine"]);
         if (s.datasetStyles) {
           const ns: NonNullable<typeof g.datasetStyles> = {};
           for (const [k, v] of Object.entries(s.datasetStyles)) {
@@ -430,10 +601,6 @@ export function makeUniform(sourceId: string, targetIds: string[], parts: Unifor
           }
           g.datasetStyles = ns;
         } else delete g.datasetStyles;
-      }
-      if (has("brackets")) {
-        f.bracketStyle = clone(sf.bracketStyle);
-        f.pLabelStyle = sf.pLabelStyle;
       }
     }
   });
@@ -524,21 +691,26 @@ function relabelInDraft(p: Project, gg: Project["graphs"][number]) {
   });
 }
 
+/** Switch a graph (inside an apply) between survival as percent and as fraction; a manual Y range and the default title follow. */
+function applyKmPercent(g: Project["graphs"][number], percent: boolean) {
+  if (g.format.kmPercent === percent) return;
+  g.format.kmPercent = percent;
+  const y = g.format.yAxis;
+  const k = percent ? 100 : 0.01;
+  if (!y.auto) {
+    y.min = Number((y.min * k).toPrecision(12));
+    y.max = Number((y.max * k).toPrecision(12));
+    if (y.major) y.major = Number((y.major * k).toPrecision(12));
+  }
+  if (percent && /^fraction survival$/i.test(y.title)) y.title = "Percent survival";
+  if (!percent && /^percent survival$/i.test(y.title)) y.title = "Fraction survival";
+}
+
 /** Show survival as percent (0–100) or fraction (0–1); a manual Y range and the default title follow. */
 export function setKmPercent(graphId: string, percent: boolean) {
   st().apply((d) => {
     const g = d.graphs.find((x) => x.id === graphId);
-    if (!g || g.format.kmPercent === percent) return;
-    g.format.kmPercent = percent;
-    const y = g.format.yAxis;
-    const k = percent ? 100 : 0.01;
-    if (!y.auto) {
-      y.min = Number((y.min * k).toPrecision(12));
-      y.max = Number((y.max * k).toPrecision(12));
-      if (y.major) y.major = Number((y.major * k).toPrecision(12));
-    }
-    if (percent && /^fraction survival$/i.test(y.title)) y.title = "Percent survival";
-    if (!percent && /^percent survival$/i.test(y.title)) y.title = "Fraction survival";
+    if (g) applyKmPercent(g, percent);
   });
 }
 
@@ -550,18 +722,90 @@ export function activeGraphId(): string | undefined {
   return undefined;
 }
 
-/** Arrange all panels of a layout in a tidy grid. */
+/**
+ * Grid for n panels on a page: the usual 2 (or, above 4 panels, 3) columns when they fit; otherwise the
+ * number of columns that gives the largest panels that still fit on the page.
+ */
+export function gridForPage(n: number, pageW: number, pageH: number, margin = 48, gap = 18, aspect = 0.82): { cols: number; w: number; h: number; rowStep: number } {
+  const vgap = gap + 6; // room for panel labels
+  const fit = (cols: number) => {
+    const rows = Math.max(1, Math.ceil(n / cols));
+    const wByWidth = (pageW - 2 * margin - gap * (cols - 1)) / cols;
+    const wByHeight = (pageH - 2 * margin - vgap * (rows - 1)) / rows / aspect;
+    return { cols, w: Math.max(1, Math.min(wByWidth, wByHeight)), fits: wByWidth <= wByHeight };
+  };
+  let best = fit(n > 4 ? 3 : 2);
+  if (!best.fits)
+    for (let c = 1; c <= Math.max(1, n); c++) {
+      const f = fit(c);
+      if (f.w > best.w) best = f;
+    }
+  const w = best.w;
+  return { cols: best.cols, w, h: w * aspect, rowStep: w * aspect + vgap };
+}
+
+/** How many panels go on one page when arranging: 6 (2 × 3 or 3 × 2), or 4 when the panels hold tables. */
+export function panelsPerPage(panels: LayoutPanel[]): number {
+  return panels.some((p) => p.content) ? 4 : 6;
+}
+
+/**
+ * Tidy grid of the graph and table panels, filling page after page: up to panelsPerPage on each page, so a
+ * layout with many graphs spills onto new pages instead of shrinking them all onto one. Text boxes, lines
+ * and arrows stay where they are. `aspectOf` gives a panel's height / width (NaN = unknown); the grid uses
+ * the median. When the usual 2- or 3-column grid is too tall for the page, the column count that gives the
+ * largest panels is used instead.
+ */
+export function arrangePanels(l: LayoutSpec, aspectOf: (p: LayoutPanel) => number): void {
+  const { w: pageW, h: pageH } = pageSize(l);
+  const margin = 48;
+  const gap = 18;
+  const items = l.panels.filter((p) => !p.content || p.content.kind === "table" || p.content.kind === "results");
+  if (!items.length) return;
+  const per = panelsPerPage(items);
+  const nPages = Math.ceil(items.length / per);
+  const aspects = items.map(aspectOf).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+  const aspect = aspects.length ? Math.min(1.6, Math.max(0.4, aspects[Math.floor(aspects.length / 2)])) : 0.82;
+  const vgap = gap + 6; // room for panel labels
+  const fit = (k: number, cols: number) => {
+    const rows = Math.ceil(k / cols);
+    const wByWidth = (pageW - 2 * margin - gap * (cols - 1)) / cols;
+    const wByHeight = (pageH - 2 * margin - vgap * (rows - 1)) / rows / aspect;
+    return { cols, w: Math.max(1, Math.min(wByWidth, wByHeight)), fits: wByWidth <= wByHeight };
+  };
+  for (let pg = 0; pg < nPages; pg++) {
+    const chunk = items.slice(pg * per, (pg + 1) * per);
+    const k = nPages > 1 ? per : chunk.length; // every page uses the same grid when there are several
+    const portrait = pageH >= pageW;
+    let best = fit(k, k <= 1 ? 1 : k <= 4 ? 2 : portrait ? 2 : 3);
+    if (!best.fits)
+      for (let c = 1; c <= k; c++) {
+        const f = fit(k, c);
+        if (f.w > best.w) best = f;
+      }
+    const { cols, w } = best;
+    const h = w * aspect;
+    chunk.forEach((p, i) => Object.assign(p, { page: pg, x: Math.round((margin + (i % cols) * (w + gap)) * 10) / 10, y: Math.round((margin + Math.floor(i / cols) * (h + vgap)) * 10) / 10, w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10 }));
+  }
+  l.pages = Math.max(nPages, ...l.panels.map((p) => (p.page ?? 0) + 1));
+}
+
+/**
+ * Auto-arrange a layout: graph, data-table and result panels in a tidy grid, page after page (see
+ * arrangePanels). Graph panels take the shape of the graph's real drawn size (a right-side legend makes
+ * them wider than tall); table and result panels count as 3:4.
+ */
 export function autoArrangeLayout(layoutId: string) {
   st().apply((d) => {
     const l = d.layouts.find((x) => x.id === layoutId);
     if (!l) return;
-    const pageW = l.orientation === "portrait" ? (l.page === "a4" ? 595 : 612) : l.page === "a4" ? 842 : 792;
-    const cols = l.panels.length > 4 ? 3 : 2;
-    const margin = 48;
-    const gap = 18;
-    const w = (pageW - 2 * margin - gap * (cols - 1)) / cols;
-    const h = w * 0.82;
-    l.panels.forEach((p, i) => Object.assign(p, { x: margin + (i % cols) * (w + gap), y: margin + Math.floor(i / cols) * (h + gap + 6), w, h }));
+    arrangePanels(l, (p) => {
+      if (p.content) return 0.75;
+      const gr = findGraph(d, p.graphId);
+      if (!gr) return NaN;
+      const s = graphOuterSize(gr, findTable(d, gr.tableId));
+      return s.h / s.w;
+    });
   });
 }
 
@@ -569,8 +813,9 @@ export function autoArrangeLayout(layoutId: string) {
 function currentElement(): React.ReactElement | null {
   const { project: p, selection } = st();
   if (selection?.type === "layout") {
+    // the page shown on screen
     const l = findLayout(p, selection.id);
-    return l ? React.createElement(LayoutPage, { layout: l, project: p, standalone: true }) : null;
+    return l ? React.createElement(LayoutPage, { layout: l, project: p, standalone: true, pageIndex: shownLayoutPage(l) }) : null;
   }
   const g = findGraph(p, activeGraphId());
   const t = g && findTable(p, g.tableId);
@@ -614,7 +859,10 @@ export async function copyGraphics(): Promise<void> {
         }),
       ]);
     }
-    notify("Graph copied — paste into PowerPoint, Affinity, Keynote or Illustrator (vector PDF)");
+    const { project: p, selection } = st();
+    const l = selection?.type === "layout" ? findLayout(p, selection.id) : undefined;
+    const what = l && pageCount(l) > 1 ? `Page ${shownLayoutPage(l) + 1} of the layout` : l ? "Layout" : "Graph";
+    notify(`${what} copied — paste into PowerPoint, Affinity, Keynote or Illustrator (vector PDF)`);
   } catch (e) {
     notify(`Could not copy the graph: ${(e as Error).message}`);
   }
@@ -723,6 +971,11 @@ export function moveDataset(tableId: string, from: number, to: number) {
   });
 }
 
+/** Note left in `options.deletedDataset` when one of the two data sets an analysis compared is deleted. */
+export const DELETED_DATASET_NOTE = "The data set this analysis compared was deleted. Choose the data sets to compare again.";
+/** Analysis options plus the note above (shown on the result sheet until the analysis is edited). */
+export type AnalysisOptionsWithNote = AnalysisSpec["options"] & { deletedDataset?: string };
+
 /**
  * After data sets or rows of a table move or are deleted, update everything that points at them:
  * graph data-set styles, comparison brackets ("ds" or "row:ds" keys) and analysis options.
@@ -771,8 +1024,13 @@ export function remapTableReferences(d: Project, tableId: string, maps: { ds?: (
     for (const k of ["a", "b", "control", "yVar", "eventVar"] as const) {
       if (o[k] === undefined) continue;
       const n = ds(o[k]!);
-      if (n == null) delete o[k];
-      else o[k] = n;
+      if (n != null) {
+        o[k] = n;
+        continue;
+      }
+      delete o[k];
+      // don't let the analysis quietly fall back to other data sets: say what happened on the result sheet
+      if (k === "a" || k === "b") (o as AnalysisOptionsWithNote).deletedDataset = DELETED_DATASET_NOTE;
     }
   }
 }
@@ -824,7 +1082,15 @@ export function applyGraphPrefsToProject() {
   st().apply((d) => {
     for (const g of d.graphs) {
       const f = g.format;
-      Object.assign(f, gp.format, { fontFamily: s.graphFont, fontSize: s.graphFontSize, palette: s.palette, pLabelStyle: s.pLabelStyle });
+      // only the keys that make sense as defaults (never sizes, titles or ranges); survival percent goes
+      // through applyKmPercent so a manual Y range is rescaled with it
+      const fmt = gp.format as Record<string, unknown>;
+      for (const k of PREF_FORMAT_KEYS) if (k !== "kmPercent" && fmt[k] !== undefined) (f as unknown as Record<string, unknown>)[k] = fmt[k];
+      if (typeof fmt.kmPercent === "boolean") {
+        if (g.kind === "km") applyKmPercent(g, fmt.kmPercent);
+        else f.kmPercent = fmt.kmPercent;
+      }
+      Object.assign(f, { fontFamily: s.graphFont, fontSize: s.graphFontSize, palette: s.palette, pLabelStyle: s.pLabelStyle });
       if (s.errorBar !== "auto") f.errorBar = s.errorBar;
       f.bracketStyle = { ...f.bracketStyle, ...gp.bracket };
       Object.assign(f.xAxis, gp.axis);
@@ -878,17 +1144,11 @@ export async function newTableFromFile(kind: TableKind) {
 function applyFileContent(d: Project, tableId: string, content: TableContent) {
   const t = d.tables.find((x) => x.id === tableId)!;
   const oldCount = t.datasets.length;
-  const oldRows = t.rowTitles.slice(0, t.nRows);
   // analyses that used every data set keep using every data set, including new ones
   const usedAll = d.analyses.filter((a) => a.tableId === tableId && a.options.datasets && new Set(a.options.datasets).size >= oldCount).map((a) => a.id);
-  const dsMap = applyTableContent(t, content);
-  const byTitle = t.kind === "grouped" || t.kind === "contingency";
-  const rowMap = (r: number): number | null => {
-    if (!byTitle || !oldRows[r]) return r < t.nRows ? r : null;
-    const j = t.rowTitles.indexOf(oldRows[r]);
-    return j >= 0 ? j : null;
-  };
-  remapTableReferences(d, tableId, { ds: (i) => dsMap[i] ?? null, row: rowMap });
+  // excluded cells (inside applyTableContentMaps) and brackets follow the same data-set and row maps
+  const maps = applyTableContentMaps(t, content);
+  remapTableReferences(d, tableId, { ds: (i) => maps.ds[i] ?? null, row: maps.row });
   for (const a of d.analyses) if (usedAll.includes(a.id)) a.options.datasets = t.datasets.map((_, i) => i);
 }
 
@@ -926,6 +1186,23 @@ export function unlinkTable(tableId: string) {
   notify("Unlinked: the data now lives only in this project and can be edited here.");
 }
 
+/**
+ * Change a table's link state without making it an edit: no undo step, no unsaved-changes mark
+ * (a missing file or an unreadable save is a fact about the disk, not something the user did).
+ */
+function patchLinkQuietly(tableId: string, patch: Partial<NonNullable<DataTable["link"]>>) {
+  const p = st().project;
+  const t = p.tables.find((x) => x.id === tableId);
+  if (!t?.link) return;
+  const link = { ...t.link, ...patch };
+  if (!patch.missing) delete link.missing;
+  const next = { ...p, tables: p.tables.map((x) => (x.id === tableId ? { ...x, link } : x)) };
+  // not an edit: if the project matched the saved file, it still does
+  useStore.setState({ project: next, savedProject: st().savedProject === p ? next : st().savedProject });
+}
+
+const seenKey = (tableId: string, path: string) => `${tableId}|${path}`;
+
 /** Reload one linked table from its file now. */
 export async function reloadLinkedTable(tableId: string, quiet = false) {
   const t = findTable(st().project, tableId);
@@ -933,10 +1210,11 @@ export async function reloadLinkedTable(tableId: string, quiet = false) {
   const { path } = t.link;
   const modified = await fileModified(path);
   if (modified == null) {
-    if (!t.link.missing) st().apply((d) => void (d.tables.find((x) => x.id === tableId)!.link!.missing = true), `link-${tableId}`);
+    if (!t.link.missing) patchLinkQuietly(tableId, { missing: true });
     if (!quiet) notify(`Can't find ${shortPath(path)}. Was it moved or renamed?`);
     return;
   }
+  linkSeen.set(seenKey(tableId, path), modified);
   try {
     const content = parseTableCsv(parseDelimited(await readTextFromPath(path)), t.kind);
     st().apply((d) => {
@@ -946,24 +1224,31 @@ export async function reloadLinkedTable(tableId: string, quiet = false) {
     }, `link-${tableId}-${modified}`);
     notify(`Updated “${t.name}” from ${path.split("/").pop()}${ignoredNote(content)}`);
   } catch (e) {
-    st().apply((d) => void Object.assign(d.tables.find((x) => x.id === tableId)!.link!, { modified }), `link-${tableId}`);
+    patchLinkQuietly(tableId, { missing: false });
     notify(`Couldn't update “${t.name}” from ${path.split("/").pop()}: ${(e as Error).message}`);
   }
 }
 
 const pendingLink = new Map<string, number>();
-/** Check every linked file; reload tables whose file changed (once its timestamp has settled, so half-written saves are skipped). */
+/**
+ * Check every linked file; reload tables whose file changed (once its timestamp has settled, so half-written
+ * saves are skipped). "Changed" means changed since Finch last looked at it, not since the time stored in
+ * the project: undoing a reload brings the old time back, and that must not reload the file again.
+ */
 export async function pollLinkedTables() {
   if (!isTauri()) return;
   for (const t of st().project.tables) {
     if (!t.link) continue;
+    const key = seenKey(t.id, t.link.path);
     const m = await fileModified(t.link.path);
     if (m == null) {
       if (!t.link.missing) await reloadLinkedTable(t.id, true);
       continue;
     }
-    if (m === t.link.modified && !t.link.missing) {
+    const seen = linkSeen.get(key) ?? t.link.modified;
+    if (m === seen) {
       pendingLink.delete(t.id);
+      if (t.link.missing) patchLinkQuietly(t.id, { missing: false }); // back where it was, unchanged
       continue;
     }
     if (pendingLink.get(t.id) === m) {

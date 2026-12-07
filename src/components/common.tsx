@@ -48,22 +48,108 @@ export function TableIcon({ kind, size = 14 }: { kind: TableKind; size?: number 
   );
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function focusables(root: HTMLElement): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.closest("[inert]") && el.getClientRects().length > 0);
+}
+
+/** True while a modal dialog is open (page-level key handlers then stay out of the way). */
+export function isModalOpen(): boolean {
+  return typeof document !== "undefined" && !!document.querySelector('[aria-modal="true"]');
+}
+
+/** True when keys typed into `target` belong to a text field (not the grid's hidden clipboard field). */
+export function isTextTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
+  if (el.dataset?.gridClipboard) return false;
+  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || !!el.isContentEditable;
+}
+
+/** Page-level shortcut handlers (grid, graph editor) ignore keys while a dialog is open or a text field has focus. */
+export function shouldIgnorePageKey(e: { target: EventTarget | null }): boolean {
+  return isModalOpen() || isTextTarget(e.target) || (typeof document !== "undefined" && isTextTarget(document.activeElement));
+}
+
+/** Enter / Tab pressed while an input method (Japanese, Chinese…) is still composing text. */
+export function isComposingKey(e: React.KeyboardEvent | KeyboardEvent): boolean {
+  const ne = ("nativeEvent" in e ? e.nativeEvent : e) as KeyboardEvent;
+  return !!ne.isComposing || ne.keyCode === 229;
+}
+
 export function Modal({ title, onClose, children, width = 720, footer }: { title: string; onClose: () => void; children: React.ReactNode; width?: number; footer?: React.ReactNode }) {
+  const boxRef = React.useRef<HTMLDivElement>(null);
+  const bodyRef = React.useRef<HTMLDivElement>(null);
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+  const titleId = React.useId();
+
+  // Move focus into the dialog on open; give it back to where it was on close.
   React.useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const prev = document.activeElement as HTMLElement | null;
+    const box = boxRef.current;
+    if (box && !box.contains(document.activeElement)) {
+      const first = (bodyRef.current && focusables(bodyRef.current)[0]) ?? focusables(box)[0] ?? box;
+      first.focus({ preventScroll: true });
+    }
+    return () => {
+      const now = document.activeElement;
+      if (prev && prev !== document.body && prev.isConnected && (!now || now === document.body)) prev.focus({ preventScroll: true });
+    };
+  }, []);
+
+  // Escape when nothing in particular has focus (e.g. after clicking the dialog background).
+  React.useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const t = e.target as Node | null;
+      if (t && t !== document.body && t !== document.documentElement) return;
+      const all = document.querySelectorAll('[aria-modal="true"]');
+      if (all[all.length - 1] !== boxRef.current) return; // only the topmost dialog closes
+      e.preventDefault();
+      onCloseRef.current();
+    };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  }, []);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const box = boxRef.current;
+    // keys from popups portalled elsewhere (color picker…) are theirs to handle
+    if (!box || !box.contains(e.target as Node)) return;
+    e.stopPropagation(); // never reaches the grid or graph editor behind
+    if (e.key === "Escape" && !isComposingKey(e)) {
+      e.preventDefault();
+      onCloseRef.current();
+    } else if (e.key === "Tab") {
+      const list = focusables(box);
+      if (!list.length) return e.preventDefault();
+      const i = list.indexOf(document.activeElement as HTMLElement);
+      if (e.shiftKey && i <= 0) {
+        e.preventDefault();
+        list[list.length - 1].focus();
+      } else if (!e.shiftKey && (i === -1 || i === list.length - 1)) {
+        e.preventDefault();
+        list[0].focus();
+      }
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="flex max-h-[90vh] flex-col overflow-hidden rounded-lg bg-white shadow-2xl" style={{ width }}>
+      <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown} className="flex max-h-[90vh] flex-col overflow-hidden rounded-lg bg-white shadow-2xl outline-none" style={{ width }}>
         <div className="flex items-center justify-between border-b border-sp-border bg-gradient-to-b from-[#f7f9fc] to-[#e8eef6] px-4 py-2">
-          <div className="font-semibold text-[#1d3557]">{title}</div>
-          <button onClick={onClose} className="rounded p-1 hover:bg-black/5" aria-label="Close">
+          <div id={titleId} className="font-semibold text-[#1d3557]">
+            {title}
+          </div>
+          <button onClick={onClose} className="rounded p-1 hover:bg-black/5" aria-label="Close" title="Close (Esc)">
             <X size={16} />
           </button>
         </div>
-        <div className="flex-1 overflow-auto">{children}</div>
+        <div ref={bodyRef} className="flex-1 overflow-auto">
+          {children}
+        </div>
         {footer && <div className="flex justify-end gap-2 border-t border-sp-border bg-[#f6f8fb] px-4 py-2">{footer}</div>}
       </div>
     </div>

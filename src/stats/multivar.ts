@@ -3,7 +3,7 @@
  * logistic regression (as R's glm(family = binomial)) and correlation matrices.
  */
 import { chi2Sf, fSf, normInv, normSf, tInv, tTwoTailed } from "./distributions";
-import { invert, type Matrix } from "./linalg";
+import { invert, leastSquares, type Matrix } from "./linalg";
 import { pearson, spearman } from "./regression";
 
 export interface CoefRow {
@@ -34,27 +34,26 @@ export interface MultipleLinearResult {
   residuals: number[];
 }
 
-function xtx(X: Matrix): Matrix {
-  const k = X[0].length;
-  const A: Matrix = Array.from({ length: k }, () => new Array(k).fill(0));
-  for (const row of X) for (let a = 0; a < k; a++) for (let b = a; b < k; b++) A[a][b] += row[a] * row[b];
-  for (let a = 0; a < k; a++) for (let b = 0; b < a; b++) A[a][b] = A[b][a];
-  return A;
-}
 const mv = (A: Matrix, v: number[]) => A.map((r) => r.reduce((s, x, j) => s + x * v[j], 0));
 
 /** OLS of y on an intercept plus the columns of X (n × p). */
 export function multipleLinearRegression(y: number[], X: number[][], names: string[] = []): MultipleLinearResult {
   const n = y.length;
   const p = X[0]?.length ?? 0;
-  const D = X.map((r) => [1, ...r]);
   const k = p + 1;
-  const inv = invert(xtx(D));
-  if (!inv || n <= k) throw new Error(n <= k ? "Too few observations for the number of variables." : "The X variables are collinear (one is a combination of the others).");
-  const Xty = new Array(k).fill(0);
-  D.forEach((r, i) => r.forEach((v, j) => (Xty[j] += v * y[i])));
-  const beta = mv(inv, Xty);
-  const fitted = D.map((r) => r.reduce((s, v, j) => s + v * beta[j], 0));
+  if (n <= k) throw new Error("Too few observations for the number of variables.");
+  // Householder QR on the column-centered design (as R lm, numerically stable
+  // even when X values are large relative to their spread), with a rank check.
+  const centers = Array.from({ length: p }, (_, j) => X.reduce((s, r) => s + r[j], 0) / n);
+  const Dc = X.map((r) => [1, ...r.map((v, j) => v - centers[j])]);
+  const qr = leastSquares(Dc, y);
+  if (qr.rank < k || !qr.unscaledCov) throw new Error("The X variables are collinear (one is a combination of the others).");
+  // Back-transform to the original X: β = T βc with T = [[1, −m'], [0, I]]
+  const T: Matrix = Array.from({ length: k }, (_, i) => Array.from({ length: k }, (_, j) => (i === j ? 1 : i === 0 ? -centers[j - 1] : 0)));
+  const beta = mv(T, qr.beta);
+  const Cc = qr.unscaledCov;
+  const inv: Matrix = T.map((ti) => T.map((tj) => ti.reduce((s, a, r) => s + a * Cc[r].reduce((s2, c, q) => s2 + c * tj[q], 0), 0)));
+  const fitted = Dc.map((r) => r.reduce((s, v, j) => s + v * qr.beta[j], 0));
   const residuals = y.map((v, i) => v - fitted[i]);
   const ssResid = residuals.reduce((s, r) => s + r * r, 0);
   const my = y.reduce((s, v) => s + v, 0) / n;

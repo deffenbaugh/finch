@@ -3,7 +3,7 @@ import { useStore, findTable } from "../store/project";
 import type { TableKind } from "../types";
 import { Field, Modal, NumberInput, Select } from "./common";
 import { TRANSFORM_LABELS, transformTable, type TransformKind } from "../lib/tableData";
-import { addTable } from "../lib/actions";
+import { addTable, notify } from "../lib/actions";
 import { letter, TABLE_KIND_LABEL } from "../lib/factory";
 import { rowsToTable } from "../lib/io";
 
@@ -28,8 +28,12 @@ export function TransformDialog({ tableId }: { tableId: string }) {
           <button
             className="btn btn-primary"
             onClick={() => {
-              addTable(transformTable(t, kind, control), true);
-              close();
+              try {
+                addTable(transformTable(t, kind, control), true);
+                close();
+              } catch (e) {
+                notify((e as Error).message);
+              }
             }}
           >
             Create transformed table

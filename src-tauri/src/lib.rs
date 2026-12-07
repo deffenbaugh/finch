@@ -1,9 +1,9 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::fs;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{AboutMetadata, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
-use tauri::{AppHandle, Emitter, RunEvent, WindowEvent, Wry};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 
 /// Set once the frontend has confirmed that it is safe to quit (saved or discarded).
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
@@ -13,6 +13,185 @@ static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
 /// Files the app was asked to open (Finder double-click) before the frontend was listening.
 static PENDING_OPENS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Numbers the extra project windows ("project-1", "project-2", …).
+static WINDOW_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// The File ▸ Open Recent submenu, rebuilt whenever the recent-projects list changes.
+struct RecentMenu(Mutex<Option<Submenu<Wry>>>);
+
+/// The window that should receive a menu command or a file to open: the focused one, else the main
+/// window, else any open window.
+fn target_window(app: &AppHandle) -> Option<String> {
+    let windows = app.webview_windows();
+    if let Some((label, _)) = windows.iter().find(|(_, w)| w.is_focused().unwrap_or(false)) {
+        return Some(label.clone());
+    }
+    if windows.contains_key("main") {
+        return Some("main".into());
+    }
+    windows.keys().next().cloned()
+}
+
+/// Send an event to one window only (every window has its own project).
+fn emit_to_target<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+    match target_window(app) {
+        Some(label) => {
+            let _ = app.emit_to(EventTarget::webview_window(label), event, payload);
+        }
+        None => {
+            let _ = app.emit(event, payload);
+        }
+    }
+}
+
+/// Open another project window. `query` is the page's startup parameters (e.g. "new=1" or "open=<path>").
+#[tauri::command]
+async fn open_window(app: AppHandle, query: String) -> Result<String, String> {
+    let n = WINDOW_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let label = format!("project-{n}");
+    let url = if query.is_empty() { "index.html".to_string() } else { format!("index.html?{query}") };
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title("Finch")
+        .inner_size(1360.0, 860.0)
+        .min_inner_size(1024.0, 680.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(label)
+}
+
+/// Labels of all open project windows.
+#[tauri::command]
+fn window_labels(app: AppHandle) -> Vec<String> {
+    let mut v: Vec<String> = app.webview_windows().keys().cloned().collect();
+    v.sort();
+    v
+}
+
+/// Crash-recovery snapshots live in <app data>/recovery/<id>.json.
+fn recovery_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("recovery"))
+}
+
+fn valid_recovery_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[tauri::command]
+fn recovery_write(app: AppHandle, id: String, contents: String) -> Result<(), String> {
+    if !valid_recovery_id(&id) {
+        return Err("invalid recovery id".into());
+    }
+    let dir = recovery_dir(&app)?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join(format!("{id}.json")).to_string_lossy(), contents.as_bytes())
+}
+
+#[derive(serde::Serialize)]
+struct RecoveryEntry {
+    id: String,
+    contents: String,
+}
+
+/// Every snapshot on disk (unreadable files are skipped).
+#[tauri::command]
+fn recovery_list(app: AppHandle) -> Vec<RecoveryEntry> {
+    let Ok(dir) = recovery_dir(&app) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(&dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|x| x.to_str()).map(|x| x.to_string()) else { continue };
+        if !valid_recovery_id(&id) {
+            continue;
+        }
+        if let Ok(contents) = fs::read_to_string(&path) {
+            out.push(RecoveryEntry { id, contents });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+#[tauri::command]
+fn recovery_remove(app: AppHandle, id: String) -> Result<(), String> {
+    if !valid_recovery_id(&id) {
+        return Err("invalid recovery id".into());
+    }
+    let path = recovery_dir(&app)?.join(format!("{id}.json"));
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// "<folder>/<name> (backup).<ext>" for "<folder>/<name>.<ext>".
+fn backup_path(path: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(path);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
+    let name = match p.extension() {
+        Some(ext) => format!("{stem} (backup).{}", ext.to_string_lossy()),
+        None => format!("{stem} (backup)"),
+    };
+    p.with_file_name(name)
+}
+
+/// Copy the current version of a file to "<name> (backup).<ext>" in the same folder before it is
+/// replaced. Returns the backup's path, or None when there was no file to back up.
+#[tauri::command]
+fn make_backup(path: String) -> Result<Option<String>, String> {
+    let src = std::path::Path::new(&path);
+    if !src.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(src).map_err(|e| e.to_string())?;
+    let dest = backup_path(&path);
+    let dest_s = dest.to_string_lossy().to_string();
+    write_atomic(&dest_s, &bytes)?;
+    Ok(Some(dest_s))
+}
+
+#[derive(serde::Deserialize)]
+struct RecentItem {
+    path: String,
+    label: String,
+}
+
+fn fill_recent(app: &AppHandle, sub: &Submenu<Wry>, items: &[RecentItem]) -> tauri::Result<()> {
+    for it in sub.items()? {
+        sub.remove(&it)?;
+    }
+    if items.is_empty() {
+        sub.append(&MenuItemBuilder::with_id("recent_none", "No Recent Projects").enabled(false).build(app)?)?;
+    }
+    for it in items.iter().take(15) {
+        sub.append(&MenuItemBuilder::with_id(format!("recent::{}", it.path), &it.label).build(app)?)?;
+    }
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    sub.append(&item(app, "open_recent", "Show All…", "Shift+CmdOrCtrl+O")?)?;
+    let mut clear = MenuItemBuilder::with_id("recent_clear", "Clear Menu");
+    if items.is_empty() {
+        clear = clear.enabled(false);
+    }
+    sub.append(&clear.build(app)?)?;
+    Ok(())
+}
+
+/// Keep File ▸ Open Recent in step with the recent-projects list kept by the frontend.
+#[tauri::command]
+fn set_recent_menu(app: AppHandle, items: Vec<RecentItem>) -> Result<(), String> {
+    let state = app.state::<RecentMenu>();
+    let guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sub) = guard.as_ref() {
+        fill_recent(&app, sub, &items).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn frontend_ready() {
     FRONTEND_READY.store(true, Ordering::SeqCst);
@@ -21,7 +200,8 @@ fn frontend_ready() {
 /// Return (and clear) files queued by "Open With" / double-click before the UI was ready.
 #[tauri::command]
 fn take_pending_opens() -> Vec<String> {
-    std::mem::take(&mut *PENDING_OPENS.lock().unwrap())
+    // a poisoned lock still holds the list; never panic here
+    std::mem::take(&mut *PENDING_OPENS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Put a graph on the system clipboard as PDF (vector), PNG and SVG so that
@@ -63,23 +243,94 @@ fn must_ask() -> bool {
     FRONTEND_READY.load(Ordering::SeqCst) && !ALLOW_EXIT.load(Ordering::SeqCst)
 }
 
+/// Write a file safely: the data goes to a temporary file in the same folder, is flushed to disk, and
+/// then replaces the target in one step. A crash or a full disk mid-write leaves the old file intact.
+fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let target = std::path::Path::new(path);
+    let dir = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!(".{}.{}-{}.tmp", name, std::process::id(), nanos));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        // keep the permissions of the file being replaced
+        if let Ok(meta) = fs::metadata(target) {
+            let _ = fs::set_permissions(&tmp, meta.permissions());
+        }
+        fs::rename(&tmp, target)?;
+        if let Ok(d) = fs::File::open(&dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(|e| e.to_string())
+}
+
 /// Write UTF-8 text (projects, SVG, CSV) to a path the user chose in the save dialog.
 #[tauri::command]
 fn write_text_file(path: String, contents: String) -> Result<(), String> {
-    fs::write(&path, contents).map_err(|e| e.to_string())
+    write_atomic(&path, contents.as_bytes())
 }
 
 /// Write binary data (PNG, PDF, XLSX) sent from the frontend as base64.
 #[tauri::command]
 fn write_binary_file(path: String, contents_b64: String) -> Result<(), String> {
     let bytes = STANDARD.decode(contents_b64).map_err(|e| e.to_string())?;
-    fs::write(&path, bytes).map_err(|e| e.to_string())
+    write_atomic(&path, &bytes)
 }
 
-/// Read UTF-8 text from a path the user chose in the open dialog.
+/// Windows-1252 characters for bytes 0x80–0x9F (the rest of the range is Latin-1).
+const CP1252_HIGH: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+];
+
+fn decode_utf16(bytes: &[u8], big_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .filter(|c| c.len() == 2)
+        .map(|c| if big_endian { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Text from file bytes: UTF-8 (with or without a byte-order mark), UTF-16 with a byte-order mark,
+/// or else Windows-1252 / Latin-1 (older Excel CSV files), so "µ" or "°" are never lost.
+fn decode_text(bytes: Vec<u8>) -> String {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(&bytes[3..]).into_owned();
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return decode_utf16(&bytes[2..], false);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return decode_utf16(&bytes[2..], true);
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => e
+            .into_bytes()
+            .iter()
+            .map(|&b| if (0x80..0xA0).contains(&b) { char::from_u32(CP1252_HIGH[(b - 0x80) as usize] as u32).unwrap_or('\u{FFFD}') } else { b as char })
+            .collect(),
+    }
+}
+
+/// Read text from a path the user chose in the open dialog (any common encoding; see decode_text).
 #[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
-    fs::read_to_string(&path).map_err(|e| e.to_string())
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(decode_text(bytes))
 }
 
 /// Read a binary file (e.g. .xlsx) and return it base64-encoded.
@@ -161,6 +412,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             ("", "", ""),
             ("export_csv", "Data Table as CSV…", ""),
             ("export_xlsx", "Data Table as Excel Workbook…", ""),
+            ("export_workbook", "Whole Project as Excel Workbook…", ""),
             ("", "", ""),
             ("export_all_png", "All Graphs as PNG…", ""),
             ("export_all_pdf", "All Graphs as PDF…", ""),
@@ -178,20 +430,28 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             ("new_info", "Notes Sheet", ""),
         ],
     )?;
+    let recent_menu = SubmenuBuilder::new(app, "Open Recent").build()?;
+    fill_recent(app, &recent_menu, &[])?;
+    if let Some(state) = app.try_state::<RecentMenu>() {
+        *state.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(recent_menu.clone());
+    }
     let file_menu = SubmenuBuilder::new(app, "File")
         .item(&item(app, "new", "New Project…", "CmdOrCtrl+N")?)
         .item(&new_menu)
         .item(&item(app, "open", "Open…", "CmdOrCtrl+O")?)
-        .item(&item(app, "open_recent", "Open Recent…", "Shift+CmdOrCtrl+O")?)
+        .item(&recent_menu)
         .separator()
         .item(&item(app, "close_project", "Close Project", "")?)
         .close_window()
         .separator()
         .item(&item(app, "save", "Save", "CmdOrCtrl+S")?)
         .item(&item(app, "save_as", "Save As…", "Shift+CmdOrCtrl+S")?)
+        .item(&item(app, "revert", "Revert to Saved…", "")?)
         .item(&item(app, "rename_project", "Rename Project…", "")?)
         .separator()
-        .item(&item(app, "import", "Import Data (CSV, Excel)…", "Shift+CmdOrCtrl+I")?)
+        .item(&item(app, "import", "Import Data with Preview…", "Shift+CmdOrCtrl+I")?)
+        .item(&item(app, "import_quick", "Import Data without Preview…", "")?)
+        .item(&item(app, "export_options", "Export with Options…", "Shift+CmdOrCtrl+E")?)
         .item(&export_menu)
         .build()?;
 
@@ -204,6 +464,12 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&PredefinedMenuItem::paste(app, None)?)
         .item(&item(app, "paste_transpose", "Paste Transposed", "Shift+CmdOrCtrl+V")?)
         .item(&PredefinedMenuItem::select_all(app, None)?)
+        .separator()
+        .item(&item(app, "find_replace", "Find and Replace…", "CmdOrCtrl+F")?)
+        // no shortcuts here: ⌘D is Duplicate Sheet (it fills down when several grid rows are selected) and
+        // the data grid answers ⌘R itself
+        .item(&item(app, "fill_down", "Fill Down", "")?)
+        .item(&item(app, "fill_right", "Fill Right", "")?)
         .separator()
         .item(&item(app, "duplicate_sheet", "Duplicate Sheet", "CmdOrCtrl+D")?)
         .item(&item(app, "rename_sheet", "Rename Sheet…", "")?)
@@ -363,30 +629,34 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item(app, "select_all_panels", "Select All Graphs on Page", "")?)
         .build()?;
 
+    let tools_menu = submenu(app, "Tools", &[("tool_power", "Power and Sample Size…", ""), ("tool_pvalues", "Correct a List of P Values…", "")])?;
+
     let window_menu = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().bring_all_to_front().build()?;
     let help_menu = submenu(app, "Help", &[("help_welcome", "Getting Started & Sample Data…", ""), ("help_shortcuts", "Keyboard Shortcuts", "")])?;
 
-    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &view_menu, &data_menu, &stats_menu, &graph_menu, &layout_menu, &window_menu, &help_menu])
+    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &view_menu, &data_menu, &stats_menu, &graph_menu, &layout_menu, &tools_menu, &window_menu, &help_menu])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let built = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(RecentMenu(Mutex::new(None)))
         .setup(|app| {
             let menu = build_menu(app.handle())?;
             app.set_menu(menu)?;
             Ok(())
         })
         .on_menu_event(|app, event| {
-            let _ = app.emit("menu", event.id().0.clone());
+            // only the frontmost window acts on a menu command
+            emit_to_target(app, "menu", event.id().0.clone());
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if must_ask() {
                     api.prevent_close();
-                    let _ = window.emit("app-close-requested", ());
+                    let _ = window.emit_to(EventTarget::webview_window(window.label()), "window-close-requested", ());
                 }
             }
         })
@@ -400,10 +670,23 @@ pub fn run() {
             quit_app,
             frontend_ready,
             take_pending_opens,
-            copy_graphics
+            copy_graphics,
+            open_window,
+            window_labels,
+            recovery_write,
+            recovery_list,
+            recovery_remove,
+            make_backup,
+            set_recent_menu
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building Finch");
+        .build(tauri::generate_context!());
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("Finch could not start: {e}");
+            std::process::exit(1);
+        }
+    };
 
     app.run(|handle, event| {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -411,16 +694,16 @@ pub fn run() {
             let paths: Vec<String> = urls.iter().filter_map(|u| u.to_file_path().ok()).map(|p| p.to_string_lossy().to_string()).collect();
             if !paths.is_empty() {
                 if FRONTEND_READY.load(Ordering::SeqCst) {
-                    let _ = handle.emit("open-files", paths);
+                    emit_to_target(handle, "open-files", paths);
                 } else {
-                    PENDING_OPENS.lock().unwrap().extend(paths);
+                    PENDING_OPENS.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
                 }
             }
         }
         if let RunEvent::ExitRequested { code, api, .. } = event {
             if code.is_none() && must_ask() {
                 api.prevent_exit();
-                let _ = handle.emit("app-close-requested", ());
+                emit_to_target(handle, "app-close-requested", ());
             }
         }
     });

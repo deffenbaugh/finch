@@ -1,14 +1,21 @@
 import React from "react";
 import { Plus, Minus, Ban, Link2, Rows3, Trash2, Wand2, Sigma } from "lucide-react";
 import type { DataTable } from "../types";
-import { useStore } from "../store/project";
+import { useStore, findTable } from "../store/project";
 import { letter, newDataSet, subcolumnCount, TABLE_KIND_LABEL } from "../lib/factory";
-import { exKey, normalizeShape } from "../lib/tableData";
-import { NumberInput, TableIcon } from "./common";
-import { num } from "../lib/io";
-import { confirmAsk, linkTableToFile, moveDataset, notify, reloadLinkedTable, remapTableReferences, unlinkTable } from "../lib/actions";
+import { exKey, normalizeShape, pruneOutOfShapeKeys } from "../lib/tableData";
+import { parseNumberLoose } from "../lib/io";
+import { isComposingKey, isModalOpen, isTextTarget, NumberInput, TableIcon } from "./common";
+import { isTauri as isTauriApp } from "@tauri-apps/api/core";
+import { registerPendingEdit } from "../lib/editing";
+import { confirmAsk, confirmDeleteDataset, linkTableToFile, moveDataset, notify, reloadLinkedTable, remapTableReferences, unlinkTable } from "../lib/actions";
 import { shortPath } from "../lib/templates";
 import { useReorder } from "./reorder";
+import { applyHeadingRow, copyWithHeadings, detectHeaderRow, edgeOfData, fillRightBlock, isRejectedNumber, pasteBlock, tabMove } from "../lib/gridOps";
+import { openFindReplace } from "./DataIoHost";
+
+/** The "text is not a number" toast is shown once per session. */
+let rejectedToastShown = false;
 import { evaluateTable, previewFormula, remapFormulaKeys, rewriteFormulaRefs, shiftFormulaRows, suggestions } from "../lib/formulas";
 
 type ColDesc = { kind: "title" } | { kind: "x" } | { kind: "y"; ds: number; sub: number };
@@ -45,6 +52,94 @@ function fmtCell(v: number | null): string {
   return String(Number(v.toPrecision(12)));
 }
 
+// ------------------------------------------------------------------ paste and number parsing (pure, tested)
+
+/** Split delimited text into rows of fields; fields that start with a quote may contain the delimiter, newlines and "" escapes. */
+function splitDelimited(text: string, delim: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let f = "";
+  let inQ = false;
+  let atStart = true; // only whitespace seen in this field so far
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          f += '"';
+          i++;
+        } else inQ = false;
+      } else f += ch;
+      continue;
+    }
+    if (ch === '"' && atStart) {
+      inQ = true;
+      atStart = false;
+      f = "";
+    } else if (ch === delim) {
+      row.push(f);
+      f = "";
+      atStart = true;
+    } else if (ch === "\n") {
+      row.push(f);
+      rows.push(row);
+      row = [];
+      f = "";
+      atStart = true;
+    } else {
+      f += ch;
+      if (ch !== " ") atStart = false;
+    }
+  }
+  row.push(f);
+  rows.push(row);
+  return rows;
+}
+
+const THOUSANDS = /^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/;
+const DECIMAL_COMMA = /^[+-]?\d+,\d+$/;
+const DOT_THOUSANDS_DECIMAL_COMMA = /^[+-]?[1-9]\d{0,2}(\.\d{3})+,\d+$/;
+
+/** True when the pasted / typed block uses decimal commas ("1,5", "0,25", "1.234,5"), so "2,500" there means 2.5. */
+export function detectDecimalComma(block: string[][]): boolean {
+  return block.some((row) => row.some((c) => {
+    const t = c.trim();
+    return DOT_THOUSANDS_DECIMAL_COMMA.test(t) || (DECIMAL_COMMA.test(t) && !THOUSANDS.test(t));
+  }));
+}
+
+/**
+ * Turn clipboard text into a block of cells.
+ * - Text with tabs is tab-separated (Excel, Numbers, Sheets).
+ * - Otherwise commas split cells only when the text really is CSV: quoted fields, or
+ *   several lines with the same number of commas. "WT, treated" stays one cell, and so
+ *   does a number with thousands separators ("1,234,567"). A single line pasted into
+ *   a title cell is never split.
+ * - The trailing line break that spreadsheets add does not create an empty extra row.
+ */
+export function parseClipboardGrid(text: string, opts: { intoTitle?: boolean } = {}): string[][] {
+  let s = text.replace(/\r\n?/g, "\n");
+  if (s.endsWith("\n")) s = s.slice(0, -1);
+  if (s.includes("\t")) return splitDelimited(s, "\t");
+  const lines = s.split("\n");
+  if (!s.includes(",")) return lines.map((l) => [l]);
+  if (lines.length === 1) {
+    if (opts.intoTitle) return [[s]];
+    if (/"/.test(s)) return splitDelimited(s, ",");
+    // a list of plain numbers ("1.5,2.5,3"), unless the whole line is one number ("1,234,567", "0,5")
+    const parts = s.split(",");
+    if (parseNumberLoose(s) === null && parts.every((p) => p.trim() !== "" && Number.isFinite(Number(p.trim())))) return [parts];
+    return [[s]];
+  }
+  const nonEmpty = lines.filter((l) => l.trim() !== "");
+  const decimalCommaColumn = nonEmpty.every((l) => DECIMAL_COMMA.test(l.trim()) || DOT_THOUSANDS_DECIMAL_COMMA.test(l.trim()));
+  const commas = (l: string) => splitDelimited(l, ",")[0].length - 1;
+  const consistent = nonEmpty.length >= 2 && commas(nonEmpty[0]) >= 1 && nonEmpty.every((l) => commas(l) === commas(nonEmpty[0]));
+  const quoted = /(^|,)\s*"/m.test(s);
+  if (!decimalCommaColumn && (quoted || consistent)) return splitDelimited(s, ",");
+  return lines.map((l) => [l]);
+}
+
 export function DataGrid({ table: t }: { table: DataTable }) {
   const apply = useStore((s) => s.apply);
   /** Linked tables take their values from the file; returns true (and explains) when an edit is blocked. */
@@ -59,9 +154,29 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   const nSub = subcolumnCount(t);
   const displayRows = Math.max(t.nRows + 25, 40);
   const [sel, setSel] = React.useState<Rect>({ r0: 0, c0: firstY, r1: 0, c1: firstY });
-  const [editing, setEditing] = React.useState<{ r: number; c: number; text: string; typed?: boolean } | null>(null);
+  // Open editors remember their table, so text still being typed is saved to the right
+  // table even when the sheet changes. The refs mirror the state synchronously.
+  type CellEdit = { tableId: string; r: number; c: number; text: string; typed?: boolean };
+  type HeaderEdit = { tableId: string; ds: number | "x"; text: string };
+  const [editing, setEditingState] = React.useState<CellEdit | null>(null);
+  const editingRef = React.useRef<CellEdit | null>(null);
+  const setEditing = (e: (Omit<CellEdit, "tableId"> & { tableId?: string }) | null) => {
+    const v = e ? { ...e, tableId: e.tableId ?? t.id } : null;
+    editingRef.current = v;
+    setEditingState(v);
+  };
   const [menu, setMenu] = React.useState<{ x: number; y: number } | null>(null);
-  const [headerEdit, setHeaderEdit] = React.useState<{ ds: number | "x"; text: string } | null>(null);
+  /** Text typed or pasted into number cells that could not be read as a number (cell left blank): "tableId|ds:sub:row" → text. */
+  const [rejected, setRejected] = React.useState<Map<string, string>>(() => new Map());
+  /** Set while "Copy with titles" runs the copy command. */
+  const copyHeadingsRef = React.useRef(false);
+  const [headerEdit, setHeaderEditState] = React.useState<HeaderEdit | null>(null);
+  const headerRef = React.useRef<HeaderEdit | null>(null);
+  const setHeaderEdit = (h: { ds: number | "x"; text: string } | null) => {
+    const v = h ? { ...h, tableId: t.id } : null;
+    headerRef.current = v;
+    setHeaderEditState(v);
+  };
   const containerRef = React.useRef<HTMLDivElement>(null);
   /** Hidden, selected textarea that owns keyboard focus so native ⌘C / ⌘V / Edit-menu clipboard always works. */
   const clipRef = React.useRef<HTMLTextAreaElement>(null);
@@ -73,9 +188,25 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   };
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
+  /** Commit any open cell / header editor (to the table it was opened on). */
+  const flushRef = React.useRef<() => boolean>(() => false);
+  // Save, Quit, Open… call commitPendingEdits(); leaving the grid commits too.
   React.useEffect(() => {
+    const unregister = registerPendingEdit(() => {
+      const hadFocus = !!containerRef.current?.contains(document.activeElement);
+      if (flushRef.current() && hadFocus) requestAnimationFrame(focusGrid);
+    });
+    return () => {
+      unregister();
+      flushRef.current();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  React.useEffect(() => {
+    flushRef.current(); // switching sheets commits what was being typed in the previous one
     setSel({ r0: 0, c0: firstY, r1: 0, c1: firstY });
     setEditing(null);
+    setHeaderEdit(null);
     focusGrid();
   }, [t.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -119,6 +250,13 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     }
     writeBlock(rMin + 1, cMin, block);
   };
+  /** Fill right: copy each row's leftmost selected cell (value or formula) into the rest of the selection. */
+  const fillRight = () => {
+    const { rMin, rMax, cMin, cMax } = norm(sel);
+    if (cMax === cMin) return;
+    const left = Array.from({ length: rMax - rMin + 1 }, (_, i) => editText(rMin + i, cMin));
+    writeBlock(rMin, cMin + 1, fillRightBlock(left, cMax - cMin));
+  };
   const excluded = (r: number, c: number) => {
     const cd = cols[c];
     if (!cd || cd.kind === "title") return false;
@@ -126,10 +264,40 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   };
 
   /** Write a block of text values starting at (r, c); grows rows and data sets as needed. */
-  const writeBlock = (r0: number, c0: number, block: string[][], key?: string) => {
-    if (lockedNotice()) return;
+  const writeBlock = (r0: number, c0: number, block: string[][], key?: string) => writeBlockTo(t.id, r0, c0, block, key);
+  const writeBlockTo = (tableId: string, r0: number, c0: number, block: string[][], key?: string) => {
+    if (tableId === t.id ? lockedNotice() : findTable(useStore.getState().project, tableId)?.link) return;
+    const decimalComma = detectDecimalComma(block);
+    // remember text that can't be a number, so the cell shows it (highlighted) instead of silently going blank
+    const target = findTable(useStore.getState().project, tableId);
+    if (target) {
+      const tc = columnsFor(target);
+      const tfy = tc.findIndex((c) => c.kind === "y");
+      const ns0 = subcolumnCount(target);
+      const next = new Map(rejected);
+      let newly = 0;
+      block.forEach((row, i) =>
+        row.forEach((text, j) => {
+          const c = c0 + j;
+          const r = r0 + i;
+          const cd: ColDesc | undefined = tc[c] ?? (c >= tfy ? { kind: "y", ds: Math.floor((c - tfy) / ns0), sub: (c - tfy) % ns0 } : undefined);
+          if (!cd || cd.kind === "title") return;
+          const k = `${tableId}|${cd.kind === "x" ? exKey(-1, 0, r) : exKey(cd.ds, cd.sub, r)}`;
+          if (isRejectedNumber(text, decimalComma)) {
+            next.set(k, text.trim());
+            newly++;
+          } else next.delete(k);
+        }),
+      );
+      if (newly || next.size !== rejected.size) setRejected(next);
+      if (newly && !rejectedToastShown) {
+        rejectedToastShown = true;
+        notify(`Only numbers can go in this cell: “${[...next.values()].pop()}” was left blank (highlighted in orange). Row labels go in the first column.`);
+      }
+    }
     apply((d) => {
-      const tt = d.tables.find((x) => x.id === t.id)!;
+      const tt = d.tables.find((x) => x.id === tableId);
+      if (!tt) return;
       const ns = subcolumnCount(tt);
       const baseCols = columnsFor(tt);
       const fy = baseCols.findIndex((c) => c.kind === "y");
@@ -158,7 +326,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
             const { [fk]: _gone, ...rest } = tt.formulas;
             tt.formulas = rest;
           }
-          const v = isFormula ? null : num(text);
+          const v = isFormula ? null : parseNumberLoose(text, { decimalComma });
           if (cd.kind === "x") tt.x[r] = v;
           else tt.datasets[cd.ds].values[cd.sub][r] = v;
         }),
@@ -235,13 +403,19 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     });
   };
 
+  /** Write the open cell editor's text (once) and close it. Returns true if there was one. */
+  const flushCell = () => {
+    const ed = editingRef.current;
+    if (!ed) return false;
+    editingRef.current = null;
+    writeBlockTo(ed.tableId, ed.r, ed.c, [[ed.text]]);
+    setEditingState(null);
+    return true;
+  };
   const commitEdit = (then?: () => void) => {
-    if (editing) {
-      writeBlock(editing.r, editing.c, [[editing.text]]);
-      setEditing(null);
-    }
+    flushCell();
     then?.();
-    focusGrid();
+    if (!isModalOpen()) focusGrid(); // a dialog that just opened keeps the focus
   };
 
   // Clipboard via DOM events: works with ⌘C/⌘V and the Edit menu alike
@@ -256,7 +430,9 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         for (let c = cMin; c <= cMax; c++) cells.push(cellText(r, c));
         lines.push(cells.join("\t"));
       }
-      e.clipboardData?.setData("text/plain", lines.join("\n"));
+      const withHeads = copyHeadingsRef.current;
+      copyHeadingsRef.current = false;
+      e.clipboardData?.setData("text/plain", withHeads ? copyWithHeadings(t, { rMin, rMax, cMin, cMax }, cellText) : lines.join("\n"));
       e.preventDefault();
     };
     const onCut = (e: ClipboardEvent) => {
@@ -269,11 +445,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
       const text = e.clipboardData?.getData("text/plain") ?? "";
       if (!text) return;
       e.preventDefault();
-      const rows = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
-      const block = rows.map((line) => (line.includes("\t") ? line.split("\t") : line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).length > 1 && !/^\s*-?\d+,\d+\s*$/.test(line) ? line.split(",") : [line]));
-      const { rMin, cMin } = norm(sel);
-      writeBlock(rMin, cMin, block);
-      setSel({ r0: rMin, c0: cMin, r1: rMin + block.length - 1, c1: cMin + Math.max(...block.map((b) => b.length)) - 1 });
+      pasteRows(parseClipboardGrid(text, { intoTitle: cols[norm(sel).cMin]?.kind === "title" }));
     };
     document.addEventListener("copy", onCopy);
     document.addEventListener("cut", onCut);
@@ -308,14 +480,53 @@ export function DataGrid({ table: t }: { table: DataTable }) {
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (editing || headerEdit) return;
+    // keys meant for a dialog or a text field never edit the cells behind it
+    if (isModalOpen() || isTextTarget(e.target)) return;
     const meta = e.metaKey || e.ctrlKey;
     if (meta && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
       setSel({ r0: 0, c0: 0, r1: Math.max(0, t.nRows - 1), c1: cols.length - 1 });
       return;
     }
-    if (meta) return; // let ⌘Z / ⌘C etc. through
+    if (meta && !e.altKey) {
+      const k = e.key.toLowerCase();
+      const dir = ({ ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" } as const)[e.key as "ArrowUp"];
+      if (dir) {
+        // ⌘-arrow: to the edge of the data (⇧ extends the selection)
+        e.preventDefault();
+        const to = edgeOfData(t, sel.r1, sel.c1, dir);
+        return setSel((s) => (e.shiftKey ? { ...s, r1: to.r, c1: to.c } : { r0: to.r, c0: to.c, r1: to.r, c1: to.c }));
+      }
+      if (k === "r" && !e.shiftKey) {
+        e.preventDefault();
+        return fillRight();
+      }
+      if (k === "d" && !e.shiftKey && !isTauriApp()) {
+        // in the desktop app the menu's ⌘D arrives as a command (see runCommand "duplicate_sheet")
+        e.preventDefault();
+        return fillDown();
+      }
+      if (k === "f" && !e.shiftKey) {
+        e.preventDefault();
+        return openFindReplace(t.id);
+      }
+      return; // let ⌘Z / ⌘C etc. through
+    }
+    if (meta) return;
+    const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 500) / 22) - 3);
     switch (e.key) {
+      case "Home":
+        e.preventDefault();
+        return setSel((s) => (e.shiftKey ? { ...s, c1: 0 } : { r0: s.r1, c0: 0, r1: s.r1, c1: 0 }));
+      case "End":
+        e.preventDefault();
+        return setSel((s) => (e.shiftKey ? { ...s, c1: cols.length - 1 } : { r0: s.r1, c0: cols.length - 1, r1: s.r1, c1: cols.length - 1 }));
+      case "PageUp":
+        e.preventDefault();
+        return move(-page, 0, e.shiftKey);
+      case "PageDown":
+        e.preventDefault();
+        return move(page, 0, e.shiftKey);
       case "ArrowUp":
         e.preventDefault();
         return move(-1, 0, e.shiftKey);
@@ -328,9 +539,12 @@ export function DataGrid({ table: t }: { table: DataTable }) {
       case "ArrowRight":
         e.preventDefault();
         return move(0, 1, e.shiftKey);
-      case "Tab":
+      case "Tab": {
+        // Tab at the last column goes on to the next row
         e.preventDefault();
-        return move(0, e.shiftKey ? -1 : 1);
+        const to = tabMove(sel.r1, sel.c1, e.shiftKey, cols.length);
+        return setSel({ r0: to.r, c0: to.c, r1: to.r, c1: to.c });
+      }
       case "Enter":
         e.preventDefault();
         return move(e.shiftKey ? -1 : 1, 0);
@@ -356,17 +570,37 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   const colWidth = (cd: ColDesc) =>
     cd.kind === "title" ? 118 : cd.kind === "x" ? 84 : nSub === 1 ? Math.max(76, Math.min(200, 8 * (t.datasets[cd.ds]?.title.length ?? 0) + (t.kind === "multivar" ? 30 : 92))) : 76;
 
-  const commitHeader = () => {
-    if (!headerEdit) return;
-    const text = headerEdit.text;
-    const target = headerEdit.ds;
+  /** Save the open column-title editor (once) and close it. Returns true if there was one. */
+  const flushHeader = () => {
+    const h = headerRef.current;
+    if (!h) return false;
+    headerRef.current = null;
     apply((d) => {
-      const tt = d.tables.find((x) => x.id === t.id)!;
-      if (target === "x") tt.xTitle = text;
-      else tt.datasets[target].title = text;
+      const tt = d.tables.find((x) => x.id === h.tableId);
+      if (!tt) return;
+      if (h.ds === "x") tt.xTitle = h.text;
+      else if (tt.datasets[h.ds]) tt.datasets[h.ds].title = h.text;
     });
-    setHeaderEdit(null);
-    focusGrid();
+    setHeaderEditState(null);
+    return true;
+  };
+  flushRef.current = () => {
+    const a = flushCell();
+    const b = flushHeader();
+    return a || b;
+  };
+  const commitHeader = () => {
+    if (!flushHeader()) return;
+    if (!isModalOpen()) focusGrid();
+  };
+  const headerKey = (e: React.KeyboardEvent) => {
+    if (isComposingKey(e)) return;
+    if (e.key === "Enter") commitHeader();
+    else if (e.key === "Escape") {
+      headerRef.current = null;
+      setHeaderEditState(null);
+      focusGrid();
+    }
   };
 
   const addDataSet = () =>
@@ -462,12 +696,42 @@ export function DataGrid({ table: t }: { table: DataTable }) {
       text = "";
     }
     if (!text) return;
-    const rows = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map((l) => l.split("\t"));
-    const w = Math.max(...rows.map((r) => r.length));
-    const tr = transpose ? Array.from({ length: w }, (_, j) => rows.map((r) => r[j] ?? "")) : rows;
     const { rMin: r0, cMin: c0 } = norm(sel);
+    const rows = parseClipboardGrid(text, { intoTitle: !transpose && cols[c0]?.kind === "title" });
+    const w = Math.max(...rows.map((r) => r.length));
+    if (!transpose) return pasteRows(rows);
+    const tr = Array.from({ length: w }, (_, j) => rows.map((r) => r[j] ?? ""));
     writeBlock(r0, c0, tr);
     setSel({ r0, c0, r1: r0 + tr.length - 1, c1: c0 + Math.max(...tr.map((r) => r.length)) - 1 });
+  };
+
+  /**
+   * Paste a block at the selection: one value fills the whole selected range; a first row of headings
+   * (text over columns of numbers) can become the data-set titles.
+   */
+  const pasteRows = async (rows: string[][]) => {
+    const { rMin, rMax, cMin, cMax } = norm(sel);
+    let block = pasteBlock(rows, { rows: rMax - rMin + 1, cols: cMax - cMin + 1 });
+    if (block !== rows) {
+      writeBlock(rMin, cMin, block);
+      return;
+    }
+    const intoData = cols[cMin]?.kind !== "title" || rows[0].length > 1;
+    if (intoData && !t.link && detectHeaderRow(rows)) {
+      const heads = rows[0].map((h) => h.trim()).filter(Boolean);
+      const ok = await confirmAsk(`The first pasted row looks like column headings (${heads.slice(0, 4).map((h) => `“${h}”`).join(", ")}${heads.length > 4 ? "…" : ""}). Use them as titles?\n\nOK: titles from the first row, values from the rest. Cancel: paste everything as values.`);
+      if (ok) {
+        const tableId = t.id;
+        const at = cMin;
+        apply((d) => {
+          const tt = d.tables.find((x) => x.id === tableId);
+          if (tt) applyHeadingRow(tt, at, rows[0]);
+        });
+        block = rows.slice(1);
+      }
+    }
+    writeBlock(rMin, cMin, block);
+    setSel({ r0: rMin, c0: cMin, r1: rMin + block.length - 1, c1: cMin + Math.max(...block.map((b) => b.length)) - 1 });
   };
 
   // Commands from the native menu bar
@@ -484,12 +748,34 @@ export function DataGrid({ table: t }: { table: DataTable }) {
       else if (c === "insertRow") shiftRows(rMin, rMax - rMin + 1);
       else if (c === "deleteRows") shiftRows(rMin, -(rMax - rMin + 1));
       else if (c === "addDataset") addDataSet();
+      else if (c === "fillDown") fillDown();
+      else if (c === "fillRight") fillRight();
+      else if (c === "findReplace") openFindReplace(t.id);
+      else if (c === "copyWithTitles") copyWithTitles();
       else return;
       setTimeout(focusGrid, 0);
     };
     window.addEventListener("sp-command", h);
     return () => window.removeEventListener("sp-command", h);
   });
+
+  const copyWithTitles = () => {
+    focusGrid();
+    copyHeadingsRef.current = true;
+    document.execCommand("copy");
+    copyHeadingsRef.current = false;
+  };
+
+  // Find & replace selects the cell it found
+  React.useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent<{ tableId: string; r: number; c: number }>).detail;
+      if (d?.tableId !== t.id) return;
+      setSel({ r0: d.r, c0: d.c, r1: d.r, c1: d.c });
+    };
+    window.addEventListener("grid-select", h);
+    return () => window.removeEventListener("grid-select", h);
+  }, [t.id]);
 
   const menuCol = cols[cMin];
   const menuDs = menuCol && menuCol.kind === "y" ? menuCol.ds : null;
@@ -498,7 +784,10 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   const selCol = cols[cMin];
   const selDs = selCol && selCol.kind === "y" ? selCol.ds : null;
   const removeDs = selDs ?? t.datasets.length - 1;
-  const askDelete = (ds: number) => confirmAsk(`Delete ${noun} "${t.datasets[ds]?.title}" and its values?`).then((ok) => ok && deleteDataSet(ds));
+  const askDelete = async (ds: number) => {
+    if (!(await confirmDeleteDataset(t.id, ds))) return;
+    deleteDataSet(ds);
+  };
 
   const sumW = cols.reduce((s, c) => s + colWidth(c), 0) + 44;
 
@@ -527,6 +816,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                   const tt = d.tables.find((x) => x.id === t.id)!;
                   tt.replicates = Math.max(1, Math.min(50, Math.round(v)));
                   normalizeShape(tt);
+                  pruneOutOfShapeKeys(tt); // exclusions / formulas of removed replicates must not come back
                 }, `reps-${t.id}`)
               }
             />
@@ -543,13 +833,13 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         >
           <Minus size={12} /> Remove {noun}
         </button>
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, rMax - rMin + 1)} title="Insert rows above the selection">
+        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, rMax - rMin + 1)} title="Insert rows above the selection" aria-label="Insert rows above the selection">
           <Rows3 size={13} />
         </button>
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, -(rMax - rMin + 1))} title="Delete selected rows">
+        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => shiftRows(rMin, -(rMax - rMin + 1))} title="Delete selected rows" aria-label="Delete selected rows">
           <Trash2 size={13} />
         </button>
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => toggleExclude()} title="Exclude / include the selected values (⌘E)">
+        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={() => toggleExclude()} title="Exclude / include the selected values (⌘E)" aria-label="Exclude / include the selected values (⌘E)">
           <Ban size={13} />
         </button>
         <div className="ml-auto flex gap-2">
@@ -605,6 +895,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         <textarea
           ref={clipRef}
           data-grid-clipboard="1"
+          data-grid-rows={rMax - rMin + 1}
           aria-label="Grid clipboard"
           className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0"
           defaultValue=""
@@ -628,7 +919,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                 {cols.some((c) => c.kind === "x") && (
                   <th className="border-b border-r border-[#b9c6d5] bg-[#d5e8d4] px-1 text-[12px] font-semibold text-[#1b5e20]" rowSpan={2} onClick={() => headerEdit?.ds !== "x" && setHeaderEdit({ ds: "x", text: t.xTitle })} style={{ cursor: "text" }}>
                     {headerEdit?.ds === "x" ? (
-                      <input autoFocus className="insp-input w-full" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds: "x", text: e.target.value })} onBlur={commitHeader} onKeyDown={(e) => e.key === "Enter" && commitHeader()} />
+                      <input autoFocus className="insp-input w-full" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds: "x", text: e.target.value })} onBlur={commitHeader} onKeyDown={headerKey} aria-label="Column title" />
                     ) : (
                       <span title="Click to rename">{t.kind === "survival" ? `X: ${t.xTitle}` : `X: ${t.xTitle}`}</span>
                     )}
@@ -646,7 +937,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                     title="Click to rename · drag to reorder"
                   >
                     {headerEdit?.ds === ds ? (
-                      <input autoFocus className="insp-input w-full" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds, text: e.target.value })} onBlur={commitHeader} onKeyDown={(e) => e.key === "Enter" && commitHeader()} />
+                      <input autoFocus className="insp-input w-full" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds, text: e.target.value })} onBlur={commitHeader} onKeyDown={headerKey} aria-label="Column title" />
                     ) : (
                       <div className="flex items-center justify-center gap-1">
                         {t.kind !== "multivar" && <span className="text-[#7a8796]">{t.kind === "grouped" || t.kind === "contingency" ? "" : "Group "}{letter(ds)}</span>}
@@ -693,9 +984,10 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                   {cols.map((cd, c) => {
                     const inSel = r >= rMin && r <= rMax && c >= cMin && c <= cMax;
                     const isFocus = r === sel.r1 && c === sel.c1;
-                    const isEdit = editing && editing.r === r && editing.c === c;
+                    const isEdit = editing && editing.tableId === t.id && editing.r === r && editing.c === c;
                     const ex = excluded(r, c);
                     const isTitle = cd.kind === "title";
+                    const rej = isTitle ? undefined : rejected.get(`${t.id}|${keyAt(r, c)}`);
                     const bg = inSel ? (isFocus ? "var(--g-cell)" : "var(--g-sel)") : isTitle ? "var(--g-title)" : cd.kind === "x" ? "var(--g-x)" : r >= t.nRows ? "var(--g-cell-empty)" : "var(--g-cell)";
                     return (
                       <td
@@ -703,12 +995,13 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                         data-cell={`${r}-${c}`}
                         className={`grid-cell ${isTitle ? "sticky left-[44px] z-10 text-left" : "text-right"} ${ex ? "grid-excluded" : ""}`}
                         style={{
-                          background: bg,
+                          background: rej !== undefined && !inSel ? "#ffe0b2" : bg,
                           outline: isFocus ? "2px solid #2f6fbd" : undefined,
                           outlineOffset: -2,
                           ...(formulaAt(r, c) ? { backgroundImage: "linear-gradient(135deg, #2e7d32 0 4px, transparent 4px)", color: formulaResults?.get(keyAt(r, c)!)?.error ? "#c62828" : "#1b5e20" } : {}),
+                          ...(rej !== undefined ? { color: "#8a4b00", fontStyle: "italic" } : {}),
                         }}
-                        title={formulaAt(r, c) ? `${formulaAt(r, c)}${formulaResults?.get(keyAt(r, c)!)?.message ? `\n${formulaResults.get(keyAt(r, c)!)!.message}` : ""}` : undefined}
+                        title={rej !== undefined ? `“${rej}” is not a number, so this cell is blank. Type a number, or put labels in the first column.` : formulaAt(r, c) ? `${formulaAt(r, c)}${formulaResults?.get(keyAt(r, c)!)?.message ? `\n${formulaResults.get(keyAt(r, c)!)!.message}` : ""}` : undefined}
                         onMouseDown={(e) => {
                           if (e.button === 2) {
                             if (!inSel) setSel({ r0: r, c0: c, r1: r, c1: c });
@@ -736,9 +1029,18 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                             typed={!!editing!.typed}
                             text={editing!.text}
                             onText={(text) => setEditing({ ...editing!, text })}
-                            onCommit={(dr, dc) => commitEdit(() => (dr || dc ? move(dr, dc) : undefined))}
+                            onCommit={(dr, dc) =>
+                              commitEdit(() => {
+                                if (dc) {
+                                  const to = tabMove(r, c, dc < 0, cols.length);
+                                  setSel({ r0: to.r, c0: to.c, r1: to.r, c1: to.c });
+                                } else if (dr) move(dr, 0);
+                              })
+                            }
                             onCancel={() => (setEditing(null), focusGrid())}
                           />
+                        ) : rej !== undefined && cellText(r, c) === "" ? (
+                          rej
                         ) : (
                           cellText(r, c)
                         )}
@@ -758,7 +1060,10 @@ export function DataGrid({ table: t }: { table: DataTable }) {
               { label: "Paste", hint: "⌘V", act: () => pasteClipboard(false) },
               { label: "Paste transposed", hint: "⇧⌘V", act: () => pasteClipboard(true) },
               { label: "Clear", hint: "⌫", act: clearSelection },
-              ...(rMax > rMin ? [{ label: "Fill down (copy top cell’s formula or value)", act: fillDown }] : []),
+              { label: "Copy with titles", act: copyWithTitles },
+              ...(rMax > rMin ? [{ label: "Fill down (copy top cell’s formula or value)", hint: "⌘D", act: fillDown }] : []),
+              ...(cMax > cMin ? [{ label: "Fill right (copy left cell’s formula or value)", hint: "⌘R", act: fillRight }] : []),
+              { label: "Find and replace…", hint: "⌘F", act: () => openFindReplace(t.id) },
               { sep: true },
               { label: "Exclude value(s)", hint: "⌘E", act: () => toggleExclude(true) },
               { label: "Include value(s)", act: () => toggleExclude(false) },
@@ -803,7 +1108,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         )}
       </div>
       <div className="shrink-0 border-t border-sp-border bg-[#f5f8fb] px-3 py-1 text-[10.5px] text-[#7a8796]">
-        Type to enter values · start with = for a formula (e.g. =A*2, =AVERAGE(A1:A5)) · Enter/Tab to move · ⌘C / ⌘V to copy and paste from Excel or Numbers · Right-click to exclude outliers (shown in <span className="grid-excluded">blue italics</span>)
+        Type to enter values · start with = for a formula (e.g. =A*2, =AVERAGE(A1:A5)) · Enter/Tab to move (⌘-arrows: edge of the data) · ⌘C / ⌘V to copy and paste from Excel or Numbers · ⌘D / ⌘R fill down / right · ⌘F find · Right-click to exclude outliers (shown in <span className="grid-excluded">blue italics</span>)
       </div>
     </div>
   );
@@ -838,12 +1143,14 @@ function CellEditor({ table, cellKey, alignLeft, typed, text, onText, onCommit, 
         ref={ref}
         autoFocus
         data-noselect={typed ? "1" : undefined}
+        aria-label="Cell value"
         className={`h-full w-full border-none bg-transparent p-0 outline-none ${alignLeft || isFormula ? "text-left" : "text-right"}`}
         value={text}
         onChange={(e) => onText(e.target.value)}
         onBlur={() => onCommit(0, 0)}
         onKeyDown={(e) => {
           e.stopPropagation();
+          if (isComposingKey(e)) return; // Enter / Tab / arrows belong to the input method while composing
           if (sugg.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
             e.preventDefault();
             setPick((p) => (p + (e.key === "ArrowDown" ? 1 : sugg.length - 1)) % sugg.length);

@@ -12,6 +12,8 @@ export interface FisherResult {
   oddsRatioCI: [number, number];
   relativeRisk: number;
   relativeRiskCI: [number, number];
+  /** True when a zero cell made us add 0.5 to every cell (Haldane) for the odds ratio and relative risk. */
+  haldane?: boolean;
 }
 
 /**
@@ -45,9 +47,12 @@ export function fisherExact(table: [[number, number], [number, number]], confide
   const hz = a === 0 || b === 0 || c === 0 || d === 0 ? 0.5 : 0;
   const or = ((a + hz) * (d + hz)) / ((b + hz) * (c + hz));
   const seLogOr = Math.sqrt(1 / (a + hz) + 1 / (b + hz) + 1 / (c + hz) + 1 / (d + hz));
-  // Relative risk (row 1 vs row 2 for outcome in column 1), Katz log CI
-  const rr = a / r1 / (c / r2);
-  const seLogRr = Math.sqrt(1 / a - 1 / r1 + 1 / c - 1 / r2);
+  // Relative risk (row 1 vs row 2 for outcome in column 1), Katz log CI.
+  // With a zero cell the same Haldane correction as for the odds ratio is
+  // applied (0.5 added to each cell, so 1 to each row total); otherwise the
+  // CI would be [0, NaN] or [NaN, ∞]. The estimate is corrected likewise.
+  const rr = (a + hz) / (r1 + 2 * hz) / ((c + hz) / (r2 + 2 * hz));
+  const seLogRr = Math.sqrt(1 / (a + hz) - 1 / (r1 + 2 * hz) + 1 / (c + hz) - 1 / (r2 + 2 * hz));
   return {
     p: Math.min(1, two),
     pOneSidedLess: Math.min(1, less),
@@ -56,6 +61,7 @@ export function fisherExact(table: [[number, number], [number, number]], confide
     oddsRatioCI: [Math.exp(Math.log(or) - z * seLogOr), Math.exp(Math.log(or) + z * seLogOr)],
     relativeRisk: rr,
     relativeRiskCI: [Math.exp(Math.log(rr) - z * seLogRr), Math.exp(Math.log(rr) + z * seLogRr)],
+    haldane: hz > 0,
   };
 }
 

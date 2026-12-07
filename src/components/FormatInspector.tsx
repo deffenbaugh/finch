@@ -1,7 +1,8 @@
 import React from "react";
 import { Asterisk, GripVertical, Trash2, Type } from "lucide-react";
 import { useStore, findTable } from "../store/project";
-import type { GraphKind, GraphSpec, LayoutSpec } from "../types";
+import type { GraphKind, GraphSpec, LayoutPanel, LayoutSpec, Project, ShapeKind } from "../types";
+import { pageCount, panelLetters } from "./LayoutPage";
 import { Check, NumberInput, Select, TextInput } from "./common";
 import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
 import { useGraphSelection } from "./GraphEditor";
@@ -25,6 +26,8 @@ type Tab = "graph" | "axes" | "data" | "annotate";
 /** Graph types that draw error bars (or, for violins, inner summary markings). */
 const hasErrorBars = (k: GraphKind) => k === "bar" || k === "scatter" || k === "violin" || k === "xy" || k === "nestedScatter" || k === "superplot";
 const NO_ERROR_BARS: Partial<Record<GraphKind, string>> = {
+  estimation: "The right-hand axis shows the mean difference (B − A) with its 95% confidence interval.",
+  floatingBar: "Each bar spans the range chosen below.",
   box: "Box plots show the median and quartiles; set the whiskers below.",
   beforeAfter: "Before-after graphs show every subject's paired values.",
   contingencyBar: "Bars show counts, so there are no error bars.",
@@ -35,7 +38,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
   const project = useStore((s) => s.project);
   const t = findTable(project, graph.tableId);
   const [tab, setTab] = React.useState<Tab>("graph");
-  const [axisTab, setAxisTab] = React.useState<"y" | "x">("y");
+  const [axisTab, setAxisTab] = React.useState<"y" | "x" | "y2">("y");
   const [ds, setDs] = React.useState(0);
   const dsDrag = useReorder("inspector-ds", "y", (from, to) => {
     const tb = graph.tableId;
@@ -88,7 +91,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
               <TitlePanel graph={graph} />
             </Sec>
             <KindOptions graph={graph} />
-            {!["km", "heatmap", "corrmatrix", "pie", "donut", "volcano", "qq", "histogram", "stacked", "stacked100"].includes(graph.kind) && (
+            {!["km", "heatmap", "corrmatrix", "pie", "donut", "volcano", "qq", "histogram", "stacked", "stacked100", "bubble", "forest", "ecdf", "blandAltman"].includes(graph.kind) && (
               <Sec title="Data appearance (all data sets)">
                 {hasErrorBars(graph.kind) ? (
                   <Row label={graph.kind === "violin" ? "Inside violins" : "Error bars"}>
@@ -188,13 +191,13 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
         {tab === "axes" && (
           <>
             <div className="flex gap-1 border-b border-[#dde4ec] px-2 py-1.5">
-              {(["y", "x"] as const).map((a) => (
+              {(graph.kind === "xy" ? (["y", "y2", "x"] as const) : (["y", "x"] as const)).map((a) => (
                 <button key={a} className={`flex-1 rounded py-0.5 text-[11.5px] ${axisTab === a ? "bg-[#dbe6f3] font-semibold text-sp-navy" : "hover:bg-[#f0f4f9]"}`} onClick={() => setAxisTab(a)}>
-                  {a === "y" ? "Y axis (left)" : isCategory ? "X axis (groups)" : "X axis"}
+                  {a === "y" ? "Y axis (left)" : a === "y2" ? "Y axis (right)" : isCategory ? "X axis (groups)" : "X axis"}
                 </button>
               ))}
             </div>
-            <AxisPanel key={axisTab} graph={graph} which={axisTab} />
+            <AxisPanel key={axisTab} graph={graph} which={axisTab === "y2" && graph.kind !== "xy" ? "y" : axisTab} />
           </>
         )}
         {tab === "data" && t && (
@@ -322,6 +325,38 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
   );
 }
 
+const SHAPE_NAME: Record<ShapeKind, string> = { line: "Line", arrow: "Arrow", doubleArrow: "Double arrow", rect: "Rectangle", ellipse: "Ellipse" };
+
+/** Heading of the layout inspector's "selected" box: "Selected graph (B)", "Selected text box"… */
+export function panelHeading(layout: LayoutSpec, panel: LayoutPanel): string {
+  const c = panel.content;
+  if (!c) return `Selected graph (${panelLetters(layout).get(panel.id) ?? "?"})`;
+  if (c.kind === "table") return "Selected data table";
+  if (c.kind === "results") return "Selected results";
+  if (c.kind === "text") return "Selected text box";
+  return `Selected ${SHAPE_NAME[c.shape].toLowerCase()}`;
+}
+
+/** One line saying what a layout panel shows (graph name, table name, analysis and section, text…). */
+export function panelDescription(project: Project, panel: LayoutPanel): string {
+  const c = panel.content;
+  if (!c) return project.graphs.find((g) => g.id === panel.graphId)?.name ?? "Graph no longer in the project";
+  if (c.kind === "table") {
+    const t = project.tables.find((x) => x.id === c.tableId);
+    return t ? `Data table: ${t.name}` : "Data table: none chosen";
+  }
+  if (c.kind === "results") {
+    const a = project.analyses.find((x) => x.id === c.analysisId);
+    if (!a) return "Results: none chosen";
+    return `Results: ${a.name}${c.section !== undefined && c.section >= 0 ? ` (section ${c.section + 1})` : ""}`;
+  }
+  if (c.kind === "text") {
+    const one = c.text.replace(/\s+/g, " ").trim();
+    return one ? `Text: “${one.length > 40 ? one.slice(0, 39) + "…" : one}”` : "Text box (empty)";
+  }
+  return `${SHAPE_NAME[c.shape]}, ${c.width} pt${c.dash !== "solid" ? `, ${c.dash}` : ""}`;
+}
+
 export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layout: LayoutSpec; selectedPanel: string | null; onSelectPanel: (id: string | null) => void }) {
   const apply = useStore((s) => s.apply);
   const project = useStore((s) => s.project);
@@ -365,18 +400,21 @@ export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layo
         </Row>
       </div>
       <div className="insp-section">
-        <div className="insp-title">Graphs on this page</div>
+        <div className="insp-title">Graphs and tables</div>
         <button className="btn btn-primary w-full" onClick={() => useStore.getState().setDialog({ kind: "layoutGraphs", layoutId: layout.id, preselect: [] })}>
           Add graphs…
         </button>
-        <button className="btn mt-1.5 w-full" onClick={() => autoArrangeLayout(layout.id)}>
+        <button className="btn mt-1.5 w-full" onClick={() => autoArrangeLayout(layout.id)} title="Arrange graphs, data tables and results in a grid, page after page (text boxes and lines stay put)">
           Auto-arrange in grid
         </button>
       </div>
       {panel && (
         <div className="insp-section">
-          <div className="insp-title">Selected panel ({letter(layout.panels.indexOf(panel))})</div>
-          <div className="mb-1 truncate text-[11.5px]">{project.graphs.find((g) => g.id === panel.graphId)?.name}</div>
+          <div className="insp-title">{panelHeading(layout, panel)}</div>
+          <div className="mb-1 truncate text-[11.5px]" title={panelDescription(project, panel)}>
+            {panelDescription(project, panel)}
+          </div>
+          {pageCount(layout) > 1 && <div className="mb-1 text-[10.5px] text-[#7a8796]">On page {(panel.page ?? 0) + 1} of {pageCount(layout)}</div>}
           {(["x", "y", "w", "h"] as const).map((k) => (
             <Row key={k} label={{ x: "Left (pt)", y: "Top (pt)", w: "Width (pt)", h: "Height (pt)" }[k]}>
               <NumberInput
@@ -396,7 +434,7 @@ export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layo
               onSelectPanel(null);
             }}
           >
-            Remove panel from page
+            Remove {panel.content ? "item" : "panel"} from page
           </button>
         </div>
       )}
@@ -406,10 +444,24 @@ export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layo
 }
 
 
+/** Decimal places: automatic, or a fixed number (independent of the axis number format). */
+function DecimalsRow({ label, value, onChange }: { label: string; value: number | null; onChange: (v: number | null) => void }) {
+  return (
+    <Row label={label}>
+      <span className="flex items-center gap-1">
+        <input type="checkbox" checked={value !== null} onChange={(e) => onChange(e.target.checked ? 1 : null)} title="Set a fixed number of decimal places" />
+        {value !== null ? <NumberInput value={value} onChange={(v) => onChange(Math.max(0, Math.min(10, Math.round(v))))} width={50} /> : <span className="text-[11px] text-[#8a97a6]">automatic</span>}
+      </span>
+    </Row>
+  );
+}
+
 /** Options specific to the newer graph types. */
 function KindOptions({ graph }: { graph: GraphSpec }) {
   const ed = useGraphEdit(graph.id);
   const f = graph.format;
+  const project = useStore((st) => st.project);
+  const tbl = findTable(project, graph.tableId);
   switch (graph.kind) {
     case "histogram":
       return (
@@ -418,7 +470,13 @@ function KindOptions({ graph }: { graph: GraphSpec }) {
             <input
               className="w-[90px] rounded border border-sp-border px-1.5 py-0.5 text-[12px]"
               placeholder="Automatic"
+              aria-label="Bin width"
               defaultValue={f.binWidth ?? ""}
+              // applied while typing, so Save never misses a width that was not confirmed yet
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (!e.target.value.trim() || (Number.isFinite(v) && v > 0)) ed.setF({ binWidth: e.target.value.trim() ? v : null });
+              }}
               onBlur={(e) => {
                 const v = Number(e.target.value);
                 ed.setF({ binWidth: e.target.value.trim() && v > 0 ? v : null });
@@ -462,6 +520,7 @@ function KindOptions({ graph }: { graph: GraphSpec }) {
             />
           </Row>
           <Toggle label="Show values in cells" checked={!!f.heatShowValues} onChange={(v) => ed.setF({ heatShowValues: v })} />
+          <DecimalsRow label="Cell label decimals" value={f.heatDecimals ?? null} onChange={(v) => ed.setF({ heatDecimals: v })} />
         </Sec>
       );
     case "pie":
@@ -481,6 +540,7 @@ function KindOptions({ graph }: { graph: GraphSpec }) {
               width={140}
             />
           </Row>
+          {(f.pieLabels ?? "percent") !== "label" && (f.pieLabels ?? "percent") !== "none" && <DecimalsRow label="Label decimals" value={f.pieDecimals ?? null} onChange={(v) => ed.setF({ pieDecimals: v })} />}
           <Row label="Fill">
             <Select
               value={f.barFill}
@@ -492,6 +552,130 @@ function KindOptions({ graph }: { graph: GraphSpec }) {
               ]}
               width={140}
             />
+          </Row>
+        </Sec>
+      );
+    case "xy": {
+      const t = tbl;
+      return (
+        <Sec title="XY options" defaultOpen={f.xErrorDs != null}>
+          <Row label="X error bars from">
+            <Select
+              value={f.xErrorDs ?? -1}
+              onChange={(v) => ed.setF({ xErrorDs: v < 0 ? null : v })}
+              options={[{ value: -1, label: "None" }, ...(t?.datasets ?? []).map((d, i) => ({ value: i, label: `${letter(i)}: ${d.title}` }))]}
+              width={150}
+            />
+          </Row>
+          <div className="text-[10px] leading-snug text-[#8a97a6]">The chosen data set holds the ± X error (e.g. SD of X) of each row; it is not plotted itself. A second Y axis is set per data set (Data sets tab).</div>
+        </Sec>
+      );
+    }
+    case "floatingBar":
+      return (
+        <Sec title="Floating bars">
+          <Row label="Each bar spans">
+            <Select
+              value={f.floatMode ?? "range"}
+              onChange={(v) => ed.setF({ floatMode: v })}
+              options={[
+                { value: "range", label: "Minimum to maximum" },
+                { value: "sd", label: "Mean ± SD" },
+                { value: "iqr", label: "Quartiles (25th–75th)" },
+              ]}
+              width={150}
+            />
+          </Row>
+          <div className="text-[10px] text-[#8a97a6]">The line across each bar marks the mean (the median for quartiles).</div>
+        </Sec>
+      );
+    case "estimation":
+      return (
+        <Sec title="Estimation plot">
+          <div className="text-[11px] leading-snug text-[#607d8b]">
+            Shows every value of data sets A and B. The floating axis on the right starts at A&apos;s mean: the dot is the difference between means (B − A) and the bar its 95% confidence interval (Welch, unequal variances).
+          </div>
+        </Sec>
+      );
+    case "blandAltman":
+      return (
+        <Sec title="Bland-Altman plot">
+          <div className="mb-1 text-[11px] leading-snug text-[#607d8b]">Each row pairs a value of A with a value of B. Points show the difference (B − A) against the mean of the pair; lines mark the bias (mean difference) and the 95% limits of agreement (bias ± 1.96 SD).</div>
+          <Row label="Symbol size">
+            <NumberInput value={f.pointSize} onChange={(v) => ed.setF({ pointSize: Math.max(1, Math.min(20, v)) })} width={58} step={0.5} />
+          </Row>
+        </Sec>
+      );
+    case "ecdf":
+      return (
+        <Sec title="Cumulative distribution">
+          <Row label="Y axis shows">
+            <Select
+              value={f.ecdfScale ?? "percent"}
+              onChange={(v) => {
+                ed.setF({ ecdfScale: v });
+                if (/^Cumulative (percent|fraction)$/.test(f.yAxis.title)) ed.setAxis("yAxis", { title: v === "fraction" ? "Cumulative fraction" : "Cumulative percent" });
+              }}
+              options={[
+                { value: "percent", label: "Percent (0–100)" },
+                { value: "fraction", label: "Fraction (0–1)" },
+              ]}
+              width={140}
+            />
+          </Row>
+        </Sec>
+      );
+    case "bubble": {
+      const t = tbl;
+      const vars = (t?.datasets ?? []).map((d, i) => ({ value: i, label: `${letter(i)}: ${d.title}` }));
+      return (
+        <Sec title="Bubble plot">
+          <Row label="X variable">
+            <Select value={f.bubbleX ?? 0} onChange={(v) => ed.setF({ bubbleX: v })} options={vars} width={150} />
+          </Row>
+          <Row label="Y variable">
+            <Select value={f.bubbleY ?? 1} onChange={(v) => ed.setF({ bubbleY: v })} options={vars} width={150} />
+          </Row>
+          <Row label="Bubble size">
+            <Select value={f.bubbleSize ?? 2} onChange={(v) => ed.setF({ bubbleSize: v })} options={vars} width={150} />
+          </Row>
+          <Row label="Bubble color">
+            <Select value={f.bubbleColor ?? -1} onChange={(v) => ed.setF({ bubbleColor: v < 0 ? null : v })} options={[{ value: -1, label: "One color" }, ...vars]} width={150} />
+          </Row>
+          {f.bubbleColor != null && (
+            <Row label="Color scale">
+              <Select
+                value={f.heatPalette ?? "viridis"}
+                onChange={(v) => ed.setF({ heatPalette: v })}
+                options={[
+                  { value: "viridis", label: "Viridis" },
+                  { value: "magma", label: "Magma" },
+                  { value: "blueRed", label: "Blue–white–red" },
+                  { value: "whiteRed", label: "White–red" },
+                  { value: "grayscale", label: "Grayscale" },
+                ]}
+                width={150}
+              />
+            </Row>
+          )}
+          <Row label="Largest bubble (pt)">
+            <NumberInput value={f.bubbleMaxSize ?? 24} onChange={(v) => ed.setF({ bubbleMaxSize: Math.max(2, Math.min(120, v)) })} width={58} step={1} />
+          </Row>
+          <div className="text-[10px] text-[#8a97a6]">Bubble area is proportional to the size value; negative sizes are drawn hollow.</div>
+        </Sec>
+      );
+    }
+    case "forest":
+      return (
+        <Sec title="Forest plot">
+          <div className="mb-1 text-[11px] leading-snug text-[#607d8b]">Uses the estimates of an analysis of this table when it provides them; otherwise each data set&apos;s mean with its 95% CI (grouped tables: A = estimate, B = lower limit, C = upper limit, one row per line).</div>
+          <Row label="Line of no effect at">
+            <input type="checkbox" checked={f.forestNull != null} onChange={(e) => ed.setF({ forestNull: e.target.checked ? 0 : null })} title="Set the value yourself" />
+            {f.forestNull != null ? <NumberInput value={f.forestNull} onChange={(v) => ed.setF({ forestNull: v })} width={60} step={0.5} /> : <span className="text-[11px] text-[#8a97a6]">automatic (0, or 1 for ratios)</span>}
+          </Row>
+          <Toggle label="Show estimate [CI] beside each row" checked={f.forestShowValues !== false} onChange={(v) => ed.setF({ forestShowValues: v })} />
+          <Row label="Symbol size">
+            <NumberInput value={f.pointSize} onChange={(v) => ed.setF({ pointSize: Math.max(1, Math.min(20, v)) })} width={58} step={0.5} />
           </Row>
         </Sec>
       );

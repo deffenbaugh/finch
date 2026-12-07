@@ -237,7 +237,8 @@ export function kruskalWallis(
   const base = (N * (N + 1)) / 12 - tieSum / (12 * (N - 1));
   const dunn = pairs.map(([a, b]) => {
     const diff = meanRanks[a] - meanRanks[b];
-    const z = diff / Math.sqrt(base * (1 / ns[a] + 1 / ns[b]));
+    // All values tied: no rank variance, so no test (NaN, shown as "—")
+    const z = base > 1e-12 * ((N * (N + 1)) / 12) ? diff / Math.sqrt(base * (1 / ns[a] + 1 / ns[b])) : NaN;
     const p = 2 * normSf(Math.abs(z));
     return { a, b, meanRankDiff: diff, z, p, pAdjusted: Math.min(1, p * m) };
   });

@@ -16,7 +16,7 @@ function cholesky(A: Matrix): Matrix | null {
       let s = A[i][j];
       for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
       if (i === j) {
-        if (!(s > 1e-12 * Math.max(1, Math.abs(A[i][i])))) return null;
+        if (!(s > 1e-12 * Math.abs(A[i][i]))) return null;
         L[i][i] = Math.sqrt(s);
       } else L[i][j] = s / L[j][j];
     }
@@ -139,24 +139,31 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
     ids.set(k, a);
   });
   const groups = [...ids.values()];
-  // Per-cluster sufficient statistics
+  // Per-cluster sufficient statistics, split into within-cluster (centered)
+  // parts and cluster sums, so that V⁻¹ = (I − c·J)/σ² with
+  // c = λ/(1+nλ) = (1 − d)/n, d = 1/(1+nλ), can be applied without
+  // cancellation even for very large λ (σ² → 0).
   const S = groups.map((idx) => {
-    const XtX: Matrix = Array.from({ length: p }, () => new Array(p).fill(0));
-    const Xty = new Array(p).fill(0);
+    const n = idx.length;
     const s = new Array(p).fill(0);
     let sy = 0;
-    let yy = 0;
     for (const i of idx) {
-      const xi = X[i];
-      for (let a = 0; a < p; a++) {
-        s[a] += xi[a];
-        Xty[a] += xi[a] * y[i];
-        for (let b = 0; b < p; b++) XtX[a][b] += xi[a] * xi[b];
-      }
+      for (let a = 0; a < p; a++) s[a] += X[i][a];
       sy += y[i];
-      yy += y[i] * y[i];
     }
-    return { n: idx.length, XtX, Xty, s, sy, yy, idx };
+    const xm = s.map((v) => v / n);
+    const ym = sy / n;
+    const W: Matrix = Array.from({ length: p }, () => new Array(p).fill(0));
+    const wy = new Array(p).fill(0);
+    for (const i of idx) {
+      const dy = y[i] - ym;
+      for (let a = 0; a < p; a++) {
+        const da = X[i][a] - xm[a];
+        wy[a] += da * dy;
+        for (let b = 0; b < p; b++) W[a][b] += da * (X[i][b] - xm[b]);
+      }
+    }
+    return { n, W, wy, s, sy, idx };
   });
 
   const stats = (lambda: number) => {
@@ -164,11 +171,12 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
     const b = new Array(p).fill(0);
     let logDetV = 0;
     for (const g of S) {
-      const c = lambda / (1 + g.n * lambda);
-      logDetV += Math.log(1 + g.n * lambda);
+      const d = 1 / (1 + g.n * lambda);
+      const w = d / g.n;
+      logDetV += Math.log1p(g.n * lambda);
       for (let a = 0; a < p; a++) {
-        b[a] += g.Xty[a] - c * g.s[a] * g.sy;
-        for (let q = 0; q < p; q++) A[a][q] += g.XtX[a][q] - c * g.s[a] * g.s[q];
+        b[a] += g.wy[a] + w * g.s[a] * g.sy;
+        for (let q = 0; q < p; q++) A[a][q] += g.W[a][q] + w * g.s[a] * g.s[q];
       }
     }
     const L = cholesky(A);
@@ -176,46 +184,60 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
     const Ainv = cholInverse(L);
     const beta = Ainv.map((row) => row.reduce((acc, v, k) => acc + v * b[k], 0));
     let Q = 0;
+    // Σ over clusters of the squared cluster-mean residual (used at the σ² → 0 boundary)
+    let meanSS = 0;
     for (const g of S) {
-      const c = lambda / (1 + g.n * lambda);
-      let rs = 0;
-      let rr = 0;
-      for (const i of g.idx) {
+      const d = 1 / (1 + g.n * lambda);
+      const r = g.idx.map((i) => {
         let fit = 0;
         for (let a = 0; a < p; a++) fit += X[i][a] * beta[a];
-        const r = y[i] - fit;
-        rs += r;
-        rr += r * r;
-      }
-      Q += rr - c * rs * rs;
+        return y[i] - fit;
+      });
+      const rm = r.reduce((acc, v) => acc + v, 0) / g.n;
+      let within = 0;
+      for (const v of r) within += (v - rm) ** 2;
+      Q += within + d * g.n * rm * rm;
+      meanSS += rm * rm;
     }
     let logDetA = 0;
     for (let i = 0; i < p; i++) logDetA += 2 * Math.log(L[i][i]);
-    return { Ainv, beta, Q, logDetA, logDetV };
+    return { Ainv, beta, Q, logDetA, logDetV, meanSS };
   };
   const reml = (lambda: number) => {
     const s = stats(lambda);
-    if (!s) return -Infinity;
+    if (!s || !(s.Q > 0)) return -Infinity;
     const df = N - p;
     return -0.5 * (df * Math.log(s.Q / df) + s.logDetV + s.logDetA + df);
   };
 
-  // Maximize the profiled REML over λ = τ²/σ² ≥ 0
-  let bestL = 0;
-  let bestV = reml(0);
-  for (let e = -6; e <= 4; e += 0.25) {
-    const v = reml(Math.pow(10, e));
-    if (v > bestV) (bestV = v), (bestL = Math.pow(10, e));
+  // Maximize the profiled REML over λ = τ²/σ² ∈ [0, ∞): a grid in log λ,
+  // expanded upwards until the maximum is bracketed, then golden-section
+  // refinement. λ = 0 (τ² = 0) and λ → ∞ (σ² = 0) are both handled.
+  const LMAX = 1e15;
+  const grid: Array<[number, number]> = [[0, reml(0)]];
+  for (let e = -8; e <= 6; e += 0.25) grid.push([e, reml(10 ** e)]);
+  let top = 6;
+  while (top < Math.log10(LMAX) && grid[grid.length - 1][1] > grid[grid.length - 2][1] - 1e-12 * Math.abs(grid[grid.length - 1][1])) {
+    top += 0.5;
+    grid.push([top, reml(10 ** top)]);
   }
-  if (bestL > 0) {
-    let lo = Math.log10(bestL) - 0.3;
-    let hi = Math.log10(bestL) + 0.3;
+  let bi = 0;
+  grid.forEach(([, v], i) => {
+    if (v > grid[bi][1]) bi = i;
+  });
+  let bestL = bi === 0 ? 0 : 10 ** grid[bi][0];
+  let bestV = grid[bi][1];
+  let upperBoundary = false;
+  if (bi === grid.length - 1 && bi > 1) upperBoundary = true;
+  else if (bi > 0) {
+    let lo = bi > 1 ? grid[bi - 1][0] : grid[bi][0] - 2;
+    let hi = grid[bi + 1][0];
     const gr = (Math.sqrt(5) - 1) / 2;
     let c = hi - gr * (hi - lo);
     let d = lo + gr * (hi - lo);
     let fc = reml(10 ** c);
     let fd = reml(10 ** d);
-    for (let it = 0; it < 80; it++) {
+    for (let it = 0; it < 100 && hi - lo > 1e-12; it++) {
       if (fc > fd) {
         hi = d;
         d = c;
@@ -232,15 +254,24 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
     }
     const l = 10 ** ((lo + hi) / 2);
     const v = reml(l);
-    if (v > bestV) (bestV = v), (bestL = l);
-    if (bestL < 1e-6) bestL = 0;
+    if (v >= bestV) (bestV = v), (bestL = l);
+    if (bestL < 1e-7 && bestV <= grid[0][1] + 1e-9 * Math.max(1, Math.abs(grid[0][1]))) bestL = 0;
   }
+  if (upperBoundary) bestL = 10 ** grid[grid.length - 1][0];
   const fit = stats(bestL);
   if (!fit) throw new Error("The design is not estimable (some groups have no data).");
   const df = N - p;
-  const sigma2 = fit.Q / df;
-  const tau2 = bestL * sigma2;
-  const cov = fit.Ainv.map((r) => r.map((v) => v * sigma2));
+  let sigma2 = fit.Q / df;
+  let tau2 = bestL * sigma2;
+  let cov = fit.Ainv.map((r) => r.map((v) => v * sigma2));
+  if (upperBoundary) {
+    // σ² → 0: the replicates within each cluster are identical (up to rounding).
+    // The fit reduces to the cluster means; τ² is their residual mean square.
+    const dfc = Math.max(1, groups.length - p);
+    sigma2 = 0;
+    tau2 = fit.meanSS / dfc;
+    cov = fit.Ainv.map((r) => r.map((v) => (v * tau2) / bestL));
+  }
   const logLik = reml(bestL);
   const ll0 = reml(0);
   const chi2 = Math.max(0, 2 * (logLik - ll0));
@@ -257,10 +288,12 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
   };
   // Asymptotic covariance of θ from the numerical Hessian (or σ² alone at the boundary)
   let W: Matrix | null = null;
-  const boundary = bestL === 0;
+  const boundary = bestL === 0 || upperBoundary;
+  // Denominator df at a boundary: residual df (τ² = 0) or cluster-level df (σ² = 0)
+  const dfBoundary = upperBoundary ? Math.max(1, groups.length - p) : df;
   if (!boundary) {
     const th = [tau2, sigma2];
-    const h = th.map((v) => Math.max(1e-8, Math.abs(v) * 1e-3));
+    const h = th.map((v) => Math.abs(v) * 1e-3 || 1e-8);
     const f = (a: number, b: number) => llTheta(a, b);
     const H: Matrix = [
       [0, 0],
@@ -275,10 +308,10 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
   const quad = (c: number[], M: Matrix) => c.reduce((acc, ci, a) => acc + ci * M[a].reduce((s, v, b) => s + v * c[b], 0), 0);
   const satterthwaite = (c: number[]): number => {
     const v = quad(c, cov);
-    if (boundary || !W) return df;
+    if (boundary || !W) return dfBoundary;
     const th = [tau2, sigma2];
     const g = th.map((_, k) => {
-      const hk = Math.max(1e-8, Math.abs(th[k]) * 1e-4);
+      const hk = Math.abs(th[k]) * 1e-4 || 1e-8;
       const up = [...th];
       const dn = [...th];
       up[k] += hk;
@@ -290,7 +323,7 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
     });
     const denom = g[0] * (W![0][0] * g[0] + W![0][1] * g[1]) + g[1] * (W![1][0] * g[0] + W![1][1] * g[1]);
     const d = (2 * v * v) / denom;
-    return Number.isFinite(d) && d > 0 ? d : df;
+    return Number.isFinite(d) && d > 0 ? d : dfBoundary;
   };
 
   const contrast = (c: number[], alpha = 0.05): ContrastResult => {
@@ -325,7 +358,7 @@ export function fitRandomIntercept(y: number[], X: Matrix, cluster: Array<string
     if (q === 1) {
       const cm = L[0];
       dfd = satterthwaite(cm);
-    } else dfd = allBig && E > q ? (2 * E) / (E - q) : df;
+    } else dfd = allBig && E > q ? (2 * E) / (E - q) : dfBoundary;
     return { f, dfn: q, dfd, p: fSf(f, q, dfd) };
   };
 

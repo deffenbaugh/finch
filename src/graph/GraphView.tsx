@@ -13,17 +13,21 @@ import { kaplanMeier } from "../stats/survival";
 import type { SurvivalSubject } from "../stats/survival";
 import { sd as sdOf, sortedCopy, percentile } from "../stats/descriptive";
 import { hasCategoryAxis, letter } from "../lib/factory";
-import { dashArray, DEFAULT_BRACKET_STYLE, resolveStyle, type ResolvedStyle } from "../lib/styles";
+import { axisDefaults, dashArray, DEFAULT_BRACKET_STYLE, resolveStyle, type ResolvedStyle } from "../lib/styles";
 import { RichText, plainLength } from "./RichText";
-import { buildAxis, formatTick, valueLabel, type AxisMap } from "./scales";
+import { buildAxis, formatTick, isLogScale, valueLabel, type AxisMap } from "./scales";
+import { blandAltman, bubbleDiameter, bubbleRows, ecdfSteps, estimationStats, floatingExtent, type EstimationStats } from "./plotData";
+import { forestData, forestLabel, type ForestData } from "./forest";
+import { feColorMatrixValues, type VisionMode } from "./colorVision";
+import { scaleLinear } from "d3-scale";
 
 // ------------------------------------------------------------------ element references
 
 export type DatasetPart = "symbols" | "bar" | "error" | "line" | "fit" | "band" | "center";
 export type ElementRef =
   | { type: "dataset"; ds: number; part: DatasetPart }
-  | { type: "axis"; axis: "x" | "y" }
-  | { type: "axisTitle"; axis: "x" | "y" }
+  | { type: "axis"; axis: "x" | "y" | "y2" }
+  | { type: "axisTitle"; axis: "x" | "y" | "y2" }
   | { type: "title" }
   | { type: "legend" }
   | { type: "bracket"; id: string }
@@ -61,6 +65,8 @@ export interface GraphViewProps {
   onShapeChange?: (id: string, patch: Partial<GraphShape>) => void;
   /** Right-click on the graph: client position and the point in plot coordinates. */
   onContextMenu?: (clientX: number, clientY: number, plotX: number, plotY: number) => void;
+  /** Preview the graph as seen with a colour-vision deficiency, or in grayscale (editor only; never exported). */
+  vision?: VisionMode | null;
 }
 
 // ------------------------------------------------------------------ primitives
@@ -209,6 +215,42 @@ interface Group {
 const isFiniteNum = (v: number | null | undefined): v is number => v != null && Number.isFinite(v);
 const textW = (s: string, size: number, bold = false) => plainLength(s) * size * (bold ? 0.62 : 0.57);
 
+/** Break rich text into lines no wider than maxW (estimated), at spaces outside ^{…} / _{…} markup. */
+function wrapRich(text: string, maxW: number, size: number, bold = false): string[] {
+  const words: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth = Math.max(0, depth - 1);
+    if (ch === " " && depth === 0) {
+      words.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  words.push(cur);
+  const lines: string[] = [];
+  let line = "";
+  for (const w of words) {
+    const next = line ? `${line} ${w}` : w;
+    if (line && textW(next, size, bold) > maxW) {
+      lines.push(line);
+      line = w;
+    } else line = next;
+  }
+  if (line || !lines.length) lines.push(line);
+  return lines;
+}
+
+/**
+ * Value-space ends [bottom, top] of an error bar drawn in the given direction. For a bar below zero,
+ * "above" means away from zero (so the ends swap): the error bar always points outward from the bar.
+ */
+export function errorEnds(lo: number, hi: number, center: number, dir: "both" | "above" | "below", negBar: boolean): [number, number] {
+  const d = negBar && dir !== "both" ? (dir === "above" ? "below" : "above") : dir;
+  return [d === "above" ? center : lo, d === "below" ? center : hi];
+}
+
 /** [outward, inward] tick extents. */
 function tickExtent(fmt: AxisFormat, len: number): [number, number] {
   switch (fmt.tickDir) {
@@ -224,6 +266,12 @@ function tickExtent(fmt: AxisFormat, len: number): [number, number] {
 }
 
 // ------------------------------------------------------------------ main component
+
+/** The 95% prediction band of a fitted curve, when the analysis provides one (`predBand` on the curve). */
+function predBandOf(c: ResultSheet["curves"][number]): ((x: number) => [number, number]) | undefined {
+  const pb = (c as { predBand?: unknown }).predBand;
+  return typeof pb === "function" ? (pb as (x: number) => [number, number]) : undefined;
+}
 
 const HEAT_STOPS: Record<string, string[]> = {
   viridis: ["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"],
@@ -267,10 +315,39 @@ function corrTable(t: DataTable): DataTable {
   };
 }
 
+type DrawPreview = { x1: number; y1: number; x2: number; y2: number };
+interface BuildContext {
+  /** The table as drawn (a correlation matrix becomes a grid of r values). */
+  t: DataTable;
+  svgRef: React.MutableRefObject<SVGSVGElement | null>;
+  drawPreview: DrawPreview | null;
+  setDrawPreview: (p: DrawPreview | null) => void;
+}
+
 export function GraphView(props: GraphViewProps) {
+  const isCorr = props.graph.kind === "corrmatrix";
+  const t = React.useMemo(() => (isCorr ? corrTable(props.table) : props.table), [isCorr, props.table]);
+  const svgRef = React.useRef<SVGSVGElement | null>(null);
+  const [drawPreview, setDrawPreview] = React.useState<DrawPreview | null>(null);
+  return buildGraph(props, { t, svgRef, drawPreview, setDrawPreview }).node;
+}
+
+/** Size of the rendered graph (in points), exactly as drawn; used by layouts to keep the aspect ratio. */
+const GRAPH_SUMMARY = { allowMissingN: true };
+
+export function graphOuterSize(graph: GraphSpec, table?: DataTable, results: ResultSheet[] = []): { w: number; h: number } {
+  const f = graph.format;
+  if (!table) return { w: f.width + f.fontSize * 6 + 40, h: f.height + f.fontSize * 5 + 30 };
+  const t = graph.kind === "corrmatrix" ? corrTable(table) : table;
+  const r = buildGraph({ graph, table, results }, { t, svgRef: { current: null }, drawPreview: null, setDrawPreview: () => {} });
+  return { w: r.W, h: r.H };
+}
+
+/** Lay out and draw a graph: returns the SVG element and its size in points. */
+function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.ReactElement; W: number; H: number } {
   const { graph, results, interactive, idSuffix = "", selected } = props;
   const isCorr = graph.kind === "corrmatrix";
-  const t = React.useMemo(() => (isCorr ? corrTable(props.table) : props.table), [isCorr, props.table]);
+  const { t, svgRef, drawPreview, setDrawPreview } = ctx;
   const f = graph.format;
   const fs = f.fontSize;
   const ff = f.fontFamily;
@@ -282,12 +359,13 @@ export function GraphView(props: GraphViewProps) {
   const isHeat = kind === "heatmap";
   const isPie = kind === "pie" || kind === "donut";
   const isNestedPlot = kind === "nestedScatter" || kind === "superplot";
+  const isEstimation = kind === "estimation";
+  const isFloat = kind === "floatingBar";
+  const isForest = kind === "forest";
   const isCategory = hasCategoryAxis(kind);
   const grouped = isCategory && !stacked && !isHeat && (t.kind === "grouped" || kind === "contingencyBar");
   const gid = `${graph.id}${idSuffix}`;
   const clipId = `clip-${gid}`;
-  const svgRef = React.useRef<SVGSVGElement | null>(null);
-  const [drawPreview, setDrawPreview] = React.useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
   const styles = new Map<number, ResolvedStyle>();
   const st = (ds: number): ResolvedStyle => {
@@ -347,8 +425,28 @@ export function GraphView(props: GraphViewProps) {
   // smallest positive values too, so a log axis can start sensibly when some values are ≤ 0
   let yPos = Infinity;
   let xPos = Infinity;
-  const extendY = (...v: number[]) => v.forEach((x) => isFiniteNum(x) && ((yLo = Math.min(yLo, x)), (yHi = Math.max(yHi, x)), x > 0 && (yPos = Math.min(yPos, x))));
-  const extendX = (...v: number[]) => v.forEach((x) => isFiniteNum(x) && ((xLo = Math.min(xLo, x)), (xHi = Math.max(xHi, x)), x > 0 && (xPos = Math.min(xPos, x))));
+  // On a log axis values ≤ 0 cannot be drawn: they are left out of the graph and do not affect the range
+  // (unless the axis is set to draw them at its low end instead)
+  const yLogAxis = !isPie && !isHeat && !isForest && isLogScale(f.yAxis.scale);
+  const xLogAxis = !isPie && !isCategory && isLogScale(f.xAxis.scale);
+  const yClipLow = yLogAxis && f.yAxis.logNonPositive === "clip";
+  const xClipLow = xLogAxis && f.xAxis.logNonPositive === "clip";
+  const okY = (v: number | null | undefined): v is number => isFiniteNum(v) && (!yLogAxis || v > 0 || yClipLow);
+  const okX = (v: number | null | undefined): v is number => isFiniteNum(v) && (!xLogAxis || v > 0 || xClipLow);
+  const okPt = (p: { x: number; y: number }) => okX(p.x) && okY(p.y);
+  const okYL = okY;
+  const extendY = (...v: number[]) => v.forEach((x) => okY(x) && (!yLogAxis || x > 0) && ((yLo = Math.min(yLo, x)), (yHi = Math.max(yHi, x)), x > 0 && (yPos = Math.min(yPos, x))));
+  const extendX = (...v: number[]) => v.forEach((x) => okX(x) && (!xLogAxis || x > 0) && ((xLo = Math.min(xLo, x)), (xHi = Math.max(xHi, x)), x > 0 && (xPos = Math.min(xPos, x))));
+  // Right-hand Y axis (XY graphs): data sets set to "right" have their own range
+  const y2F: AxisFormat = { ...axisDefaults(""), ...(f.y2Axis ?? {}) };
+  const isRight = (ds: number) => kind === "xy" && st(ds).rightAxis;
+  const y2LogAxis = isLogScale(y2F.scale);
+  const y2ClipLow = y2LogAxis && y2F.logNonPositive === "clip";
+  let y2Lo = Infinity;
+  let y2Hi = -Infinity;
+  let y2Pos = Infinity;
+  const okY2 = (v: number | null | undefined): v is number => isFiniteNum(v) && (!y2LogAxis || v > 0 || y2ClipLow);
+  const extendY2 = (...v: number[]) => v.forEach((x) => okY2(x) && (!y2LogAxis || x > 0) && ((y2Lo = Math.min(y2Lo, x)), (y2Hi = Math.max(y2Hi, x)), x > 0 && (y2Pos = Math.min(y2Pos, x))));
 
   type ProtoGroup = Omit<Group, "x" | "width"> & { outer: number; inner: number };
   const proto: ProtoGroup[] = [];
@@ -356,6 +454,8 @@ export function GraphView(props: GraphViewProps) {
   let innerCount = 1;
   const outerLabels: string[] = [];
   const stackRange = new Map<string, [number, number]>();
+  /** A 100% stacked graph cannot show negative values: they are left out with a note on the graph. */
+  let stackNegativesDropped = false;
   const heat: number[][] = [];
   let heatLo = Infinity;
   let heatHi = -Infinity;
@@ -364,17 +464,28 @@ export function GraphView(props: GraphViewProps) {
       outerCount = nRows;
       for (let r = 0; r < nRows; r++) {
         outerLabels.push(t.rowTitles[r] || `Row ${r + 1}`);
-        const sums = t.datasets.map((_, ds) => summarize(t, ds, r));
+        const sums = t.datasets.map((_, ds) => summarize(t, ds, r, GRAPH_SUMMARY));
         const total = sums.reduce((a, s) => a + (s && s.mean > 0 ? s.mean : 0), 0);
-        const k = kind === "stacked100" && total > 0 ? 100 / total : 1;
-        let cum = 0;
+        const pct = kind === "stacked100";
+        const k = pct && total > 0 ? 100 / total : 1;
+        // diverging stacks: positive values stack up from zero, negative values stack down from zero
+        let up = 0;
+        let down = 0;
         sums.forEach((s, ds) => {
-          const v = s && s.mean > 0 ? s.mean : 0;
-          stackRange.set(`${r}:${ds}`, [cum * k, (cum + v) * k]);
-          cum += v;
+          const v = s && Number.isFinite(s.mean) ? s.mean : 0;
+          if (v >= 0) {
+            stackRange.set(`${r}:${ds}`, [up * k, (up + v) * k]);
+            up += v;
+          } else if (pct) {
+            stackNegativesDropped = true;
+            stackRange.set(`${r}:${ds}`, [0, 0]);
+          } else {
+            stackRange.set(`${r}:${ds}`, [(down + v) * k, down * k]);
+            down += v;
+          }
           proto.push({ key: `${r}:${ds}`, label: t.datasets[ds].title, ds, values: [], summary: s, outer: r, inner: 0 });
         });
-        extendY(0, cum * k);
+        extendY(0, up * k, down * k);
       }
       [...t.datasets.keys()].reverse().forEach((ds) => legend.push({ ds, label: dsLabel(ds), kind: "bar" }));
     } else if (isHeat) {
@@ -383,7 +494,7 @@ export function GraphView(props: GraphViewProps) {
       for (let r = 0; r < nRows; r++) {
         heat.push(
           t.datasets.map((_, ds) => {
-            const v = summarize(t, ds, r)?.mean ?? NaN;
+            const v = summarize(t, ds, r, GRAPH_SUMMARY)?.mean ?? NaN;
             if (Number.isFinite(v)) (heatLo = Math.min(heatLo, v)), (heatHi = Math.max(heatHi, v));
             return v;
           }),
@@ -409,15 +520,16 @@ export function GraphView(props: GraphViewProps) {
       for (let r = 0; r < nRows; r++) {
         outerLabels.push(t.rowTitles[r] || `Row ${r + 1}`);
         t.datasets.forEach((_, ds) => {
-          const s = summarize(t, ds, r);
+          const s = summarize(t, ds, r, GRAPH_SUMMARY);
           proto.push({ key: `${r}:${ds}`, label: t.datasets[ds].title, ds, values: s?.values ?? [], summary: s, outer: r, inner: ds });
         });
       }
       t.datasets.forEach((_, ds) => legend.push({ ds, label: dsLabel(ds), kind: kind === "bar" || kind === "box" || kind === "violin" ? "bar" : "symbol" }));
     } else {
-      outerCount = t.datasets.length;
+      outerCount = isEstimation ? Math.min(2, t.datasets.length) : t.datasets.length;
       t.datasets.forEach((d, ds) => {
-        const s = summaryMode ? summarize(t, ds, 0) : summarize(t, ds, null);
+        if (ds >= outerCount) return;
+        const s = summaryMode ? summarize(t, ds, 0, GRAPH_SUMMARY) : summarize(t, ds, null, GRAPH_SUMMARY);
         outerLabels.push(st(ds).legendLabel ?? (d.title || letter(ds)));
         proto.push({ key: String(ds), label: d.title || letter(ds), ds, values: s?.values ?? [], summary: s, outer: ds, inner: 0, rowValues: columnValues(t, ds) });
       });
@@ -427,44 +539,78 @@ export function GraphView(props: GraphViewProps) {
       const e = errorExtent(g.summary, f.errorBar);
       const s = st(g.ds);
       if (kind === "bar" || kind === "contingencyBar" || kind === "scatter") extendY(e.center, e.lo, e.hi);
-      if (kind === "box" || kind === "violin" || s.showSymbols || kind === "beforeAfter" || kind === "scatter") g.values.forEach((v) => extendY(v));
+      if (isFloat) {
+        const fe = floatingExtent(g.summary, f.floatMode ?? "range");
+        if (fe) extendY(fe.lo, fe.hi);
+      }
+      // superplots and nested scatter plots always draw every value and the subject means
+      if (kind === "box" || kind === "violin" || s.showSymbols || kind === "beforeAfter" || kind === "scatter" || isNestedPlot || isEstimation) g.values.forEach((v) => extendY(v));
+      if (isNestedPlot) {
+        const means = nestedSubjects(t, g.ds).map((sj) => sj.values.reduce((a, v) => a + v, 0) / sj.values.length);
+        extendY(...means);
+        if (f.errorBar !== "none" && means.length > 1) {
+          const ne = errorExtent(summaryFromValues(means), f.errorBar);
+          const gm = means.reduce((a, v) => a + v, 0) / means.length;
+          extendY(gm - (ne.center - ne.lo), gm + (ne.hi - ne.center), ne.lo, ne.hi);
+        }
+      }
       if (kind === "violin" && g.values.length > 1) {
         const lo = g.values.reduce((a, b) => Math.min(a, b), Infinity);
         const hi = g.values.reduce((a, b) => Math.max(a, b), -Infinity);
         const pad = (hi - lo) * 0.15 || 1;
         extendY(lo - pad, hi + pad);
       }
-      if (g.summary.fromSummary) extendY(e.lo, e.hi, e.center);
+      if (g.summary.fromSummary && !isFloat) extendY(e.lo, e.hi, e.center);
     }
+  }
+  // Estimation plot: mean difference B − A with its 95% CI, on a floating axis whose zero is A's mean
+  let est: EstimationStats | null = null;
+  if (isEstimation && proto.length >= 2) {
+    est = estimationStats(proto[0].values.filter(okY), proto[1].values.filter(okY));
+    if (est) extendY(est.meanA, est.meanB, est.meanA + est.lower, est.meanA + est.upper);
   }
 
   // XY data
-  type XYSeries = { ds: number; points: Array<{ x: number; y: number }>; means: Array<{ x: number; y: number; lo: number; hi: number }> };
+  type XYSeries = { ds: number; right: boolean; points: Array<{ x: number; y: number }>; means: Array<{ x: number; y: number; lo: number; hi: number; xe: number }> };
   const xySeries: XYSeries[] = [];
   const curves = results.flatMap((r) => r.curves);
+  /** XY graphs: a data set holding the ± X error of each row (it is not plotted itself). */
+  const xErrDs = kind === "xy" && f.xErrorDs != null && f.xErrorDs >= 0 && f.xErrorDs < t.datasets.length ? f.xErrorDs : null;
   if (kind === "xy") {
     t.datasets.forEach((_, ds) => {
-      const pts = xyPoints(t, ds).map((p) => ({ x: p.x, y: p.y }));
+      if (ds === xErrDs) return;
+      const right = isRight(ds);
+      const okYd = right ? okY2 : okY;
+      const extY = right ? extendY2 : extendY;
+      const pts = xyPoints(t, ds).map((p) => ({ x: p.x, y: p.y })).filter((p) => okX(p.x) && okYd(p.y));
       const means: XYSeries["means"] = [];
       for (let r = 0; r < nRows; r++) {
         const x = t.x[r];
         if (!isFiniteNum(x) || t.excluded.includes(`-1:0:${r}`)) continue;
-        const s = summarize(t, ds, r);
+        const s = summarize(t, ds, r, GRAPH_SUMMARY);
         if (!s) continue;
         const e = errorExtent(s, f.errorBar);
-        means.push({ x, y: e.center, lo: e.lo, hi: e.hi });
+        if (!okX(x) || !okYd(e.center)) continue;
+        const xe = xErrDs != null ? Math.abs(summarize(t, xErrDs, r, GRAPH_SUMMARY)?.mean ?? NaN) : NaN;
+        means.push({ x, y: e.center, lo: e.lo, hi: e.hi, xe: Number.isFinite(xe) ? xe : 0 });
       }
       if (!pts.length && !means.length) return;
-      xySeries.push({ ds, points: summaryMode ? means.map((m) => ({ x: m.x, y: m.y })) : pts, means });
+      xySeries.push({ ds, right, points: summaryMode ? means.map((m) => ({ x: m.x, y: m.y })) : pts, means });
       const s = st(ds);
       legend.push({ ds, label: dsLabel(ds), kind: s.lineShow ? (s.showSymbols ? "symline" : "line") : "symbol" });
-      pts.forEach((p) => (extendX(p.x), f.errorBar === "none" && extendY(p.y)));
-      means.forEach((m) => (extendX(m.x), extendY(m.y, m.lo, m.hi)));
+      pts.forEach((p) => (extendX(p.x), f.errorBar === "none" && extY(p.y)));
+      means.forEach((m) => (extendX(m.x, m.x - m.xe, m.x + m.xe), extY(m.y, m.lo, m.hi)));
     });
     curves.forEach((c) => {
-      if (c.ds >= t.datasets.length || !st(c.ds).fitShow) return;
+      if (c.ds >= t.datasets.length || c.ds === xErrDs || !st(c.ds).fitShow) return;
       const n = 40;
-      for (let i = 0; i <= n; i++) extendY(c.predict(c.xMin + ((c.xMax - c.xMin) * i) / n));
+      const extY = isRight(c.ds) ? extendY2 : extendY;
+      const pb = predBandOf(c);
+      for (let i = 0; i <= n; i++) {
+        const x = c.xMin + ((c.xMax - c.xMin) * i) / n;
+        extY(c.predict(x));
+        if (pb && st(c.ds).predShow) extY(...pb(x).filter(Number.isFinite));
+      }
     });
   }
 
@@ -533,7 +679,7 @@ export function GraphView(props: GraphViewProps) {
       if (v.length < 3) return;
       const mu = meanOf(v);
       const sdv = sdOf(v);
-      const pts = qqPoints(v).map((q) => ({ x: mu + q.theoretical * sdv, y: q.sample }));
+      const pts = qqPoints(v).map((q) => ({ x: mu + q.theoretical * sdv, y: q.sample })).filter(okPt);
       pts.forEach((q) => (extendX(q.x), extendY(q.y)));
       qqSeries.push({ ds, pts });
       legend.push({ ds, label: dsLabel(ds), kind: "symbol" });
@@ -552,6 +698,7 @@ export function GraphView(props: GraphViewProps) {
     for (const r of multipleTTestRows(t, 0, 1)) {
       if (!Number.isFinite(r.p) || !Number.isFinite(r.diff)) continue;
       const y = -Math.log10(Math.max(r.p, 1e-300));
+      if (!okX(r.diff) || !okY(y)) continue;
       const sig = r.p < volcanoP && Math.abs(r.diff) >= volcanoDiff;
       volcano.push({ x: r.diff, y, label: r.label, dir: sig ? (r.diff > 0 ? 1 : -1) : 0 });
       extendX(r.diff);
@@ -571,7 +718,7 @@ export function GraphView(props: GraphViewProps) {
     if (c0.length && c1.length) {
       const r = rocCurve(c0, c1);
       const pts = [{ x: 0, y: 0 }, ...r.points.map((q) => ({ x: 100 * (1 - q.specificity), y: 100 * q.sensitivity })), { x: 100, y: 100 }].sort((a, b) => a.x - b.x || a.y - b.y);
-      roc = { pts, auc: r.auc };
+      roc = { pts: pts.filter(okPt), auc: r.auc };
       legend.push({ ds: 1, label: dsLabel(1), kind: "line" });
     }
     extendX(0, 100);
@@ -583,9 +730,9 @@ export function GraphView(props: GraphViewProps) {
     for (const c of curvesR) {
       if (c.ds >= t.datasets.length) continue;
       const raw = summaryMode
-        ? Array.from({ length: nRows }, (_, r) => ({ x: t.x[r], y: summarize(t, c.ds, r)?.mean ?? NaN })).filter((p) => isFiniteNum(p.x) && Number.isFinite(p.y)) as Array<{ x: number; y: number }>
+        ? Array.from({ length: nRows }, (_, r) => ({ x: t.x[r], y: summarize(t, c.ds, r, GRAPH_SUMMARY)?.mean ?? NaN })).filter((p) => isFiniteNum(p.x) && Number.isFinite(p.y)) as Array<{ x: number; y: number }>
         : xyPoints(t, c.ds);
-      const pts = raw.map((p) => ({ x: p.x, y: p.y - c.predict(p.x) })).filter((p) => Number.isFinite(p.y));
+      const pts = raw.map((p) => ({ x: p.x, y: p.y - c.predict(p.x) })).filter((p) => Number.isFinite(p.y) && okPt(p));
       if (!pts.length || resid.some((r) => r.ds === c.ds)) continue;
       resid.push({ ds: c.ds, pts });
       pts.forEach((p) => (extendX(p.x), extendY(p.y)));
@@ -597,7 +744,7 @@ export function GraphView(props: GraphViewProps) {
   if (isPie) {
     const cm = t.kind === "contingency" ? contingencyMatrix(t) : null;
     t.datasets.forEach((_, ds) => {
-      const v = cm ? cm.reduce((a, row) => a + (row[ds] ?? 0), 0) : summarize(t, ds, summaryMode ? 0 : null)?.mean ?? NaN;
+      const v = cm ? cm.reduce((a, row) => a + (row[ds] ?? 0), 0) : summarize(t, ds, summaryMode ? 0 : null, GRAPH_SUMMARY)?.mean ?? NaN;
       if (Number.isFinite(v) && v > 0) {
         pieSlices.push({ ds, value: v });
         legend.push({ ds, label: dsLabel(ds), kind: "bar" });
@@ -605,6 +752,53 @@ export function GraphView(props: GraphViewProps) {
     });
     extendX(0, 1);
     extendY(0, 1);
+  }
+
+  // Bubble plot (multiple-variables table): X, Y, size and optional color variables
+  const nVars = t.datasets.length;
+  const varIdx = (v: number | null | undefined, def: number) => (v != null && v >= 0 && v < nVars ? v : Math.min(def, Math.max(0, nVars - 1)));
+  let bubbles: { rows: ReturnType<typeof bubbleRows>; maxAbs: number; cLo: number; cHi: number; colorVar: number | null; sizeVar: number } | null = null;
+  if (kind === "bubble" && nVars >= 1) {
+    const vx = varIdx(f.bubbleX, 0);
+    const vy = varIdx(f.bubbleY, 1);
+    const vs = varIdx(f.bubbleSize, 2);
+    const vc = f.bubbleColor != null && f.bubbleColor >= 0 && f.bubbleColor < nVars ? f.bubbleColor : null;
+    const rows = bubbleRows(columnValues(t, vx), columnValues(t, vy), columnValues(t, vs), vc != null ? columnValues(t, vc) : null).filter((b) => okX(b.x) && okY(b.y));
+    const cs = rows.map((b) => b.color ?? NaN).filter(Number.isFinite);
+    bubbles = { rows, maxAbs: Math.max(0, ...rows.map((b) => Math.abs(b.size))), cLo: cs.length ? Math.min(...cs) : 0, cHi: cs.length ? Math.max(...cs) : 1, colorVar: vc, sizeVar: vs };
+    rows.forEach((b) => (extendX(b.x), extendY(b.y)));
+  }
+
+  // Bland-Altman: difference (B − A) against the mean of each pair, with bias and 95% limits of agreement
+  const ba = kind === "blandAltman" && t.datasets.length >= 2 ? blandAltman(columnValues(t, 0), columnValues(t, 1)) : null;
+  if (ba) {
+    ba.points.forEach((p) => okX(p.mean) && okY(p.diff) && (extendX(p.mean), extendY(p.diff)));
+    extendY(ba.bias, ba.lower, ba.upper);
+    if (!yLogAxis) extendY(0);
+  }
+
+  // Cumulative distribution (empirical CDF) of each data set
+  const ecdfK = f.ecdfScale === "fraction" ? 1 : 100;
+  const ecdf: Array<{ ds: number; steps: Array<{ x: number; p: number }> }> = [];
+  if (kind === "ecdf") {
+    t.datasets.forEach((_, ds) => {
+      const steps = ecdfSteps(clean(columnValues(t, ds)).filter(okX)).map((q) => ({ x: q.x, p: q.p * ecdfK }));
+      if (!steps.length) return;
+      ecdf.push({ ds, steps });
+      legend.push({ ds, label: dsLabel(ds), kind: st(ds).showSymbols ? "symline" : "line" });
+      extendX(steps[0].x, steps[steps.length - 1].x);
+    });
+    extendY(0, ecdfK);
+  }
+
+  // Forest plot: an estimate with its CI per row (from an analysis result, or from the table)
+  const forest: ForestData | null = isForest ? forestData(props.table, results) : null;
+  const forestRows = forest?.rows.filter((r) => okX(r.estimate)) ?? [];
+  const forestNull = f.forestNull ?? forest?.nullValue ?? (forest?.ratio ? 1 : 0);
+  if (isForest) {
+    forestRows.forEach((r) => extendX(r.estimate, r.lower, r.upper));
+    extendX(forestNull);
+    extendY(0, Math.max(1, forestRows.length));
   }
 
   // ------------------------------------------------ scales and margins
@@ -615,20 +809,33 @@ export function GraphView(props: GraphViewProps) {
   const xF = isPie ? { ...f.xAxis, show: false, title: "", refLines: [] } : f.xAxis;
   const plotW = f.width;
   const plotH = f.height;
-  const includeZero = kind === "bar" || kind === "contingencyBar" || stacked || kind === "histogram" || kind === "volcano";
+  const includeZero = kind === "bar" || kind === "contingencyBar" || stacked || kind === "histogram" || kind === "volcano" || kind === "ecdf";
   const levels = Math.min(bracketList.length, 6);
   const headroom = bracketList.length ? Math.min(0.9, (bsBase.gap + levels * bsBase.spacing + fs * 0.4) / plotH) : 0;
   const heatRows = Math.max(1, nRows);
+  const forestN = Math.max(1, forestRows.length);
   const yA: AxisMap = isHeat
     ? { map: (v: number) => (v / heatRows) * plotH, domain: [heatRows, 0], major: Array.from({ length: nRows }, (_, r) => r + 0.5), minor: [], log: false }
-    : buildAxis(yF, yLo, yHi, plotH, true, {
+    : isForest
+      ? { map: (v: number) => (v / forestN) * plotH, domain: [forestN, 0], major: forestRows.map((_, r) => r + 0.5), minor: [], log: false }
+      : buildAxis(yF, yLo, yHi, plotH, true, {
     includeZero,
-    headroom,
+    // brackets sit above the data: on a reversed axis the top of the plot is the low end of the range
+    ...(yF.reverse ? { headroomLow: headroom } : { headroom }),
     pad: (includeZero && kind !== "volcano") || kind === "km" || kind === "roc" ? 0 : 0.04,
     tickCount: Math.max(3, Math.round(plotH / 40)),
     minPositive: yPos,
   });
+  // right-hand Y axis: only when a data set is plotted against it
+  const hasY2 = kind === "xy" && xySeries.some((sr) => sr.right);
+  const y2A: AxisMap | null = hasY2 ? buildAxis(y2F, y2Lo, y2Hi, plotH, true, { pad: 0.04, tickCount: Math.max(3, Math.round(plotH / 40)), minPositive: y2Pos }) : null;
+  const y2Px = (v: number) => {
+    const p = y2A ? y2A.map(v) : NaN;
+    return Number.isFinite(p) ? p : plotH;
+  };
   const xA: AxisMap | null = isCategory ? null : buildAxis(xF, xLo, xHi, plotW, false, { includeZero: kind === "km", pad: kind === "km" || kind === "roc" ? 0 : 0.03, tickCount: Math.max(3, Math.round(plotW / 55)), minPositive: xPos });
+  /** Y pixel for a data set's value (its own axis: left or right). */
+  const yPxDs = (ds: number) => (hasY2 && isRight(ds) ? y2Px : yPx);
   const yPx = (v: number) => {
     const p = yA.map(v);
     return Number.isFinite(p) ? p : plotH;
@@ -643,9 +850,20 @@ export function GraphView(props: GraphViewProps) {
     const p = yPx(v);
     return p >= -0.5 && p <= plotH + 0.5;
   });
-  const yLabels = isHeat ? yTickVals.map((v) => t.rowTitles[Math.floor(v)] || `Row ${Math.floor(v) + 1}`) : yTickVals.map((v) => formatTick(v, yF, yA.major));
+  // axes whose values are already percentages (0–100) must not be multiplied by 100 by the percent format
+  const yPercentAxis = (kind === "km" && f.kmPercent) || kind === "stacked100" || kind === "roc" || (kind === "histogram" && f.histRelative === "percent");
+  const xPercentAxis = kind === "roc";
+  const yPercentAxis2 = yPercentAxis || (kind === "ecdf" && ecdfK === 100);
+  const yLabels = isHeat
+    ? yTickVals.map((v) => t.rowTitles[Math.floor(v)] || `Row ${Math.floor(v) + 1}`)
+    : isForest
+      ? yTickVals.map((v) => forestRows[Math.floor(v)]?.label ?? "")
+      : yTickVals.map((v) => formatTick(v, yF, yA.major, { percentAxis: yPercentAxis2 }));
+  // right-hand Y axis labels
+  const y2TickVals = y2A ? y2A.major.filter((v) => y2Px(v) >= -0.5 && y2Px(v) <= plotH + 0.5) : [];
+  const y2Labels = y2A ? y2TickVals.map((v) => formatTick(v, y2F, y2A.major)) : [];
   const xTickVals = xA ? xA.major.filter((v) => xPx(v) >= -0.5 && xPx(v) <= plotW + 0.5) : [];
-  const xLabelTexts = isCategory ? outerLabels : xTickVals.map((v) => formatTick(v, xF, xA!.major));
+  const xLabelTexts = isCategory ? outerLabels : xTickVals.map((v) => formatTick(v, xF, xA!.major, { percentAxis: xPercentAxis }));
 
   const off = f.frame === "offset" ? f.axisOffset : 0;
   const [yOut] = tickExtent(yF, yF.tickLength);
@@ -655,22 +873,13 @@ export function GraphView(props: GraphViewProps) {
   const maxYLabel = yShow && yF.showLabels ? Math.max(0, ...yLabels.map((l) => textW(l, yLabelFs, yF.labelBold))) : 0;
   const maxXLabel = xShow && xF.showLabels ? Math.max(0, ...xLabelTexts.map((l) => textW(l, xLabelFs, xF.labelBold))) : 0;
   // Category labels that would collide are tilted automatically (unless the user chose an angle)
-  const catBand = plotW / Math.max(1, outerCount);
+  // an estimation plot keeps room on the right for the floating difference axis
+  const catW = isEstimation ? plotW * 0.62 : plotW;
+  const catBand = catW / Math.max(1, outerCount);
   const autoTilt = isCategory && !(xF.labelAngle > 0) && xF.showLabels && xLabelTexts.some((l) => textW(l, xLabelFs, xF.labelBold) > catBand * 0.92);
   const angle = autoTilt ? 45 : Math.max(0, Math.min(90, xF.labelAngle || 0));
   const rad = (angle * Math.PI) / 180;
   const xLabelExtent = xShow && xF.showLabels ? (angle === 0 ? xLabelFs * 1.05 : maxXLabel * Math.sin(rad) + xLabelFs * Math.cos(rad) * 0.9 + 2) : 0;
-
-  // Legend geometry
-  const legendPos = f.showLegend ? f.legendPosition : "none";
-  const showLegend = legendPos !== "none" && legend.length > 0 && !(isCategory && !grouped && !stacked);
-  const lfs = f.legendFontSize ?? fs;
-  const swatchW = lfs * 1.7;
-  const legendItemW = legend.map((l) => swatchW + lfs * 0.5 + textW(l.label, lfs));
-  const horizontalLegend = legendPos === "top" || legendPos === "bottom";
-  const legendPad = f.legendFrame ? 5 : 0;
-  const legendW = !showLegend ? 0 : horizontalLegend ? legendItemW.reduce((a, b) => a + b + lfs, -lfs) + 2 * legendPad : Math.max(...legendItemW) + 2 * legendPad;
-  const legendH = !showLegend ? 0 : horizontalLegend ? lfs * 1.45 + 2 * legendPad : legend.length * lfs * 1.45 + 2 * legendPad;
 
   // KM number-at-risk table
   const atRisk = kind === "km" && f.kmAtRisk && kmSeries.length > 0 && !!xA;
@@ -680,15 +889,63 @@ export function GraphView(props: GraphViewProps) {
   const atRiskLabelW = atRisk ? Math.max(...kmSeries.map((s) => textW(dsLabel(s.ds), fs * 0.9))) + atRiskCountW + 12 : 0;
 
   const titleFs = f.titleFontSize ?? fs * 1.25;
-  const titleH = f.title ? titleFs * 1.6 : 0;
+  let titleH = f.title ? titleFs * 1.6 : 0;
   const yTitleSpace = yF.title ? yTitleFs * 1.35 : 0;
   const xTitleSpace = xF.title ? xTitleFs * 1.5 : 0;
   const leftAxis = (yShow ? off + yOut + (yF.showLabels ? 4 + maxYLabel : 0) : 0) + yTitleSpace + 8;
   const bottomAxis = (xShow ? off + xOut + (xF.showLabels ? 4 + xLabelExtent : 0) : 0) + xTitleSpace + 6;
+
+  // Legend geometry. A tall legend beside the graph wraps into several columns.
+  const legendPos = f.showLegend ? f.legendPosition : "none";
+  const showLegend = legendPos !== "none" && legend.length > 0 && !(isCategory && !grouped && !stacked);
+  const lfs = f.legendFontSize ?? fs;
+  const swatchW = lfs * 1.7;
+  const legendItemW = legend.map((l) => swatchW + lfs * 0.5 + textW(l.label, lfs));
+  const horizontalLegend = legendPos === "top" || legendPos === "bottom";
+  const legendPad = f.legendFrame ? 5 : 0;
+  const legendRowH = lfs * 1.45;
+  const legendRows = horizontalLegend ? 1 : legendPos === "right" ? Math.max(1, Math.min(legend.length, Math.floor((Math.max(plotH, 40) + bottomAxis - 2 * legendPad) / legendRowH))) : legend.length;
+  const legendCols = horizontalLegend ? 1 : Math.ceil(legend.length / Math.max(1, legendRows));
+  const legendColW = Array.from({ length: legendCols }, (_, c) => Math.max(0, ...legendItemW.slice(c * legendRows, (c + 1) * legendRows)));
+  const legendColX = legendColW.map((_, c) => legendPad + legendColW.slice(0, c).reduce((a, w) => a + w + lfs, 0));
+  const legendW = !showLegend ? 0 : horizontalLegend ? legendItemW.reduce((a, b) => a + b + lfs, -lfs) + 2 * legendPad : legendColW.reduce((a, w) => a + w + lfs, -lfs) + 2 * legendPad;
+  const legendH = !showLegend ? 0 : horizontalLegend ? legendRowH + 2 * legendPad : Math.min(legend.length, legendRows) * legendRowH + 2 * legendPad;
+  // room above the plot for a warning line (negative values left out of a 100% stacked graph)
+  const noteH = stackNegativesDropped ? fs * 1.2 : 0;
+  // Things drawn right of the plot: the right-hand Y axis, an estimation plot's difference axis, a forest plot's values
+  const y2LabelFs = y2F.labelFontSize ?? fs;
+  const y2TitleFs = y2F.titleFontSize ?? fs * 1.05;
+  const [y2Out] = tickExtent(y2F, y2F.tickLength);
+  const maxY2Label = y2A && y2F.showLabels ? Math.max(0, ...y2Labels.map((l) => textW(l, y2LabelFs, y2F.labelBold))) : 0;
+  const y2W = y2A && y2F.show ? off + y2Out + (y2F.showLabels ? 4 + maxY2Label : 0) + (y2F.title ? y2TitleFs * 1.35 : 0) + 4 : 0;
+  // estimation plot: ticks of the difference axis (0 is at group A's mean), kept inside the Y range
+  const estTicks: number[] = [];
+  if (est) {
+    const lo = Math.min(0, est.lower, est.diff);
+    const hi = Math.max(0, est.upper, est.diff);
+    const [d0, d1] = [Math.min(...yA.domain), Math.max(...yA.domain)];
+    const ticks = scaleLinear().domain([lo, hi]).nice(4).ticks(4);
+    estTicks.push(...ticks.filter((d) => est!.meanA + d >= d0 - 1e-9 * Math.abs(d0 || 1) && est!.meanA + d <= d1 + 1e-9 * Math.abs(d1 || 1)));
+  }
+  const estLabels = estTicks.map((d) => formatTick(d, { ...yF, scale: "linear", numberFormat: yF.numberFormat === "date" ? "auto" : yF.numberFormat }, estTicks));
+  const estTitle = "Mean difference";
+  const estW = est ? 9 + Math.max(0, ...estLabels.map((l) => textW(l, yLabelFs))) + yTitleFs * 1.4 : 0;
+  const forestFs = fs * 0.85;
+  const forestTexts = isForest && f.forestShowValues !== false ? forestRows.map((r) => forestLabel(r)) : [];
+  const forestW = forestTexts.length ? 10 + Math.max(...forestTexts.map((l) => textW(l, forestFs))) : 0;
+  // bubble plot key: two reference bubbles (and a color bar when a color variable is used)
+  const bubbleMaxD = Math.max(2, Math.min(120, f.bubbleMaxSize ?? 24));
+  const bubbleKeyFs = fs * 0.85;
+  const bubbleKeyVals = bubbles && bubbles.maxAbs > 0 ? [bubbles.maxAbs, bubbles.maxAbs / 4].map((v) => Number(v.toPrecision(2))) : [];
+  const bubbleTitle = (v: number | null) => (v == null ? "" : t.datasets[v]?.title || letter(v));
+  const bubbleKeyW = bubbles && bubbles.rows.length
+    ? 12 + Math.max(bubbleMaxD + 6 + Math.max(0, ...bubbleKeyVals.map((v) => textW(String(v), bubbleKeyFs))), textW(bubbleTitle(bubbles.sizeVar), bubbleKeyFs), bubbles.colorVar != null ? Math.max(textW(bubbleTitle(bubbles.colorVar), bubbleKeyFs), 16 + textW("-0.000", bubbleKeyFs)) : 0)
+    : 0;
+  const rightExtra = y2W + estW + forestW + bubbleKeyW;
   const m = {
     left: Math.max(leftAxis, atRiskLabelW + 6),
-    right: 14 + (showLegend && legendPos === "right" ? legendW + 12 : 0) + (isHeat ? 30 + textW("-0.000", fs * 0.85) : 0),
-    top: 10 + titleH + (showLegend && legendPos === "top" ? legendH + 6 : 0),
+    right: 14 + rightExtra + (showLegend && legendPos === "right" ? legendW + 12 : 0) + (isHeat ? 30 + textW("-0.000", fs * 0.85) : 0),
+    top: 10 + titleH + noteH + (showLegend && legendPos === "top" ? legendH + 6 : 0),
     bottom: bottomAxis + atRiskH + (showLegend && legendPos === "bottom" ? legendH + 6 : 0),
   };
   // Leave room for the tail of rotated category labels on the left
@@ -700,7 +957,27 @@ export function GraphView(props: GraphViewProps) {
   W = m.left + plotW + m.right;
   H = m.top + plotH + m.bottom;
 
-  const yLog = yF.scale !== "linear";
+  // A long title wraps onto several lines within the canvas width (the top margin grows to fit)
+  const titleLineH = titleFs * 1.2;
+  const titleLines = f.title ? wrapRich(f.title, Math.max(plotW, W - 12), titleFs, f.titleBold) : [];
+  if (titleLines.length > 1) {
+    const extra = (titleLines.length - 1) * titleLineH;
+    titleH += extra;
+    m.top += extra;
+    H += extra;
+  }
+  {
+    // a single word wider than the canvas widens it instead
+    const widest = Math.max(0, ...titleLines.map((l) => textW(l, titleFs, f.titleBold)));
+    const need = widest + 12 - W;
+    if (need > 0) {
+      m.left += need / 2;
+      m.right += need / 2;
+      W += need;
+    }
+  }
+
+  const yLog = isLogScale(yF.scale);
   const yBase = yLog ? yA.map(yA.domain[0]) : yPx(Math.max(Math.min(...yA.domain), Math.min(0, Math.max(...yA.domain))));
   const zeroInY = !yLog && Math.min(...yA.domain) < 0 && Math.max(...yA.domain) > 0;
   const xAxisY = f.xAxisAt === "zero" && zeroInY ? yPx(0) : plotH + off;
@@ -708,7 +985,7 @@ export function GraphView(props: GraphViewProps) {
 
   // Category positions
   const groups: Group[] = [];
-  const band = plotW / Math.max(1, outerCount);
+  const band = catW / Math.max(1, outerCount);
   if (isCategory) {
     for (const g of proto) {
       let x: number;
@@ -726,16 +1003,61 @@ export function GraphView(props: GraphViewProps) {
   }
   const groupByKey = new Map(groups.map((g) => [g.key, g]));
 
-  // Top of drawn content for each group (px), used to place brackets
+  // Visual top (smallest pixel y) of everything drawn for each group: bar (including its zero baseline),
+  // error bar, points, box, violin or subject means. Brackets are placed above it, which works for
+  // negative bars and reversed axes alike.
   const topPx = new Map<string, number>();
   for (const g of groups) {
-    let top = plotH;
-    if (g.summary) {
-      const e = errorExtent(g.summary, f.errorBar);
-      top = Math.min(top, yPx(e.hi), yPx(e.center));
+    const s = st(g.ds);
+    const vals: number[] = [];
+    const px: number[] = [];
+    let symPad = 0;
+    const sm = g.summary;
+    const pts = g.values.filter(okY);
+    if (sm) {
+      const e = errorExtent(sm, f.errorBar);
+      if (kind === "bar" || kind === "contingencyBar") {
+        vals.push(e.center);
+        px.push(yBase);
+        if (kind === "bar" && f.errorBar !== "none") {
+          const [bot, top] = errorEnds(e.lo, e.hi, e.center, s.errorDirection, e.center < 0);
+          vals.push(bot, top);
+        }
+        if (kind === "bar" && s.showSymbols) vals.push(...pts), (symPad = s.symbolSize / 2);
+      } else if (kind === "scatter") {
+        const center = f.centerLine === "median" ? sm.median : sm.mean;
+        vals.push(center);
+        if (f.errorBar !== "none") {
+          const ee = f.centerLine === "median" && f.errorBar !== "iqr" && f.errorBar !== "range" ? { lo: e.lo - e.center + center, hi: e.hi - e.center + center } : e;
+          vals.push(...errorEnds(ee.lo, ee.hi, center, s.errorDirection, false));
+        }
+        if (s.showSymbols) vals.push(...pts), (symPad = s.symbolSize / 2);
+      } else if (isFloat) {
+        const fe = floatingExtent(sm, f.floatMode ?? "range");
+        if (fe) vals.push(fe.lo, fe.hi);
+        if (s.showSymbols) vals.push(...pts), (symPad = s.symbolSize / 2);
+      } else if (kind === "violin" && pts.length > 1) {
+        const lo = Math.min(...pts);
+        const hi = Math.max(...pts);
+        const pad = (hi - lo) * 0.15 || 1;
+        vals.push(lo - pad, hi + pad);
+      } else if (isNestedPlot) {
+        const means = nestedSubjects(t, g.ds).map((sj) => sj.values.reduce((a, v) => a + v, 0) / sj.values.length);
+        vals.push(...pts, ...means);
+        if (f.errorBar !== "none" && means.length > 1) {
+          const ne = errorExtent(summaryFromValues(means), f.errorBar);
+          const gm = means.reduce((a, v) => a + v, 0) / means.length;
+          vals.push(gm - (ne.center - ne.lo), gm + (ne.hi - ne.center));
+        }
+        symPad = s.symbolSize;
+      } else {
+        // box, before-after and other point plots
+        vals.push(...pts);
+        symPad = s.symbolSize / 2;
+      }
     }
-    if (g.values.length && (st(g.ds).showSymbols || kind !== "bar")) top = Math.min(top, yPx(Math.max(...g.values)));
-    topPx.set(g.key, top);
+    const ys = [...vals.filter(isFiniteNum).map(yPx), ...px].filter((y) => Number.isFinite(y));
+    topPx.set(g.key, ys.length ? Math.min(...ys) - symPad : plotH);
   }
 
   // Bracket geometry with automatic stacking
@@ -760,11 +1082,19 @@ export function GraphView(props: GraphViewProps) {
   // grow the canvas so brackets (and their labels) above the plot are not cut off in exports
   const bracketRise = Math.max(0, -Math.min(0, ...bracketGeom.map((b) => b.y - (b.style.fontSize ?? fs) * 1.4)));
   {
-    const room = m.top - 10 - titleH - (showLegend && legendPos === "top" ? legendH + 6 : 0);
+    const room = m.top - 10 - titleH - noteH - (showLegend && legendPos === "top" ? legendH + 6 : 0);
     const extra = Math.max(0, bracketRise - room);
     if (extra > 0) {
       m.top += extra;
       H += extra;
+    }
+    // a legend beside the graph that is taller than the plot (and axis) area makes the canvas taller
+    if (showLegend && legendPos === "right") {
+      const need = m.top + Math.max(0, f.legendDy) + legendH + 4 - H;
+      if (need > 0) {
+        m.bottom += need;
+        H += need;
+      }
     }
     // a horizontal legend wider than the plot extends past it on both sides
     if (showLegend && horizontalLegend && legendW > plotW) {
@@ -787,16 +1117,17 @@ export function GraphView(props: GraphViewProps) {
       defs.push(<PatternDef key={id} id={id} pattern={s.barPattern} bg={s.barFill === "none" ? "#ffffff" : s.barFill} fg={s.barBorderColor} width={s.barBorderWidth} />);
     return `url(#${id})`;
   };
-  const errBar = (x: number, s: ResolvedStyle, lo: number, hi: number, center: number, keyp: string, maxCap?: number) => {
+  /** Error bar; for a bar below zero (negBar), "above" means away from zero (downward) and "below" toward zero. */
+  const errBar = (x: number, s: ResolvedStyle, lo: number, hi: number, center: number, keyp: string, maxCap?: number, negBar = false, yMap: (v: number) => number = yPx) => {
     const cap = Math.min(s.errorCapWidth, maxCap ?? Infinity);
-    const top = s.errorDirection === "below" ? center : hi;
-    const bot = s.errorDirection === "above" ? center : lo;
+    const [bot, top] = errorEnds(lo, hi, center, s.errorDirection, negBar);
+    const dir = errorEnds(0, 2, 1, s.errorDirection, negBar); // [0 or 1, 1 or 2]: which ends get caps
     const sw = s.errorWidth;
     return (
       <g key={keyp} stroke={s.errorColor} strokeWidth={sw} fill="none">
-        <line x1={x} x2={x} y1={yPx(bot)} y2={yPx(top)} />
-        {cap > 0 && s.errorDirection !== "below" && <line x1={x - cap / 2} x2={x + cap / 2} y1={yPx(top)} y2={yPx(top)} />}
-        {cap > 0 && s.errorDirection !== "above" && <line x1={x - cap / 2} x2={x + cap / 2} y1={yPx(bot)} y2={yPx(bot)} />}
+        <line x1={x} x2={x} y1={yMap(bot)} y2={yMap(top)} />
+        {cap > 0 && dir[1] !== 1 && <line x1={x - cap / 2} x2={x + cap / 2} y1={yMap(top)} y2={yMap(top)} />}
+        {cap > 0 && dir[0] !== 1 && <line x1={x - cap / 2} x2={x + cap / 2} y1={yMap(bot)} y2={yMap(bot)} />}
       </g>
     );
   };
@@ -835,11 +1166,11 @@ export function GraphView(props: GraphViewProps) {
   if (isCategory) {
     for (const g of groups) {
       const sm = g.summary;
-      const pts = g.values;
+      const pts = g.values.filter(okY);
       const s = st(g.ds);
       if (!sm) continue;
       if (isNestedPlot) {
-        const subs = nestedSubjects(t, g.ds);
+        const subs = nestedSubjects(t, g.ds).map((sj) => ({ ...sj, values: sj.values.filter(okY) })).filter((sj) => sj.values.length > 0);
         if (!subs.length) continue;
         const means = subs.map((sj) => sj.values.reduce((a, v) => a + v, 0) / sj.values.length);
         const gm = means.reduce((a, v) => a + v, 0) / means.length;
@@ -878,17 +1209,47 @@ export function GraphView(props: GraphViewProps) {
         const [lo, hi] = stackRange.get(g.key) ?? [0, 0];
         if (hi > lo)
           elements.push(
-            wrap(dsRef(g.ds, "bar"), `stk${g.key}`, <rect x={g.x - g.width / 2} y={yPx(hi)} width={g.width} height={Math.max(0, yPx(lo) - yPx(hi))} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
+            wrap(dsRef(g.ds, "bar"), `stk${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(yPx(hi), yPx(lo))} width={g.width} height={Math.abs(yPx(lo) - yPx(hi))} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
           );
         continue;
       }
       const e = errorExtent(sm, f.errorBar);
+      if (isFloat) {
+        const fe = floatingExtent(sm, f.floatMode ?? "range");
+        if (fe && okY(fe.lo) && okY(fe.hi)) {
+          const y0 = yPx(fe.lo);
+          const y1 = yPx(fe.hi);
+          elements.push(
+            wrap(dsRef(g.ds, "bar"), `fb${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(y0, y1)} width={g.width} height={Math.max(0.5, Math.abs(y0 - y1))} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
+          );
+          if (okY(fe.mid))
+            elements.push(wrap(dsRef(g.ds, "center"), `fbc${g.key}`, <line x1={g.x - g.width / 2} x2={g.x + g.width / 2} y1={yPx(fe.mid)} y2={yPx(fe.mid)} stroke={s.centerColor === "#000000" ? darken(s.color, 0.45) : s.centerColor} strokeWidth={s.centerWidth} />));
+        }
+        if (s.showSymbols && pts.length) {
+          const ys = pts.map(yPx);
+          const offs = pointOffsets(ys, g.width, s.symbolSize, f.pointLayout, g.ds + g.x);
+          elements.push(wrap(dsRef(g.ds, "symbols"), `fp${g.key}`, ys.map((y, i) => symOf(s, g.x + offs[i], y, String(i)))));
+        }
+        continue;
+      }
+      if (isEstimation) {
+        const ys = pts.map(yPx);
+        const offs = pointOffsets(ys, g.width, s.symbolSize, f.pointLayout, g.ds);
+        if (s.showSymbols) elements.push(wrap(dsRef(g.ds, "symbols"), `ep${g.key}`, ys.map((y, i) => symOf(s, g.x + offs[i], y, String(i)))));
+        if (pts.length) {
+          const mu = pts.reduce((a, v) => a + v, 0) / pts.length;
+          const lw = g.width * 0.55;
+          elements.push(wrap(dsRef(g.ds, "center"), `ec${g.key}`, <line x1={g.x - lw / 2} x2={g.x + lw / 2} y1={yPx(mu)} y2={yPx(mu)} stroke={s.centerColor} strokeWidth={s.centerWidth} />));
+        }
+        continue;
+      }
       if (kind === "bar" || kind === "contingencyBar") {
         const y1 = yPx(e.center);
-        elements.push(
+        if (okY(e.center))
+          elements.push(
           wrap(dsRef(g.ds, "bar"), `bar${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(y1, yBase)} width={g.width} height={Math.abs(yBase - y1)} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
         );
-        if (f.errorBar !== "none" && kind === "bar") elements.push(wrap(dsRef(g.ds, "error"), `eb${g.key}`, errBar(g.x, s, e.lo, e.hi, e.center, "e", g.width * 0.7)));
+        if (f.errorBar !== "none" && kind === "bar") elements.push(wrap(dsRef(g.ds, "error"), `eb${g.key}`, errBar(g.x, s, e.lo, e.hi, e.center, "e", g.width * 0.7, e.center < 0)));
         if (s.showSymbols && kind === "bar" && pts.length) {
           const ys = pts.map(yPx);
           const offs = pointOffsets(ys, g.width, s.symbolSize, f.pointLayout, g.ds + g.x);
@@ -961,6 +1322,8 @@ export function GraphView(props: GraphViewProps) {
         const grid = Array.from({ length: 60 }, (_, i) => lo - pad + ((hi - lo + 2 * pad) * i) / 59);
         const dens = kde(pts, grid);
         const maxD = Math.max(...dens);
+        // extreme values (near the limits of the number range) give no usable density: draw no violin
+        if (!(maxD > 0) || !Number.isFinite(maxD) || !grid.every(Number.isFinite) || !dens.every(Number.isFinite)) continue;
         const half = g.width / 2;
         const right = grid.map((v, i) => [g.x + (dens[i] / maxD) * half, yPx(v)] as [number, number]);
         const left = [...grid].reverse().map((v, i) => [g.x - (dens[grid.length - 1 - i] / maxD) * half, yPx(v)] as [number, number]);
@@ -1008,11 +1371,11 @@ export function GraphView(props: GraphViewProps) {
           const a = pts[i];
           const b = pts[i + 1];
           const s = st(groups[i].ds);
-          if (s.lineShow !== false && isFiniteNum(a.v) && isFiniteNum(b.v))
+          if (s.lineShow !== false && okY(a.v) && okY(b.v))
             lineNodes[i].push(<line key={r} x1={a.x} x2={b.x} y1={yPx(a.v)} y2={yPx(b.v)} stroke={s.lineColor} strokeWidth={s.lineWidth} strokeDasharray={dashArray(s.lineDash, s.lineWidth)} />);
         }
         pts.forEach((p, i) => {
-          if (isFiniteNum(p.v) && st(groups[i].ds).showSymbols) symNodes[i].push(symOf(st(groups[i].ds), p.x, yPx(p.v), String(r)));
+          if (okY(p.v) && st(groups[i].ds).showSymbols) symNodes[i].push(symOf(st(groups[i].ds), p.x, yPx(p.v), String(r)));
         });
       }
       groups.forEach((g, i) => lineNodes[i].length && elements.push(wrap(dsRef(g.ds, "line"), `bal${i}`, lineNodes[i])));
@@ -1022,12 +1385,14 @@ export function GraphView(props: GraphViewProps) {
 
   // ---------------- XY body
   if (kind === "xy" && xA) {
-    const logX = xF.scale !== "linear";
+    const logX = isLogScale(xF.scale);
     const [d0, d1] = xA.domain;
     curves.forEach((c, ci) => {
-      if (c.ds >= t.datasets.length) return;
+      if (c.ds >= t.datasets.length || c.ds === xErrDs) return;
       const s = st(c.ds);
       if (!s.fitShow) return;
+      const yPx = yPxDs(c.ds);
+      const okY = hasY2 && isRight(c.ds) ? okY2 : okYL;
       const lo = Math.max(c.xMin, Math.min(d0, d1));
       const hi = Math.min(c.xMax, Math.max(d0, d1));
       const n = 160;
@@ -1035,6 +1400,15 @@ export function GraphView(props: GraphViewProps) {
       for (let i = 0; i <= n; i++) {
         const v = logX ? Math.pow(10, Math.log10(Math.max(lo, 1e-300)) + ((Math.log10(hi) - Math.log10(Math.max(lo, 1e-300))) * i) / n) : lo + ((hi - lo) * i) / n;
         sample.push(v);
+      }
+      const pb = predBandOf(c);
+      if (s.predShow && pb) {
+        const a = d3area<number>()
+          .x((v) => xPx(v))
+          .y0((v) => yPx(pb(v)[0]))
+          .y1((v) => yPx(pb(v)[1]))
+          .defined((v) => Number.isFinite(pb(v)[0]) && Number.isFinite(pb(v)[1]))(sample);
+        if (a) elements.push(wrap(dsRef(c.ds, "band"), `pband${ci}`, <path d={a} fill={s.predColor} fillOpacity={s.predOpacity} stroke="none" clipPath={`url(#${clipId})`} />));
       }
       if (s.bandShow && c.band) {
         const a = d3area<number>()
@@ -1047,7 +1421,7 @@ export function GraphView(props: GraphViewProps) {
       const ln = d3line<number>()
         .x((v) => xPx(v))
         .y((v) => yPx(c.predict(v)))
-        .defined((v) => Number.isFinite(c.predict(v)))(sample);
+        .defined((v) => okY(c.predict(v)) && okX(v))(sample);
       if (ln)
         elements.push(
           wrap(dsRef(c.ds, "fit"), `fit${ci}`, [
@@ -1058,6 +1432,7 @@ export function GraphView(props: GraphViewProps) {
     });
     for (const sr of xySeries) {
       const s = st(sr.ds);
+      const yPx = yPxDs(sr.ds);
       if (s.lineShow && sr.means.length > 1) {
         const sorted = [...sr.means].sort((a, b) => a.x - b.x);
         const ln = d3line<{ x: number; y: number }>()
@@ -1071,10 +1446,33 @@ export function GraphView(props: GraphViewProps) {
             ]),
           );
       }
+      // horizontal (X) error bars from the chosen data set
+      const xeb = sr.means.filter((p) => p.xe > 0);
+      if (xeb.length) {
+        const cap = s.errorCapWidth;
+        elements.push(
+          wrap(
+            dsRef(sr.ds, "error"),
+            `xxe${sr.ds}`,
+            xeb.map((p, i) => {
+              const y = yPx(p.y);
+              const x0 = xPx(okX(p.x - p.xe) ? p.x - p.xe : p.x);
+              const x1 = xPx(okX(p.x + p.xe) ? p.x + p.xe : p.x);
+              return (
+                <g key={i} stroke={s.errorColor} strokeWidth={s.errorWidth} fill="none">
+                  <line x1={x0} x2={x1} y1={y} y2={y} />
+                  {cap > 0 && <line x1={x0} x2={x0} y1={y - cap / 2} y2={y + cap / 2} />}
+                  {cap > 0 && <line x1={x1} x2={x1} y1={y - cap / 2} y2={y + cap / 2} />}
+                </g>
+              );
+            }),
+          ),
+        );
+      }
       if (f.errorBar === "none") {
         if (s.showSymbols) elements.push(wrap(dsRef(sr.ds, "symbols"), `xp${sr.ds}`, sr.points.map((p, i) => symOf(s, xPx(p.x), yPx(p.y), String(i)))));
       } else {
-        elements.push(wrap(dsRef(sr.ds, "error"), `xe${sr.ds}`, sr.means.filter((p) => p.hi > p.lo).map((p, i) => errBar(xPx(p.x), s, p.lo, p.hi, p.y, String(i)))));
+        elements.push(wrap(dsRef(sr.ds, "error"), `xe${sr.ds}`, sr.means.filter((p) => p.hi > p.lo).map((p, i) => errBar(xPx(p.x), s, p.lo, p.hi, p.y, String(i), undefined, false, yPx))));
         if (s.showSymbols) elements.push(wrap(dsRef(sr.ds, "symbols"), `xm${sr.ds}`, sr.means.map((p, i) => symOf(s, xPx(p.x), yPx(p.y), String(i), 1.1))));
       }
     }
@@ -1101,12 +1499,14 @@ export function GraphView(props: GraphViewProps) {
       );
       if (f.showCensorTicks && s.showSymbols) {
         const half = Math.max(2, s.symbolSize * 0.8);
+        const cstyle = f.kmCensorStyle ?? "auto";
+        const asTick = cstyle === "tick" || (cstyle === "auto" && (s.symbolShape === "plus" || s.symbolShape === "none"));
         elements.push(
           wrap(
             dsRef(sr.ds, "symbols"),
             `ck${sr.ds}`,
             sr.ticks.map(([x, y], i) =>
-              s.symbolShape === "plus" || s.symbolShape === "none" ? (
+              asTick ? (
                 <line key={i} x1={xPx(x)} x2={xPx(x)} y1={yPx(y) - half} y2={yPx(y) + half} stroke={s.lineColor} strokeWidth={Math.max(1, s.lineWidth * 0.8)} />
               ) : (
                 symOf(s, xPx(x), yPx(y), String(i), 0.8)
@@ -1123,6 +1523,8 @@ export function GraphView(props: GraphViewProps) {
     const pal = f.heatPalette ?? "viridis";
     const span = heatHi - heatLo || 1;
     const ch = plotH / heatRows;
+    const hd = f.heatDecimals != null && f.heatDecimals >= 0 ? Math.min(10, Math.round(f.heatDecimals)) : null;
+    const heatLabel = (v: number) => (hd != null ? v.toFixed(hd) : isCorr ? v.toFixed(2) : valueLabel(v, yF));
     t.datasets.forEach((_, ds) => {
       const cells: React.ReactNode[] = [];
       for (let r = 0; r < nRows; r++) {
@@ -1133,8 +1535,8 @@ export function GraphView(props: GraphViewProps) {
         cells.push(<rect key={`c${r}`} x={x} y={y} width={band} height={ch} fill={col} stroke="#ffffff" strokeWidth={0.5} />);
         if (f.heatShowValues && Number.isFinite(v))
           cells.push(
-            <text key={`t${r}`} x={x + band / 2} y={y + ch / 2} fontSize={Math.min(fs * 0.85, ch * 0.6, band / 3)} fontFamily={ff} textAnchor="middle" dominantBaseline="central" fill={textOn(col)}>
-              {isCorr ? v.toFixed(2) : valueLabel(v, yF)}
+            <text key={`t${r}`} x={x + band / 2} y={y + ch / 2} fontSize={Math.min(fs * 0.85, ch * 0.6, band / 3)} fontFamily={ff} textAnchor="middle" dy={Math.min(fs * 0.85, ch * 0.6, band / 3) * 0.35} fill={textOn(col)}>
+              {heatLabel(v)}
             </text>,
           );
       }
@@ -1157,8 +1559,8 @@ export function GraphView(props: GraphViewProps) {
       <g key="colorbar">
         <rect x={bx} y={by} width={10} height={bh} fill={`url(#${gradId})`} stroke="#000" strokeWidth={0.5} />
         {[heatHi, (heatLo + heatHi) / 2, heatLo].map((v, i) => (
-          <text key={i} x={bx + 14} y={by + (i * bh) / 2} fontSize={fs * 0.85} fontFamily={ff} dominantBaseline="central" fill="#000">
-            {Number.isFinite(v) ? valueLabel(v, yF) : ""}
+          <text key={i} x={bx + 14} y={by + (i * bh) / 2} fontSize={fs * 0.85} fontFamily={ff} dy={fs * 0.85 * 0.35} fill="#000">
+            {Number.isFinite(v) ? heatLabel(v) : ""}
           </text>
         ))}
       </g>,
@@ -1182,7 +1584,7 @@ export function GraphView(props: GraphViewProps) {
         const x1 = K > 1 ? x0 + hist!.w / K : x0 + hist!.w;
         const px0 = xPx(x0);
         const px1 = xPx(x1);
-        return y > 0 ? <rect key={b} x={Math.min(px0, px1)} y={yPx(y)} width={Math.abs(px1 - px0)} height={Math.max(0, yBase - yPx(y))} fill={patternFill(sr.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} /> : null;
+        return y > 0 && okY(y) && okX(x0) && okX(x1) ? <rect key={b} x={Math.min(px0, px1)} y={yPx(y)} width={Math.abs(px1 - px0)} height={Math.max(0, yBase - yPx(y))} fill={patternFill(sr.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} /> : null;
       });
       elements.push(wrap(dsRef(sr.ds, "bar"), `hb${sr.ds}`, bars));
     });
@@ -1307,19 +1709,210 @@ export function GraphView(props: GraphViewProps) {
       const lr = r0 > 0 ? (R + r0) / 2 : R * 0.62;
       const mode = f.pieLabels ?? "percent";
       const frac = p.value / total;
-      const label = mode === "percent" ? `${(100 * frac).toFixed(frac < 0.1 ? 1 : 0)}%` : mode === "value" ? valueLabel(p.value, f.yAxis) : mode === "label" ? dsLabel(p.ds) : "";
+      const pd = f.pieDecimals != null && f.pieDecimals >= 0 ? Math.min(10, Math.round(f.pieDecimals)) : null;
+      const label = mode === "percent" ? `${(100 * frac).toFixed(pd ?? (frac < 0.1 ? 1 : 0))}%` : mode === "value" ? (pd != null ? p.value.toFixed(pd) : valueLabel(p.value, f.yAxis)) : mode === "label" ? dsLabel(p.ds) : "";
       const fillCol = s.barFill === "none" ? "#ffffff" : s.barFill;
       elements.push(
         wrap(dsRef(p.ds, "bar"), `pie${p.ds}`, [
           <path key="p" d={d} fill={patternFill(p.ds)} fillRule="evenodd" fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? (s.barBorderColor === s.color ? "#ffffff" : s.barBorderColor) : "none"} strokeWidth={Math.max(0.5, s.barBorderWidth)} />,
           label && frac > 0.03 ? (
-            <text key="t" x={cx + lr * Math.cos(mid)} y={cy + lr * Math.sin(mid)} fontSize={fs * 0.9} fontFamily={ff} textAnchor="middle" dominantBaseline="central" fill={textOn(fillCol)} fontWeight="bold">
+            <text key="t" x={cx + lr * Math.cos(mid)} y={cy + lr * Math.sin(mid)} fontSize={fs * 0.9} fontFamily={ff} textAnchor="middle" dy={fs * 0.9 * 0.35} fill={textOn(fillCol)} fontWeight="bold">
               {label}
             </text>
           ) : null,
         ]),
       );
     });
+  }
+
+  // Nodes drawn outside the clipped data area (axes and labels right of the plot)
+  const sideNodes: React.ReactNode[] = [];
+  const num3 = (v: number) => String(Number(v.toPrecision(3)));
+
+  // ---------------- bubble plot
+  if (bubbles && xA) {
+    const s0 = st(0);
+    const span = bubbles.cHi - bubbles.cLo || 1;
+    const pal = f.heatPalette ?? "viridis";
+    const nodes = [...bubbles.rows]
+      .sort((a, b) => Math.abs(b.size) - Math.abs(a.size))
+      .map((b, i) => {
+        const d = bubbleDiameter(b.size, bubbles!.maxAbs, bubbleMaxD);
+        const col = b.color != null ? heatColor((b.color - bubbles!.cLo) / span, pal) : s0.color;
+        return <circle key={i} cx={xPx(b.x)} cy={yPx(b.y)} r={d / 2} fill={b.size < 0 ? "none" : col} fillOpacity={s0.barOpacity < 1 ? s0.barOpacity : 0.7} stroke={darken(col, 0.3)} strokeWidth={Math.max(0.5, s0.symbolBorderWidth)} />;
+      });
+    elements.push(wrap(dsRef(0, "symbols"), "bubbles", nodes));
+    if (bubbleKeyW > 0) {
+      const kx = plotW + 12 + y2W + estW + forestW;
+      let ky = 0;
+      sideNodes.push(
+        <text key="bkt" x={kx} y={ky + bubbleKeyFs} fontSize={bubbleKeyFs} fontFamily={ff} fontWeight="bold" fill="#000">
+          {bubbleTitle(bubbles.sizeVar)}
+        </text>,
+      );
+      ky += bubbleKeyFs * 1.6;
+      bubbleKeyVals.forEach((v, i) => {
+        const d = bubbleDiameter(v, bubbles!.maxAbs, bubbleMaxD);
+        sideNodes.push(<circle key={`bk${i}`} cx={kx + bubbleMaxD / 2} cy={ky + bubbleMaxD / 2} r={d / 2} fill="none" stroke="#555" strokeWidth={0.75} />);
+        sideNodes.push(
+          <text key={`bkl${i}`} x={kx + bubbleMaxD + 6} y={ky + bubbleMaxD / 2 + bubbleKeyFs * 0.35} fontSize={bubbleKeyFs} fontFamily={ff} fill="#000">
+            {String(v)}
+          </text>,
+        );
+        ky += Math.max(bubbleMaxD * (i === 0 ? 1 : 0.6), bubbleKeyFs * 1.2) + 6;
+      });
+      if (bubbles.colorVar != null) {
+        const gradId = `bg-${gid}`;
+        defs.push(
+          <linearGradient key={gradId} id={gradId} x1="0" y1="1" x2="0" y2="0">
+            {Array.from({ length: 11 }, (_, i) => i / 10).map((v) => (
+              <stop key={v} offset={v} stopColor={heatColor(v, pal)} />
+            ))}
+          </linearGradient>,
+        );
+        ky += 4;
+        sideNodes.push(
+          <text key="bct" x={kx} y={ky + bubbleKeyFs} fontSize={bubbleKeyFs} fontFamily={ff} fontWeight="bold" fill="#000">
+            {bubbleTitle(bubbles.colorVar)}
+          </text>,
+        );
+        ky += bubbleKeyFs * 1.5;
+        const bh = Math.max(30, Math.min(90, plotH - ky));
+        sideNodes.push(<rect key="bcb" x={kx} y={ky} width={10} height={bh} fill={`url(#${gradId})`} stroke="#000" strokeWidth={0.5} />);
+        sideNodes.push(
+          <text key="bch" x={kx + 14} y={ky + bubbleKeyFs * 0.7} fontSize={bubbleKeyFs} fontFamily={ff} fill="#000">
+            {num3(bubbles.cHi)}
+          </text>,
+          <text key="bcl" x={kx + 14} y={ky + bh} fontSize={bubbleKeyFs} fontFamily={ff} fill="#000">
+            {num3(bubbles.cLo)}
+          </text>,
+        );
+      }
+    }
+  }
+
+  // ---------------- Bland-Altman plot
+  if (ba && xA) {
+    const s0 = st(0);
+    const lineW = Math.max(0.75, aw);
+    const lines: Array<[number, string, string | undefined]> = [
+      [ba.upper, `+1.96 SD: ${num3(ba.upper)}`, "5 3"],
+      [ba.bias, `Bias: ${num3(ba.bias)}`, undefined],
+      [ba.lower, `-1.96 SD: ${num3(ba.lower)}`, "5 3"],
+    ];
+    if (!yLogAxis && Math.min(...yA.domain) < 0 && Math.max(...yA.domain) > 0) elements.push(<line key="ba0" x1={0} x2={plotW} y1={yPx(0)} y2={yPx(0)} stroke="#bbbbbb" strokeWidth={0.6} />);
+    lines.forEach(([v, label, dash], i) => {
+      if (!okY(v)) return;
+      elements.push(
+        wrap(dsRef(0, "line"), `bal${i}`, [
+          <line key="l" x1={0} x2={plotW} y1={yPx(v)} y2={yPx(v)} stroke={i === 1 ? s0.lineColor : "#666666"} strokeWidth={lineW} strokeDasharray={dash} />,
+          <text key="t" x={plotW - 3} y={yPx(v) - 3} fontSize={fs * 0.8} fontFamily={ff} textAnchor="end" fill={i === 1 ? s0.lineColor : "#444444"}>
+            {label}
+          </text>,
+        ]),
+      );
+    });
+    elements.push(wrap(dsRef(0, "symbols"), "bapts", ba.points.filter((p) => okX(p.mean) && okY(p.diff)).map((p, i) => symOf(s0, xPx(p.mean), yPx(p.diff), String(i)))));
+  }
+  if (kind === "blandAltman" && !ba)
+    elements.push(
+      <text key="banone" x={plotW / 2} y={plotH / 2} fontSize={fs * 0.9} fontFamily={ff} textAnchor="middle" fill="#888">
+        Enter paired values in data sets A and B
+      </text>,
+    );
+
+  // ---------------- cumulative distribution (step plot)
+  if (kind === "ecdf" && xA) {
+    const [d0, d1] = [Math.min(...xA.domain), Math.max(...xA.domain)];
+    for (const sr of ecdf) {
+      const s = st(sr.ds);
+      const pts: Array<[number, number]> = [[okX(d0) ? Math.min(d0, sr.steps[0].x) : sr.steps[0].x, 0]];
+      let prev = 0;
+      for (const q of sr.steps) {
+        pts.push([q.x, prev], [q.x, q.p]);
+        prev = q.p;
+      }
+      pts.push([Math.max(d1, sr.steps[sr.steps.length - 1].x), prev]);
+      const d = "M" + pts.map(([x, y]) => `${xPx(x).toFixed(2)},${yPx(y).toFixed(2)}`).join("L");
+      if (s.lineShow)
+        elements.push(
+          wrap(dsRef(sr.ds, "line"), `ecdf${sr.ds}`, [
+            interactive ? <path key="h" d={d} fill="none" stroke="transparent" strokeWidth={Math.max(8, s.lineWidth + 6)} clipPath={`url(#${clipId})`} /> : null,
+            <path key="l" d={d} fill="none" stroke={s.lineColor} strokeWidth={s.lineWidth} strokeDasharray={dashArray(s.lineDash, s.lineWidth)} clipPath={`url(#${clipId})`} />,
+          ]),
+        );
+      if (s.showSymbols) elements.push(wrap(dsRef(sr.ds, "symbols"), `ecdfs${sr.ds}`, sr.steps.map((q, i) => symOf(s, xPx(q.x), yPx(q.p), String(i), 0.8))));
+    }
+  }
+
+  // ---------------- forest plot
+  if (isForest && xA) {
+    const s0 = st(0);
+    const rowH = plotH / forestN;
+    if (okX(forestNull)) elements.push(<line key="fnull" x1={xPx(forestNull)} x2={xPx(forestNull)} y1={0} y2={plotH} stroke="#777777" strokeWidth={Math.max(0.6, aw * 0.8)} strokeDasharray="4 3" />);
+    const ws = forestRows.map((r) => (r.weight != null && r.weight > 0 ? r.weight : NaN));
+    const wMax = Math.max(0, ...ws.filter(Number.isFinite));
+    const nodes: React.ReactNode[] = [];
+    forestRows.forEach((r, i) => {
+      const y = yPx(i + 0.5);
+      const x0 = xPx(okX(r.lower) ? r.lower : r.estimate);
+      const x1 = xPx(okX(r.upper) ? r.upper : r.estimate);
+      const xe = xPx(r.estimate);
+      if (r.summary) {
+        const h = Math.min(rowH * 0.35, 8);
+        nodes.push(<path key={`d${i}`} d={`M${x0},${y}L${xe},${y - h}L${x1},${y}L${xe},${y + h}Z`} fill={s0.color} stroke={darken(s0.color, 0.35)} strokeWidth={0.75} />);
+        return;
+      }
+      nodes.push(<line key={`l${i}`} x1={x0} x2={x1} y1={y} y2={y} stroke={s0.errorColor} strokeWidth={s0.errorWidth} />);
+      const cap = Math.min(s0.errorCapWidth, rowH * 0.5);
+      if (cap > 0) nodes.push(<path key={`c${i}`} d={`M${x0},${y - cap / 2}V${y + cap / 2}M${x1},${y - cap / 2}V${y + cap / 2}`} stroke={s0.errorColor} strokeWidth={s0.errorWidth} fill="none" />);
+      const size = Number.isFinite(ws[i]) && wMax > 0 ? Math.max(3, s0.symbolSize * 1.8 * Math.sqrt(ws[i] / wMax)) : s0.symbolSize * 1.2;
+      nodes.push(<Sym key={`s${i}`} shape={s0.symbolShape === "circle" ? "square" : s0.symbolShape} x={xe} y={y} size={size} fill={s0.symbolFill} stroke={s0.symbolBorderColor} sw={s0.symbolBorderWidth} />);
+    });
+    elements.push(wrap(dsRef(0, "symbols"), "forest", nodes));
+    if (forestTexts.length)
+      forestTexts.forEach((txt, i) =>
+        sideNodes.push(
+          <text key={`fv${i}`} x={plotW + 10 + y2W + estW} y={yPx(i + 0.5) + forestFs * 0.35} fontSize={forestFs} fontFamily={ff} fill="#000" fontWeight={forestRows[i]?.summary ? "bold" : "normal"}>
+            {txt}
+          </text>,
+        ),
+      );
+    if (!forestRows.length)
+      elements.push(
+        <text key="fnone" x={plotW / 2} y={plotH / 2} fontSize={fs * 0.9} fontFamily={ff} textAnchor="middle" fill="#888">
+          No estimates to show
+        </text>,
+      );
+  }
+
+  // ---------------- estimation plot: mean difference on a floating axis
+  if (est && isEstimation && groups.length >= 2) {
+    const sB = st(1);
+    const yd = (d: number) => yPx(est!.meanA + d);
+    const axX = plotW;
+    const dotX = catW + (plotW - catW) * 0.45;
+    const guide = { stroke: "#9a9a9a", strokeWidth: Math.max(0.5, aw * 0.6), strokeDasharray: "3 2" };
+    sideNodes.push(<line key="eg0" x1={groups[0].x} x2={axX} y1={yPx(est.meanA)} y2={yPx(est.meanA)} {...guide} />);
+    sideNodes.push(<line key="eg1" x1={groups[1].x} x2={axX} y1={yPx(est.meanB)} y2={yPx(est.meanB)} {...guide} />);
+    sideNodes.push(
+      wrap(dsRef(1, "error"), "ediff", [
+        <line key="ci" x1={dotX} x2={dotX} y1={yd(est.lower)} y2={yd(est.upper)} stroke={sB.errorColor === "#000000" ? darken(sB.color, 0.3) : sB.errorColor} strokeWidth={Math.max(1.2, sB.errorWidth * 1.4)} />,
+        <circle key="pt" cx={dotX} cy={yd(est.diff)} r={Math.max(2.5, sB.symbolSize * 0.75)} fill={sB.color} stroke={darken(sB.color, 0.35)} strokeWidth={0.75} />,
+      ]),
+    );
+    if (estTicks.length) {
+      const ySw = yF.thickness ?? aw;
+      const lo = Math.min(...estTicks.map(yd));
+      const hi = Math.max(...estTicks.map(yd));
+      sideNodes.push(<line key="eax" x1={axX} x2={axX} y1={lo} y2={hi} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+      estTicks.forEach((d, i) => {
+        sideNodes.push(<line key={`et${i}`} x1={axX} x2={axX + 5} y1={yd(d)} y2={yd(d)} stroke={yF.color} strokeWidth={ySw} />);
+        sideNodes.push(<RichText key={`el${i}`} text={estLabels[i]} x={axX + 9} y={yd(d)} fontSize={yLabelFs} fontFamily={ff} anchor="start" baseline="middle" fill={yF.labelColor} />);
+      });
+      const tx = axX + 9 + Math.max(0, ...estLabels.map((l) => textW(l, yLabelFs))) + yTitleFs * 0.9;
+      sideNodes.push(<RichText key="etitle" text={estTitle} x={tx} y={(lo + hi) / 2} fontSize={yTitleFs} fontFamily={ff} rotate={90} weight={yF.titleBold ? "bold" : "normal"} fill={yF.titleColor} />);
+    }
   }
 
   // ---------------- reference lines (additional ticks / lines)
@@ -1395,8 +1988,37 @@ export function GraphView(props: GraphViewProps) {
         yAxisNodes.push(<RichText key={`yl${i}`} text={yLabels[i]} x={yAxisX - o - 4} y={yPx(v)} fontSize={yLabelFs} fontFamily={ff} anchor="end" baseline="middle" weight={yF.labelBold ? "bold" : "normal"} fill={yF.labelColor} />),
       );
   }
-  if (f.frame === "box") {
+  if (f.frame === "box" && !y2A) {
     yAxisNodes.push(<line key="boxr" x1={plotW} x2={plotW} y1={0} y2={plotH} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+  }
+
+  // Right-hand Y axis
+  const y2AxisNodes: React.ReactNode[] = [];
+  if (y2A && y2F.show) {
+    const ax = plotW + off;
+    const sw = y2F.thickness ?? aw;
+    const [o, inw] = tickExtent(y2F, y2F.tickLength);
+    const [mo, mi] = tickExtent(y2F, y2F.minorTickLength);
+    if (interactive) y2AxisNodes.push(<rect key="hit" x={ax - 4} y={-4} width={o + 8 + maxY2Label} height={plotH + 8} fill="transparent" />);
+    if (f.frame !== "none") {
+      y2AxisNodes.push(<line key="y2a" x1={ax} x2={ax} y1={0} y2={plotH} stroke={y2F.color} strokeWidth={sw} strokeLinecap="square" />);
+      y2TickVals.forEach((v, i) => (o || inw) && y2AxisNodes.push(<line key={`y2t${i}`} x1={ax - inw} x2={ax + o} y1={y2Px(v)} y2={y2Px(v)} stroke={y2F.color} strokeWidth={sw} />));
+      y2A.minor.forEach((v, i) => {
+        const y = y2Px(v);
+        if (y < 0 || y > plotH || !(mo || mi)) return;
+        y2AxisNodes.push(<line key={`y2m${i}`} x1={ax - mi} x2={ax + mo} y1={y} y2={y} stroke={y2F.color} strokeWidth={sw * 0.8} />);
+      });
+    }
+    if (y2F.showLabels)
+      y2TickVals.forEach((v, i) =>
+        y2AxisNodes.push(<RichText key={`y2l${i}`} text={y2Labels[i]} x={ax + o + 4} y={y2Px(v)} fontSize={y2LabelFs} fontFamily={ff} anchor="start" baseline="middle" weight={y2F.labelBold ? "bold" : "normal"} fill={y2F.labelColor} />),
+      );
+    if (y2F.title)
+      y2AxisNodes.push(
+        <g key="y2title" {...dblText({ type: "axisTitle", axis: "y2" })}>
+          <RichText text={y2F.title} x={plotW + y2W - y2TitleFs * 0.4} y={plotH / 2} fontSize={y2TitleFs} fontFamily={ff} rotate={90} weight={y2F.titleBold ? "bold" : "normal"} italic={y2F.titleItalic} fill={y2F.titleColor} />
+        </g>,
+      );
   }
 
   // X axis
@@ -1512,7 +2134,7 @@ export function GraphView(props: GraphViewProps) {
     const inset = 6;
     switch (legendPos) {
       case "right":
-        lx = plotW + 14;
+        lx = plotW + 14 + rightExtra;
         ly = 0;
         break;
       case "insideTopRight":
@@ -1533,7 +2155,7 @@ export function GraphView(props: GraphViewProps) {
         break;
       case "top":
         lx = (plotW - legendW) / 2;
-        ly = -legendH - 6 - bracketRise;
+        ly = -legendH - 6 - bracketRise - noteH;
         break;
       case "bottom":
         lx = (plotW - legendW) / 2;
@@ -1546,8 +2168,8 @@ export function GraphView(props: GraphViewProps) {
     let cx = legendPad;
     legend.forEach((l, i) => {
       const s = st(l.ds);
-      const y = horizontalLegend ? legendPad + lfs * 0.72 : legendPad + lfs * 0.72 + i * lfs * 1.45;
-      const x0 = horizontalLegend ? cx : legendPad;
+      const y = horizontalLegend ? legendPad + lfs * 0.72 : legendPad + lfs * 0.72 + (i % legendRows) * legendRowH;
+      const x0 = horizontalLegend ? cx : legendColX[Math.floor(i / legendRows)] ?? legendPad;
       const sw: React.ReactNode[] = [];
       if (l.kind === "bar") {
         const h = lfs * 0.9;
@@ -1749,7 +2371,12 @@ export function GraphView(props: GraphViewProps) {
   // ---------------- graph title
   const titleNode = f.title ? (
     <g key="title" {...hit({ type: "title" })} {...dblText({ type: "title" })}>
-      <RichText text={f.title} x={m.left + plotW / 2} y={10 + titleFs * 1.05} fontSize={titleFs} fontFamily={ff} weight={f.titleBold ? "bold" : "normal"} fill={f.titleColor ?? "#000"} />
+      {titleLines.map((line, i) => {
+        // centred over the plot, but kept inside the canvas
+        const half = textW(line, titleFs, f.titleBold) / 2;
+        const cx = Math.max(half + 6, Math.min(W - half - 6, m.left + plotW / 2));
+        return <RichText key={i} text={line} x={cx} y={10 + titleFs * 1.05 + i * titleLineH} fontSize={titleFs} fontFamily={ff} weight={f.titleBold ? "bold" : "normal"} fill={f.titleColor ?? "#000"} />;
+      })}
     </g>
   ) : null;
 
@@ -1757,7 +2384,8 @@ export function GraphView(props: GraphViewProps) {
   // with a manual axis range, values outside it must not spill over the axes and labels
   const clipData = !isPie && !isHeat && (!yF.auto || (!!xA && !xF.auto));
   const dataClipPad = 1 + Math.max(0, ...t.datasets.map((_, i) => st(i).symbolSize / 2));
-  const content = (
+  const visionId = props.vision ? `cvd-${gid}-${props.vision}` : null;
+  const inner = (
     <>
       <rect x={0} y={0} width={W} height={H} fill={f.pageBackground || "#ffffff"} onPointerDown={interactive ? (e) => beginDrag(e, null) : undefined} />
       <defs>
@@ -1774,15 +2402,26 @@ export function GraphView(props: GraphViewProps) {
         <rect x={0} y={0} width={plotW} height={plotH} fill={plotBg} onPointerDown={interactive ? (e) => beginDrag(e, { type: "plot" }) : undefined} />
         {clipData ? <g clipPath={`url(#${clipId}-data)`}>{elements}</g> : elements}
         {refNodes}
+        {sideNodes}
         <g key="yaxis" {...hit({ type: "axis", axis: "y" })}>
           {yAxisNodes}
         </g>
+        {y2AxisNodes.length > 0 && (
+          <g key="y2axis" {...hit({ type: "axis", axis: "y2" })}>
+            {y2AxisNodes}
+          </g>
+        )}
         <g key="xaxis" {...hit({ type: "axis", axis: "x" })}>
           {xAxisNodes}
         </g>
         {yTitleNode}
         {xTitleNode}
         {atRiskNodes}
+        {noteH > 0 && (
+          <text key="stknote" x={plotW / 2} y={-fs * 0.4} fontSize={fs * 0.8} fontFamily={ff} fontStyle="italic" textAnchor="middle" fill="#b00020">
+            Negative values not shown
+          </text>
+        )}
         {bracketNodes}
         {legendNode}
         {shapeNodes}
@@ -1793,16 +2432,32 @@ export function GraphView(props: GraphViewProps) {
       </g>
     </>
   );
+  const content = visionId ? (
+    <>
+      <defs>
+        <filter id={visionId} x={0} y={0} width={W} height={H} filterUnits="userSpaceOnUse" colorInterpolationFilters="linearRGB">
+          <feColorMatrix type="matrix" values={feColorMatrixValues(props.vision!)} />
+        </filter>
+      </defs>
+      <g filter={`url(#${visionId})`}>{inner}</g>
+    </>
+  ) : (
+    inner
+  );
 
   if (props.nested) {
     const n = props.nested;
-    return (
-      <svg x={n.x} y={n.y} width={n.width} height={n.height} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet">
-        {content}
-      </svg>
-    );
+    return {
+      W,
+      H,
+      node: (
+        <svg x={n.x} y={n.y} width={n.width} height={n.height} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet">
+          {content}
+        </svg>
+      ),
+    };
   }
-  return (
+  const node = (
     <svg
       ref={svgRef}
       onContextMenu={
@@ -1819,10 +2474,5 @@ export function GraphView(props: GraphViewProps) {
       {content}
     </svg>
   );
-}
-
-/** Size of the rendered graph (in points), used by layouts to keep aspect ratio. */
-export function graphOuterSize(graph: GraphSpec): { w: number; h: number } {
-  const f = graph.format;
-  return { w: f.width + f.fontSize * 6 + 40, h: f.height + f.fontSize * 5 + 30 };
+  return { node, W, H };
 }

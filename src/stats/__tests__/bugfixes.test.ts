@@ -84,3 +84,244 @@ describe("Kaplan-Meier median", () => {
     expect(s([1, 2, 3, 4, 5, 6], [1, 1, 1, 0, 1, 1])).toBe(4);
   });
 });
+
+// ------------------------------------------------------------------ analyses (src/lib/analyses.ts)
+import type { AnalysisOptions, AnalysisType, DataTable, EntryMode, TableKind } from "../../types";
+import { newTable } from "../../lib/factory";
+import { analysisInfo, bracketLabel, formatP, parseUnknowns, runAnalysis } from "../../lib/analyses";
+import { tukeyDistribution } from "../tukeyFast";
+import { bkyAdjust } from "../extras";
+import { bkyAdjustFast } from "../fdrFast";
+
+/** Table from cols[dataSet][subcolumn][row]; data sets are titled A, B, C… */
+function table(kind: TableKind, cols: (number | null)[][][], opts: { entryMode?: EntryMode; x?: (number | null)[]; rowTitles?: string[] } = {}): DataTable {
+  const nRows = Math.max(1, ...cols.flatMap((d) => d.map((s) => s.length)), opts.x?.length ?? 0, opts.rowTitles?.length ?? 0);
+  const t = newTable(kind, { datasets: cols.length, rows: nRows, entryMode: opts.entryMode, replicates: Math.max(1, ...cols.map((d) => d.length)) });
+  if (kind === "column" || kind === "multivar") t.replicates = 1;
+  cols.forEach((d, i) => {
+    t.datasets[i].title = String.fromCharCode(65 + i);
+    t.datasets[i].values.forEach((col, s) => {
+      for (let r = 0; r < nRows; r++) col[r] = d[s]?.[r] ?? null;
+    });
+  });
+  if (opts.x) for (let r = 0; r < nRows; r++) t.x[r] = opts.x[r] ?? null;
+  if (opts.rowTitles) t.rowTitles = [...opts.rowTitles];
+  return t;
+}
+const analyze = (type: AnalysisType, t: DataTable, options: AnalysisOptions = {}) =>
+  runAnalysis({ id: "a", name: type, tableId: t.id, type, options: { ...analysisInfo(type).defaults(t), ...options } }, t);
+/** Value(s) of a result row with this label (rows or table rows). */
+const cellOf = (r: ReturnType<typeof analyze>, label: string | RegExp) => {
+  for (const s of r.sections) {
+    for (const rr of s.rows ?? []) if (typeof label === "string" ? rr[0] === label : label.test(rr[0])) return rr.slice(1);
+    for (const rr of s.table?.rows ?? []) if (typeof label === "string" ? rr[0] === label : label.test(rr[0])) return rr.slice(1);
+  }
+  return undefined;
+};
+
+describe("contingency tables (rows = outcomes, columns = groups)", () => {
+  it("relative risk compares the groups (columns)", () => {
+    // R: a<-10;b<-90;c<-20;d<-80   (group A: 10 of 100 with outcome 1; group B: 20 of 100)
+    //    rr <- (a/(a+b))/(c/(c+d)); se <- sqrt(1/a-1/(a+b)+1/c-1/(c+d)); exp(log(rr)+c(-1,1)*qnorm(.975)*se)
+    //    → 0.5 (0.2466408 to 1.01362); odds ratio a*d/(b*c) = 0.4444444, Woolf CI 0.1964039 to 1.005738
+    //    fisher.test(matrix(c(10,20,90,80),2,byrow=TRUE))$p.value = 0.07342759
+    const r = analyze("contingency", table("contingency", [[[10, 90]], [[20, 80]]]));
+    expect(cellOf(r, /^Relative risk of Outcome 1: A vs\. B/)).toEqual(["0.5", "0.2466 to 1.014"]);
+    expect(cellOf(r, /^Odds ratio of Outcome 1: A vs\. B/)).toEqual(["0.4444", "0.1964 to 1.006"]);
+    expect(cellOf(r, "P value")).toEqual(["0.0734"]);
+  });
+  it("negative or fractional counts are rejected", () => {
+    expect(analyze("contingency", table("contingency", [[[3.5, 2]], [[1, 4]]])).error).toMatch(/whole numbers/);
+    expect(analyze("contingency", table("contingency", [[[3, 2]], [[-1, 4]]])).error).toMatch(/whole numbers/);
+  });
+  it("Fisher brackets use the data sets actually compared", () => {
+    const r = analyze("contingency", table("contingency", [[[0, 0]], [[5, 4]], [[3, 6]]]));
+    expect(r.brackets.map((b) => [b.keyA, b.keyB])).toEqual([["1", "2"]]);
+  });
+});
+
+describe("analysis input checks", () => {
+  it("curve fitting on mean/SD/N data leaves out excluded X values", () => {
+    const xs = [0, 1, 2, 3, 4, 5, 6];
+    const ys = xs.map((x) => 2 * x + 1);
+    ys[6] = 1000;
+    const t = table("xy", [[ys, ys.map(() => 1), ys.map(() => 3)]], { entryMode: "meanSdN", x: xs });
+    t.excluded = ["-1:0:6"];
+    expect(cellOf(analyze("nonlin", t, { model: "straight_line" as never }), "Number of points analyzed")).toEqual(["6"]);
+  });
+  it("Friedman and other analyses with no data sets give a message instead of hanging", () => {
+    const t = table("column", [[[1, 2, 3]], [[4, 5, 6]], [[7, 8, 9]]]);
+    expect(analyze("friedman", t, { datasets: [] }).error).toMatch(/No data sets are selected/);
+    expect(analyze("friedman", t, { datasets: [0] }).error).toMatch(/at least two data sets/);
+    expect(analyze("friedman", table("column", [[[]], [[]]])).error).toBeTruthy();
+    for (const type of ["descriptive", "oneway", "kruskal", "normality", "outliers", "freqdist", "onesample"] as const) expect(analyze(type, t, { datasets: [] }).error).toBeTruthy();
+  });
+  it("t tests: same data set twice, or a data set without numbers", () => {
+    const t = table("column", [[[1, 2, 3]], [[4, 5, 6]], [[NaN, NaN]]]);
+    expect(analyze("ttest", t, { a: 0, b: 0 }).error).toMatch(/two different data sets/);
+    expect(analyze("ttest", t, { a: 0, b: 2 }).error).toBe("Data set C has no values.");
+  });
+  it("a blank N in summary entry is reported, not treated as N = 1", () => {
+    const t = table("column", [[[10], [2], [null]], [[14], [2], [5]]], { entryMode: "meanSdN" });
+    expect(analyze("ttest", t).error).toMatch(/N is missing for data set A/);
+  });
+  it("descriptive statistics of a grouped mean/SD/N table report every row", () => {
+    const t = table("grouped", [[[10, 20], [1, 2], [5, 5]], [[11, 21], [1, 2], [5, 5]]], { entryMode: "meanSdN" });
+    const r = analyze("descriptive", t);
+    expect(r.sections[0].table!.headers).toEqual(["", "A: Row 1", "A: Row 2", "B: Row 1", "B: Row 2"]);
+    expect(cellOf(r, "Mean")).toEqual(["10", "20", "11", "21"]);
+  });
+  it("Dunnett with a control that is not analyzed says which control was used", () => {
+    const t = table("column", [[[1, 2, 3]], [[4, 5, 6]], [[7, 8, 9]]]);
+    const r = analyze("oneway", t, { postHoc: "dunnett", control: 2, datasets: [0, 1] });
+    expect(r.sections.find((s) => s.title.startsWith("Dunnett"))?.note).toMatch(/chosen control \(C\).*A was used/);
+  });
+  it("survival rows with other event codes or negative times are skipped with a note", () => {
+    const t = table("survival", [[[1, 2, 0, 1]], [[1, 0, 1, 1]]], { x: [5, 10, -7, 12] });
+    const r = analyze("survival", t);
+    expect(cellOf(r, "Number of subjects")).toEqual(["2", "3"]);
+    expect(r.sections.find((s) => s.title === "Note")?.note).toMatch(/^3 rows were skipped \(event code not 0 or 1, or negative time\)/);
+  });
+  it("interpolation unknowns ignore blanks and text", () => {
+    expect(parseUnknowns(" 50, 25, ")).toEqual([50, 25]);
+    expect(parseUnknowns("50; 0 ,, abc 1e2")).toEqual([50, 0, 100]);
+  });
+  it("new analyses include data sets added later", () => {
+    const t = table("column", [[[1, 2, 3]], [[4, 5, 6]]]);
+    expect(analysisInfo("oneway").defaults(t).datasets).toBeUndefined();
+    const spec = { id: "a", name: "x", tableId: t.id, type: "descriptive" as const, options: analysisInfo("descriptive").defaults(t) };
+    const t2 = table("column", [[[1, 2, 3]], [[4, 5, 6]], [[7, 8, 9]]]);
+    expect(runAnalysis(spec, t2).sections[0].table!.headers).toEqual(["", "A", "B", "C"]);
+  });
+  it("two-way ANOVA with one value per cell notes the additive model", () => {
+    // R: anova(lm(y ~ r + c, data.frame(y=c(1,2,3,2,4,7), r=factor(c(1,2,3,1,2,3)), c=factor(c(1,1,1,2,2,2)))))
+    //    r: P = 0.15909; c: P = 0.11808
+    const r = analyze("twoway", table("grouped", [[[1, 2, 3]], [[2, 4, 7]]]));
+    expect(r.sections[0].note).toBe("No replicates: interaction not tested (additive model).");
+    expect(r.sections[0].table!.rows.map((x) => x[2])).toEqual(["0.1591", "0.1181"]);
+  });
+  it("Spearman results say how the P value was computed", () => {
+    const r = analyze("correlation", table("column", [[[1, 2, 3, 4, 5]], [[2, 1, 4, 3, 5]]]), { method: "spearman" });
+    expect(cellOf(r, "P value method")).toEqual(["Exact"]);
+  });
+});
+
+describe("P value display", () => {
+  it("a P value below a threshold is never rounded up to it", () => {
+    expect(formatP(0.04996)).toBe("0.04996");
+    expect(formatP(0.049999)).toBe("0.049999");
+    expect(formatP(0.0099996)).toBe("0.0099996");
+    expect(formatP(0.05)).toBe("0.0500");
+    expect(formatP(0.012345)).toBe("0.0123");
+    expect(bracketLabel(0.04996, "exact")).toBe("p = 0.04996");
+    expect(bracketLabel(0.00099999, "exact")).toBe("p = 0.00099999");
+    expect(bracketLabel(0.0005, "exact")).toBe("p = 0.00050");
+  });
+});
+
+describe("two-way repeated measures", () => {
+  // groups A and B, 3 subjects each (subcolumns), 4 time points (rows); the subject variance estimate is ~0
+  const Y1 = [[10, 14, 9, 12], [13, 9, 12, 10], [11, 12, 13, 9]];
+  const Y2 = [[12, 15, 11, 14], [15, 11, 13, 13], [13, 14, 15, 11]];
+  it("complete data match the classical split-plot ANOVA with Geisser-Greenhouse correction", () => {
+    // R: d <- long format of Y1/Y2 with factors g, time, s
+    //    summary(aov(y ~ g*time + Error(s/time), data = d))
+    //      g: F = 264.5 (1, 4) P = 8.3643e-05;  time: F = 0.24556 (3, 12) P = 0.8629;  g:time: F = 0.03254 (3, 12) P = 0.9917
+    //    car::Anova(lm(wide ~ grp), idata = data.frame(time = factor(1:4)), idesign = ~time)
+    //      GG eps = 0.5656428; Pr(>F[GG]) time 0.7551589, grp:time 0.9513520
+    const r = analyze("twoway", table("grouped", [Y1, Y2]), { repeated: true });
+    expect(r.title).toBe("Two-way repeated-measures ANOVA");
+    expect(r.sections[0].table!.rows).toEqual([
+      ["Row factor × Column factor", "0.03254 (3, 12)", "0.9917", "ns", "No", "0.9514"],
+      ["Row factor (repeated)", "0.2456 (3, 12)", "0.8629", "ns", "No", "0.7552"],
+      ["Column factor (between subjects)", "264.5 (1, 4)", "<0.0001", "****", "Yes", "—"],
+    ]);
+    expect(r.sections[0].note).toMatch(/epsilon = 0\.5656/);
+  });
+  it("comparisons between groups at one row use the pooled between/within error (Satterthwaite df)", () => {
+    // R: MSS <- 1/12; MSE <- 56.33333333/12; v <- (MSS + 3*MSE)/4
+    //    df <- (MSS+3*MSE)^2/(MSS^2/4+(3*MSE)^2/12); t <- 2/sqrt(v*2/3)   → t = 1.301583, df = 12.14116
+    //    Šídák over 4 rows: 1-(1-2*pt(-t,df))^4 = 0.6245342
+    const r = analyze("twoway", table("grouped", [Y1, Y2]), { repeated: true, postHoc: "sidak", compare: "withinRows" });
+    const row1 = r.sections.find((s) => s.table?.headers.includes("Comparison"))!.table!.rows[0];
+    expect(row1).toEqual(["Row 1", "A vs. B", "-2", "-6.484 to 2.484", "1.302", "12.141", "No", "ns", "0.6245"]);
+  });
+  it("every Compare option is honored", () => {
+    const t = table("grouped", [Y1, Y2]);
+    const counts = (["withinRows", "withinColumns", "columnMeans", "rowMeans", "allCells"] as const).map(
+      (compare) => analyze("twoway", t, { repeated: true, compare, postHoc: "tukey" }).sections.find((s) => s.table?.headers.includes("Comparison"))!.table!.rows.length,
+    );
+    expect(counts).toEqual([4, 12, 1, 6, 28]);
+  });
+  it("an empty titled row is ignored, and missing values switch to the mixed model", () => {
+    const withGap = (Y: number[][]) => Y.map((v) => [v[0], null, ...v.slice(1)]);
+    const t = table("grouped", [withGap(Y1), withGap(Y2)], { rowTitles: ["a", "b", "c", "d", "e"] });
+    const r = analyze("twoway", t, { repeated: true });
+    expect(r.error).toBeUndefined();
+    expect(r.sections[0].table!.rows[0][1]).toBe("0.03254 (3, 12)");
+    expect(r.brackets.map((b) => b.keyA)).toEqual(["0:0", "2:0", "3:0", "4:0"]);
+    const t2 = table("grouped", [Y1, Y2]);
+    t2.datasets[0].values[0][2] = null;
+    const m = analyze("twoway", t2, { repeated: true });
+    expect(m.title).toMatch(/Mixed-effects/);
+    expect(m.sections[0].note).toMatch(/missing values/);
+  });
+});
+
+describe("analysis speed", () => {
+  it("fast studentized range matches R ptukey / qtukey", () => {
+    // R: ptukey(3.5,3,10,lower=F) = 0.07710331; ptukey(6,60,540,lower=F) = 0.02998241; ptukey(3.2,5,2.5,lower=F) = 0.3748606
+    //    qtukey(.95,3,10) = 3.876777; qtukey(.95,60,540) = 5.801188
+    expect(tukeyDistribution(3, 10).pValue(3.5)).toBeCloseTo(0.07710331, 7);
+    expect(tukeyDistribution(60, 540).pValue(6)).toBeCloseTo(0.02998241, 7);
+    expect(tukeyDistribution(5, 2.5).pValue(3.2)).toBeCloseTo(0.3748606, 6);
+    expect(tukeyDistribution(3, 10).quantile(0.95)).toBeCloseTo(3.876777, 5);
+    expect(tukeyDistribution(60, 540).quantile(0.95)).toBeCloseTo(5.801188, 5);
+  });
+  it("fast BKY q values equal the reference implementation", () => {
+    const p = Array.from({ length: 300 }, (_, i) => (i % 7 === 0 ? 0.0001 * ((i * 37) % 11) : (((i * 7919) % 1000) / 1000) * 0.1));
+    const a = bkyAdjust(p);
+    bkyAdjustFast(p).forEach((q, i) => expect(q).toBeCloseTo(a[i], 10));
+  });
+  it("10,000 row-by-row t tests and Tukey with 60 groups run quickly", () => {
+    const N = 10000;
+    const big = table("grouped", [
+      [Array.from({ length: N }, (_, i) => i), Array.from({ length: N }, (_, i) => i + 1 + (i % 5))],
+      [Array.from({ length: N }, (_, i) => i + 0.5), Array.from({ length: N }, (_, i) => i + 2 + (i % 3))],
+    ]);
+    let s = performance.now();
+    expect(analyze("multiplet", big).error).toBeUndefined();
+    expect(performance.now() - s).toBeLessThan(5000);
+    const wide = table("column", Array.from({ length: 60 }, (_, k) => [Array.from({ length: 10 }, (_, i) => i + k * 0.1 + (i % 3))]));
+    s = performance.now();
+    const r = analyze("oneway", wide, { postHoc: "tukey" });
+    expect(performance.now() - s).toBeLessThan(5000);
+    expect(r.brackets.length).toBe(1770);
+  }, 30000);
+});
+
+import { runAnalysis as runSpec } from "../../lib/analyses";
+import { summarize, transformTable } from "../../lib/tableData";
+describe("connections between the December 2026 fixes", () => {
+  it("an analysis whose compared data set was deleted says so instead of comparing other data sets", () => {
+    const t = newTable("column");
+    const r = runSpec({ id: "a", name: "t", tableId: t.id, type: "ttest", options: { a: 0, b: 1, deletedDataset: "The data set this analysis compared was deleted." } }, t);
+    expect(r.error).toMatch(/deleted/);
+  });
+  it("a blank N leaves the mean on graphs but not in analyses", () => {
+    const t = newTable("column");
+    t.entryMode = "meanSdN";
+    t.datasets[0].values = [[10], [2], [null]];
+    expect(summarize(t, 0, 0)).toBeNull();
+    const g = summarize(t, 0, 0, { allowMissingN: true });
+    expect(g?.mean).toBe(10);
+    expect(g?.sd).toBe(2);
+    expect(g?.sem).toBeNaN();
+  });
+  it("log transforms of mean/SD/N data refuse with a message instead of producing wrong SDs", () => {
+    const t = newTable("column");
+    t.entryMode = "meanSdN";
+    t.datasets[0].values = [[10], [2], [5]];
+    expect(() => transformTable(t, "log10y")).toThrow();
+  });
+});

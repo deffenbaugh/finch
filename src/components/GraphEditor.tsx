@@ -6,6 +6,9 @@ import type { GraphSpec, ShapeKind } from "../types";
 import { GraphView, type ElementRef } from "../graph/GraphView";
 import { resultsForTable } from "../lib/actions";
 import { letter } from "../lib/factory";
+import { resolveStyle } from "../lib/styles";
+import { colorConflicts, VISION_MODES, type VisionMode } from "../graph/colorVision";
+import { isModalOpen, isTextTarget } from "./common";
 import { AnnotationPanel, AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, ShapePanel, SurvivalPanel, TitlePanel, useGraphEdit } from "./FormatPanels";
 
 /** Currently selected graph element (shared by the editor, dialog and menus). */
@@ -33,9 +36,9 @@ function refTitle(ref: ElementRef, graph: GraphSpec, dsTitle: (i: number) => str
       return `Format ${part} — ${dsTitle(ref.ds)}`;
     }
     case "axis":
-      return `Format ${ref.axis.toUpperCase()} axis`;
+      return ref.axis === "y2" ? "Format right Y axis" : `Format ${ref.axis.toUpperCase()} axis`;
     case "axisTitle":
-      return `${ref.axis.toUpperCase()} axis title`;
+      return ref.axis === "y2" ? "Right Y axis title" : `${ref.axis.toUpperCase()} axis title`;
     case "title":
       return "Graph title";
     case "legend":
@@ -117,7 +120,7 @@ function ElementDialog({ graph, sel, focusKey, onClose, dsTitle }: { graph: Grap
       <div className="flex cursor-move items-center gap-1 border-b border-sp-border bg-gradient-to-b from-[#f7f9fc] to-[#e8eef6] px-2 py-1.5" onPointerDown={drag}>
         <GripHorizontal size={13} className="text-[#8a97a6]" />
         <div className="flex-1 truncate text-[12px] font-semibold text-[#1d3557]">{refTitle(sel, graph, dsTitle)}</div>
-        <button className="rounded p-0.5 hover:bg-black/5" onPointerDown={(e) => e.stopPropagation()} onClick={onClose} title="Close (Esc)">
+        <button className="rounded p-0.5 hover:bg-black/5" onPointerDown={(e) => e.stopPropagation()} onClick={onClose} title="Close (Esc)" aria-label="Close">
           <X size={14} />
         </button>
       </div>
@@ -137,6 +140,17 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
   const sel = selState.graphId === graph.id ? selState.ref : null;
   const setSel = (ref: ElementRef | null, focus = false) => selState.set(graph.id, ref, focus);
   const ed = useGraphEdit(graph.id);
+  // colour-vision preview (not saved, not exported) and warnings about colours that are hard to tell apart
+  const [vision, setVision] = React.useState<VisionMode | null>(null);
+  const conflicts = React.useMemo(() => {
+    if (!t) return [];
+    const grouped = t.kind === "grouped" || graph.kind === "contingencyBar";
+    return colorConflicts(t.datasets.map((_, i) => resolveStyle(graph, i, grouped).color));
+  }, [graph, t]);
+  const conflictText = conflicts
+    .slice(0, 4)
+    .map((c) => `${t?.datasets[c.a]?.title || letter(c.a)} and ${t?.datasets[c.b]?.title || letter(c.b)} look alike ${c.mode === "normal" ? "even with normal vision" : `with ${c.mode}`} (ΔE ${c.deltaE.toFixed(1)})`)
+    .join("\n");
 
   // Drop selections that no longer exist
   React.useEffect(() => {
@@ -156,10 +170,10 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
   // Keyboard: Delete removes the selected bracket / text, Esc closes the dialog
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isModalOpen()) return;
       const el = document.activeElement as HTMLElement | null;
-      const inText = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
-      if (inText) {
-        if (e.key === "Escape") el!.blur();
+      if (isTextTarget(el) || isTextTarget(e.target)) {
+        if (e.key === "Escape" && el && el !== document.body) el.blur();
         return;
       }
       if (e.key === "Escape") (setSel(null), selState.setDrawTool(null));
@@ -220,6 +234,7 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
               onShapeChange={(id, patch) => apply((d) => void Object.assign(findG(d).shapes!.find((x) => x.id === id)!, patch), `shapemove-${id}`)}
               onResize={(w, h) => apply((d) => void Object.assign(findG(d).format, { width: w, height: h }), `resize-${gid}`)}
               onContextMenu={(cx, cy, px, py) => setCtx({ cx, cy, px, py })}
+              vision={vision}
             />
           </div>
         </div>
@@ -261,11 +276,30 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
           {selState.drawTool ? "Drag on the graph to draw · Esc to cancel" : sel ? "Editing in the format dialog · Delete removes text, shapes and brackets" : "Click any part of the graph to format it · right-click for more"}
         </span>
         <div className="ml-auto flex items-center gap-1">
-          <button className="rounded p-0.5 hover:bg-[#dbe6f3]" onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 4) / 4))} title="Zoom out (⌘-)">
+          {conflicts.length > 0 && (
+            <span className="cursor-help rounded bg-[#fff3cd] px-1.5 text-[#7a5300]" title={`${conflictText}${conflicts.length > 4 ? `\n…and ${conflicts.length - 4} more` : ""}\nGive one of them another color, or a different symbol or pattern.`}>
+              ⚠ {conflicts.length} color pair{conflicts.length > 1 ? "s" : ""} hard to tell apart
+            </span>
+          )}
+          <select
+            className="rounded border border-[#c5d0dc] bg-white px-1 py-0 text-[11px]"
+            value={vision ?? ""}
+            onChange={(e) => setVision((e.target.value || null) as VisionMode | null)}
+            title="Preview the graph as seen with color blindness or in grayscale (the graph itself is not changed)"
+            aria-label="Color vision preview"
+          >
+            <option value="">Normal vision</option>
+            {VISION_MODES.map((m) => (
+              <option key={m.value} value={m.value} title={m.hint}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <button className="rounded p-0.5 hover:bg-[#dbe6f3]" onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 4) / 4))} title="Zoom out (⌘-)" aria-label="Zoom out">
             <ZoomOut size={14} />
           </button>
-          <input type="range" min={0.5} max={4} step={0.25} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} className="w-[90px]" title="Zoom" />
-          <button className="rounded p-0.5 hover:bg-[#dbe6f3]" onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.25) * 4) / 4))} title="Zoom in (⌘=)">
+          <input type="range" min={0.5} max={4} step={0.25} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} className="w-[90px]" title="Zoom" aria-label="Zoom" />
+          <button className="rounded p-0.5 hover:bg-[#dbe6f3]" onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.25) * 4) / 4))} title="Zoom in (⌘=)" aria-label="Zoom in">
             <ZoomIn size={14} />
           </button>
           <button className="w-11 rounded text-center tabular-nums hover:bg-[#dbe6f3]" onClick={() => setZoom(1)} title="Actual size (⌘0)">

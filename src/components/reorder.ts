@@ -29,6 +29,8 @@ export function useReorder(group: string, axis: "x" | "y", onMove: (from: number
         .filter((x) => Number.isFinite(x.i))
         .sort((a, b) => a.i - b.i);
     const mv = (ev: PointerEvent) => {
+      // the button was released somewhere we did not hear about (outside the window)
+      if (ev.buttons === 0) return cancel();
       if (!moved.current) {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
         moved.current = true;
@@ -43,6 +45,9 @@ export function useReorder(group: string, axis: "x" | "y", onMove: (from: number
     const up = () => {
       window.removeEventListener("pointermove", mv);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
+      document.documentElement.removeEventListener("mouseleave", leave);
       window.removeEventListener("keydown", esc);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
@@ -58,13 +63,23 @@ export function useReorder(group: string, axis: "x" | "y", onMove: (from: number
       window.addEventListener("click", kill, { capture: true, once: true });
       setTimeout(() => window.removeEventListener("click", kill, { capture: true }), 0);
     };
-    const esc = (ke: KeyboardEvent) => {
-      if (ke.key !== "Escape") return;
+    /** End the drag without moving anything. */
+    function cancel() {
       moved.current = false;
       up();
+    }
+    const esc = (ke: KeyboardEvent) => {
+      if (ke.key === "Escape") cancel();
+    };
+    // the pointer left the window with the button up: no pointerup will ever arrive
+    const leave = (me: MouseEvent) => {
+      if (me.buttons === 0) cancel();
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
+    document.documentElement.addEventListener("mouseleave", leave);
     window.addEventListener("keydown", esc);
   };
 

@@ -4,8 +4,9 @@ import type { GraphSpec } from "../types";
 import { GraphView } from "../graph/GraphView";
 import { Modal, Select } from "./common";
 import { createLayoutWith, makeUniform, resultsForTable, UNIFORM_PARTS, type UniformPart } from "../lib/actions";
+import { formatCompatible } from "../lib/factory";
 
-function GraphTile({ graph, checked, onToggle, badge }: { graph: GraphSpec; checked: boolean; onToggle: () => void; badge?: string }) {
+function GraphTile({ graph, checked, onToggle, badge, note }: { graph: GraphSpec; checked: boolean; onToggle: () => void; badge?: string; note?: string }) {
   const project = useStore((s) => s.project);
   const t = project.tables.find((x) => x.id === graph.tableId);
   const results = React.useMemo(() => (t ? resultsForTable(project, t.id) : []), [project, t]);
@@ -23,6 +24,7 @@ function GraphTile({ graph, checked, onToggle, badge }: { graph: GraphSpec; chec
       <span className="mt-1 w-[128px] truncate text-center text-[#37474f]" title={graph.name}>
         {graph.name}
       </span>
+      {note && <span className="w-[128px] truncate text-center text-[10px] text-[#a0662b]">{note}</span>}
     </button>
   );
 }
@@ -102,6 +104,8 @@ export function UniformDialog({ graphIds, sourceId }: { graphIds: string[]; sour
     return UNIFORM_PARTS.filter((p) => p.def).map((p) => p.id);
   });
   const others = project.graphs.filter((g) => g.id !== src);
+  const srcKind = project.graphs.find((g) => g.id === src)?.kind;
+  const compatible = (g: GraphSpec) => !!srcKind && formatCompatible(srcKind, g.kind);
   const toggleT = (id: string) => setTargets((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
   const setAll = (v: boolean) => setParts(v ? UNIFORM_PARTS.map((p) => p.id) : []);
   return (
@@ -160,6 +164,9 @@ export function UniformDialog({ graphIds, sourceId }: { graphIds: string[]; sour
           <div className="mb-1 flex items-center font-semibold text-[#22385a]">
             Apply to
             <span className="ml-auto flex gap-2 font-normal">
+              <button className="text-[11px] text-[#1a73e8] hover:underline" onClick={() => setTargets(others.filter(compatible).map((g) => g.id))} title="Graphs of a similar type (e.g. all graphs with groups on the X axis)">
+                Similar graphs
+              </button>
               <button className="text-[11px] text-[#1a73e8] hover:underline" onClick={() => setTargets(others.map((g) => g.id))}>
                 All graphs
               </button>
@@ -170,7 +177,7 @@ export function UniformDialog({ graphIds, sourceId }: { graphIds: string[]; sour
           </div>
           <div className="grid grid-cols-3 gap-2">
             {others.map((g) => (
-              <GraphTile key={g.id} graph={g} checked={targets.includes(g.id)} onToggle={() => toggleT(g.id)} />
+              <GraphTile key={g.id} graph={g} checked={targets.includes(g.id)} onToggle={() => toggleT(g.id)} note={compatible(g) ? undefined : "Different type: some settings may not fit"} />
             ))}
           </div>
         </div>

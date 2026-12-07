@@ -4,6 +4,7 @@ import { useStore } from "../store/project";
 import { Modal, Select } from "./common";
 import { getSettings, resetSettings, setSettings, type Settings } from "../lib/settings";
 import { GraphPrefsPanel } from "./GraphPrefs";
+import { getWorkflowPrefs, setWorkflowPrefs } from "../lib/workflowPrefs";
 
 function useSettings(): Settings {
   const [, force] = React.useReducer((x: number) => x + 1, 0);
@@ -34,6 +35,7 @@ const TABS = [
 
 export function SettingsDialog() {
   const s = useSettings();
+  const w = getWorkflowPrefs();
   const close = () => useStore.getState().setDialog(null);
   const [tab, setTab] = React.useState<(typeof TABS)[number][0]>("appearance");
   return (
@@ -96,6 +98,12 @@ export function SettingsDialog() {
               </Row>
               <Row label="Crash recovery" hint="Keeps a copy of unsaved changes and offers to restore it if Finch quits unexpectedly.">
                 <input type="checkbox" checked={s.autosave} onChange={(e) => setSettings({ autosave: e.target.checked })} />
+              </Row>
+              <Row label="Keep a backup copy when saving" hint="Before a project file is saved over, its previous version is copied to “<name> (backup).finch” in the same folder.">
+                <input type="checkbox" checked={w.keepBackup} onChange={(e) => setWorkflowPrefs({ keepBackup: e.target.checked })} />
+              </Row>
+              <Row label="Open projects in a new window" hint="New Project and Open use a separate window when the current window already holds a project, so you can work on several projects at once.">
+                <input type="checkbox" checked={w.newWindows} onChange={(e) => setWorkflowPrefs({ newWindows: e.target.checked })} />
               </Row>
               <div className="py-3 text-[11px] text-[#7a8796]">Settings are stored on this Mac only; they are not saved inside project files.</div>
             </>

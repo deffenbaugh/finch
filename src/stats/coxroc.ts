@@ -1,9 +1,11 @@
 /**
  * Cox proportional hazards regression (Efron ties, as R's coxph default)
- * and ROC curve analysis (AUC with Hanley-McNeil standard error).
+ * and ROC curve analysis (AUC with DeLong standard error and CI; P value from
+ * the Mann-Whitney test).
  */
 import { chi2Sf, normInv, normSf } from "./distributions";
 import { invert, type Matrix } from "./linalg";
+import { mannWhitney } from "./nonparametric";
 
 export interface CoxResult {
   coef: number[];
@@ -20,6 +22,10 @@ export interface CoxResult {
   n: number;
   events: number;
   converged: boolean;
+  /** Set when the fit did not converge, e.g. a coefficient diverges (separation). */
+  warning?: string;
+  /** Per coefficient: true when it appears to diverge to ±∞. */
+  infinite?: boolean[];
 }
 
 /** Fit a Cox model: time, event (1/0), covariates z[i][j]. */
@@ -107,7 +113,24 @@ export function coxRegression(time: number[], event: number[], z: number[][]): C
       break;
     }
   }
-  const V = invert(cur.I) ?? cur.I.map((r) => r.map(() => NaN));
+  // Monotone likelihood (separation): the log-likelihood levels off while a
+  // coefficient keeps growing towards ±∞ and its information goes to 0. As in
+  // R's coxph, flag a coefficient when one more Newton step would still move it
+  // by more than a small fraction of its size.
+  const Ifinal = invert(cur.I);
+  const lastStep = Ifinal ? Ifinal.map((r) => r.reduce((a, v, c) => a + v * cur.U[c], 0)) : null;
+  const infinite = beta.map((b, j) => {
+    if (!lastStep) return true;
+    const st = Math.abs(lastStep[j]);
+    return !Number.isFinite(st) || (st > 1e-9 && st > Math.sqrt(1e-9) * Math.abs(b));
+  });
+  let warning: string | undefined;
+  if (p > 0 && infinite.some(Boolean)) {
+    converged = false;
+    const which = infinite.map((f, j) => (f ? j + 1 : 0)).filter(Boolean);
+    warning = `The model did not converge: coefficient${which.length > 1 ? "s" : ""} ${which.join(", ")} may be infinite (monotone likelihood, e.g. all events in one group). Hazard ratios, standard errors and Wald P values are not reliable; the likelihood-ratio test is still valid.`;
+  } else if (!converged) warning = "The model did not converge.";
+  const V = Ifinal ?? cur.I.map((r) => r.map(() => NaN));
   const se = beta.map((_, i) => Math.sqrt(V[i][i]));
   const z975 = normInv(0.975);
   const I0inv = invert(e0.I);
@@ -129,6 +152,8 @@ export function coxRegression(time: number[], event: number[], z: number[][]): C
     n,
     events: event.filter(Boolean).length,
     converged,
+    warning,
+    infinite,
   };
 }
 
@@ -145,9 +170,14 @@ export interface RocPoint {
 
 export interface RocResult {
   auc: number;
+  /** DeLong standard error of the AUC. */
   se: number;
+  /** DeLong confidence interval, clipped to [0, 1]. */
   ci: [number, number];
+  /** P value for AUC = 0.5 (two-sided Mann-Whitney test). */
   p: number;
+  /** How the P value was computed: exact Mann-Whitney distribution or normal approximation. */
+  pMethod?: "exact" | "normal";
   /** "higher" when patients have higher values than controls. */
   direction: "higher" | "lower";
   points: RocPoint[];
@@ -173,11 +203,25 @@ export function rocCurve(controls: number[], patients: number[]): RocResult {
   let auc = wins / (nA * nN);
   const direction: "higher" | "lower" = auc >= 0.5 ? "higher" : "lower";
   if (direction === "lower") auc = 1 - auc;
-  const q1 = auc / (2 - auc);
-  const q2 = (2 * auc * auc) / (1 + auc);
-  const se = Math.sqrt((auc * (1 - auc) + (nA - 1) * (q1 - auc * auc) + (nN - 1) * (q2 - auc * auc)) / (nA * nN));
+  // DeLong variance from the placement values (as pROC ci.auc(method = "delong"))
+  const sgn = direction === "higher" ? 1 : -1;
+  const psi = (a: number, c: number) => (sgn * (a - c) > 0 ? 1 : a === c ? 0.5 : 0);
+  const v10 = patients.map((a) => controls.reduce((s, c) => s + psi(a, c), 0) / nN);
+  const v01 = controls.map((c) => patients.reduce((s, a) => s + psi(a, c), 0) / nA);
+  const sampleVar = (v: number[]) => {
+    if (v.length < 2) return NaN;
+    const m = v.reduce((s, x) => s + x, 0) / v.length;
+    return v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length - 1);
+  };
+  const se = Math.sqrt(sampleVar(v10) / nA + sampleVar(v01) / nN);
   const z = normInv(0.975);
-  const p = 2 * normSf(Math.abs(auc - 0.5) / se);
+  // P value for H0: AUC = 0.5, which is the Mann-Whitney null hypothesis.
+  // As R (>= 4.4) wilcox.test: the exact (conditional, if there are ties)
+  // distribution when both groups have < 50 values, otherwise the normal
+  // approximation with tie and continuity correction.
+  const pExact = nA < 50 && nN < 50;
+  const p = nA > 0 && nN > 0 ? mannWhitney(controls, patients, { exact: pExact, correct: true }).p : NaN;
+  const ci: [number, number] = Number.isFinite(se) ? [Math.max(0, auc - z * se), Math.min(1, auc + z * se)] : [NaN, NaN];
   const vals = [...new Set([...controls, ...patients])].sort((a, b) => a - b);
   const cuts = vals.slice(0, -1).map((v, i) => (v + vals[i + 1]) / 2);
   const points: RocPoint[] = cuts.map((c) => {
@@ -187,5 +231,5 @@ export function rocCurve(controls: number[], patients: number[]): RocResult {
     const spec = tn / nN;
     return { cutoff: c, sensitivity: sens, specificity: spec, sensCI: wilson(tp, nA), specCI: wilson(tn, nN), lr: spec < 1 ? sens / (1 - spec) : Infinity };
   });
-  return { auc, se, ci: [Math.max(0, auc - z * se), Math.min(1, auc + z * se)], p, direction, points, nControls: nN, nPatients: nA };
+  return { auc, se, ci, p, pMethod: pExact ? "exact" : "normal", direction, points, nControls: nN, nPatients: nA };
 }

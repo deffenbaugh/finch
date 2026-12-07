@@ -6,13 +6,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { saveFile } from "./io";
 
+// eslint-disable-next-line no-control-regex
+const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
 export function elementToSvgString(el: ReactElement): string {
-  let s = renderToStaticMarkup(el);
+  // control characters (e.g. pasted into a title) are not allowed in XML and would make the file unreadable
+  let s = renderToStaticMarkup(el).replace(XML_INVALID, "");
   if (!s.includes("xmlns=")) s = s.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
   return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n${s}`;
 }
 
-function svgSize(svg: string): { w: number; h: number } {
+export function svgSize(svg: string): { w: number; h: number } {
   const vb = /viewBox="([\d.\s-]+)"/.exec(svg);
   if (vb) {
     const [, , w, h] = vb[1].trim().split(/\s+/).map(Number);
@@ -27,11 +31,23 @@ function withPointUnits(svg: string): string {
   return svg.replace(/<svg([^>]*?)\swidth="[^"]*"\sheight="[^"]*"/, `<svg$1 width="${w}pt" height="${h}pt"`);
 }
 
+const MONO_FONTS = /^(courier|courier new|menlo|monaco|consolas|andale mono|lucida console|sf mono|monospace)$/;
+const SERIF_FONTS = /^(times|times new roman|georgia|garamond|cambria|palatino|palatino linotype|book antiqua|baskerville|hoefler text|didot|constantia|serif)$/;
+
+/**
+ * The PDF standard font closest to a screen font: monospaced → Courier, serif → Times,
+ * everything else (Arial, Helvetica, Calibri, Verdana, …) → Helvetica.
+ */
+export function pdfFontFor(family: string): "helvetica" | "times" | "courier" {
+  const first = (family.split(",")[0] ?? "").trim().replace(/^['"]|['"]$/g, "").toLowerCase();
+  if (MONO_FONTS.test(first)) return "courier";
+  if (SERIF_FONTS.test(first)) return "times";
+  return "helvetica";
+}
+
 /** Map screen fonts to PDF standard-14 fonts (keeps text as real, selectable text). */
-function pdfFonts(svg: string): string {
-  return svg
-    .replace(/font-family="(Arial|Helvetica)"/g, 'font-family="helvetica"')
-    .replace(/font-family="Times New Roman"/g, 'font-family="times"');
+export function pdfFonts(svg: string): string {
+  return svg.replace(/font-family="([^"]*)"/g, (_m, fam: string) => `font-family="${pdfFontFor(fam.replace(/&quot;/g, '"').replace(/&#x27;/g, "'"))}"`);
 }
 
 export async function svgToPdfBytes(svg: string): Promise<Uint8Array> {
@@ -64,7 +80,7 @@ const CRC_TABLE = (() => {
   return t;
 })();
 
-function crc32(bytes: Uint8Array): number {
+export function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
@@ -89,7 +105,8 @@ function insertPhys(png: Uint8Array, dpi: number): Uint8Array {
   return out;
 }
 
-export async function svgToPngBytes(svg: string, dpi = 600): Promise<Uint8Array> {
+/** Draw an SVG on a white canvas at the given resolution (the SVG's size is in points, 72 per inch). */
+export async function svgToCanvas(svg: string, dpi: number): Promise<HTMLCanvasElement> {
   const { w, h } = svgSize(svg);
   const scale = dpi / 72;
   const canvas = document.createElement("canvas");
@@ -110,6 +127,11 @@ export async function svgToPngBytes(svg: string, dpi = 600): Promise<Uint8Array>
   } finally {
     URL.revokeObjectURL(url);
   }
+  return canvas;
+}
+
+export async function svgToPngBytes(svg: string, dpi = 600): Promise<Uint8Array> {
+  const canvas = await svgToCanvas(svg, dpi);
   const blob: Blob = await new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG encode failed"))), "image/png"));
   return insertPhys(new Uint8Array(await blob.arrayBuffer()), dpi);
 }
@@ -130,4 +152,48 @@ export async function exportElement(el: ReactElement, baseName: string, format: 
   if (format === "svg") return saveFile(withPointUnits(svg), `${safe}.svg`, [{ name: "SVG image", extensions: ["svg"] }], "image/svg+xml");
   if (format === "pdf") return saveFile(await svgToPdfBytes(svg), `${safe}.pdf`, [{ name: "PDF document", extensions: ["pdf"] }], "application/pdf");
   return saveFile(await svgToPngBytes(svg, 600), `${safe}.png`, [{ name: "PNG image (600 DPI)", extensions: ["png"] }], "image/png");
+}
+
+// ---------------- export size presets for journals
+
+export interface JournalPreset {
+  id: string;
+  label: string;
+  /** Figure width in millimetres. */
+  widthMm: number;
+}
+
+/** Usual figure widths: single column, 1.5 columns, and the two common double-column widths. */
+export const JOURNAL_WIDTHS: JournalPreset[] = [
+  { id: "single", label: "Single column (85 mm)", widthMm: 85 },
+  { id: "oneHalf", label: "1.5 columns (114 mm)", widthMm: 114 },
+  { id: "double174", label: "Double column (174 mm)", widthMm: 174 },
+  { id: "double180", label: "Double column (180 mm)", widthMm: 180 },
+];
+
+export const JOURNAL_DPIS = [300, 600, 1200] as const;
+
+export const MM_PER_PT = 25.4 / 72;
+
+/**
+ * Give an SVG document a new physical size (width in mm, height in proportion): its viewBox is kept, so
+ * everything scales together, and width / height are written in points.
+ */
+export function resizeSvg(svg: string, widthMm: number): { svg: string; wPt: number; hPt: number } {
+  const { w, h } = svgSize(svg);
+  const wPt = widthMm / MM_PER_PT;
+  const hPt = (h / w) * wPt;
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  const out = svg.replace(/<svg([^>]*?)>/, (_m, attrs: string) => {
+    let a = attrs.replace(/\swidth="[^"]*"/, "").replace(/\sheight="[^"]*"/, "");
+    if (!/viewBox=/.test(a)) a += ` viewBox="0 0 ${w} ${h}"`;
+    return `<svg${a} width="${r(wPt)}" height="${r(hPt)}">`;
+  });
+  return { svg: out, wPt, hPt };
+}
+
+/** Pixel size of an export: width in mm at a resolution in dots per inch. */
+export function pixelSize(widthMm: number, aspect: number, dpi: number): { w: number; h: number } {
+  const w = Math.round((widthMm / 25.4) * dpi);
+  return { w, h: Math.max(1, Math.round(w * aspect)) };
 }

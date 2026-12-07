@@ -60,13 +60,14 @@ import { useStore, findGraph, findTable } from "../store/project";
 import { PALETTES } from "../lib/palettes";
 import type { ErrorBarMode, GraphFormat, GraphKind, NumberFormat, PaletteId, ShapeKind } from "../types";
 import { activeGraphId, addGraphFor, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
-import { allowedGraphKinds, hasCategoryAxis } from "../lib/factory";
+import { allowedGraphKinds, formatCompatible, hasCategoryAxis } from "../lib/factory";
 import { ANALYSES } from "../lib/analyses";
 import { runCommand, broadcast } from "../lib/commands";
 import { useGraphSelection } from "./GraphEditor";
 import { NUMBER_FORMATS, useGraphEdit } from "./FormatPanels";
 import { ColorButton } from "./ColorPicker";
 import { uid } from "../lib/ids";
+import { commitPendingEdits } from "../lib/editing";
 
 // ------------------------------------------------------------------ building blocks
 
@@ -82,6 +83,11 @@ export interface MenuItem {
 
 /** Keep keyboard focus (and the text selection) where it is when a toolbar button is pressed. */
 const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+/** Toolbar buttons keep focus where it is, so a cell still being typed in is committed explicitly first. */
+const committed = (f: () => unknown) => () => {
+  commitPendingEdits();
+  void f();
+};
 
 function Popover({ anchor, onClose, children }: { anchor: HTMLElement; onClose: () => void; children: React.ReactNode }) {
   const r = anchor.getBoundingClientRect();
@@ -144,12 +150,12 @@ function Tool({ icon, title, onClick, disabled, active, menu, wide }: { icon: Re
   const main = onClick ?? (menu ? () => setOpen((o) => !o) : undefined);
   return (
     <div ref={ref} className={`tb-tool ${active ? "active" : ""} ${disabled ? "disabled" : ""}`}>
-      <button className="tb-main" onMouseDown={keepFocus} onClick={main} disabled={disabled} title={title}>
+      <button className="tb-main" onMouseDown={keepFocus} onClick={main} disabled={disabled} title={title} aria-label={title}>
         {icon}
         {wide && <span className="ml-1 text-[11.5px]">{wide}</span>}
       </button>
       {menu && (
-        <button className="tb-caret" onMouseDown={keepFocus} onClick={() => setOpen((o) => !o)} disabled={disabled} title={`${title} — more`}>
+        <button className="tb-caret" onMouseDown={keepFocus} onClick={() => setOpen((o) => !o)} disabled={disabled} title={`${title} — more`} aria-label={`${title} — more options`} aria-haspopup="menu" aria-expanded={open}>
           <ChevronDown size={10} />
         </button>
       )}
@@ -409,9 +415,9 @@ export function Ribbon() {
           <Tool
             icon={<FilePlus2 size={17} />}
             title="New project or data table"
-            onClick={newProject}
+            onClick={committed(newProject)}
             menu={[
-              { label: "New project…", onClick: newProject, hint: "⌘N" },
+              { label: "New project…", onClick: committed(newProject), hint: "⌘N" },
               { label: "New data table and graph…", onClick: () => setDialog({ kind: "welcome" }) },
               { label: "Tutorial data sets…", onClick: () => setDialog({ kind: "welcome" }) },
             ]}
@@ -419,23 +425,24 @@ export function Ribbon() {
           <Tool
             icon={<FolderOpen size={17} />}
             title="Open project"
-            onClick={openProject}
+            onClick={committed(openProject)}
             menu={[
-              { label: "Open…", onClick: openProject, hint: "⌘O" },
+              { label: "Open…", onClick: committed(openProject), hint: "⌘O" },
               { label: "Open recent…", onClick: () => setDialog({ kind: "recent" }), hint: "⇧⌘O" },
               { sep: true },
-              { label: "Import data (CSV, Excel)…", onClick: importData, hint: "⇧⌘I" },
+              { label: "Import data (CSV, Excel)…", onClick: () => runCommand("import"), hint: "⇧⌘I" },
+              { label: "Import data without preview…", onClick: importData },
             ]}
           />
         </Row2>
         <Row2>
-          <Tool icon={<Save size={17} />} title="Save (⌘S)" onClick={() => saveProject()} />
+          <Tool icon={<Save size={17} />} title="Save (⌘S)" onClick={committed(() => saveProject())} />
           <Tool
             icon={<SaveAll size={17} />}
             title="Save as"
-            onClick={() => saveProject(true)}
+            onClick={committed(() => saveProject(true))}
             menu={[
-              { label: "Save as…", onClick: () => saveProject(true), hint: "⇧⌘S" },
+              { label: "Save as…", onClick: committed(() => saveProject(true)), hint: "⇧⌘S" },
               { label: "Rename project…", onClick: () => runCommand("rename_project") },
             ]}
           />
@@ -615,7 +622,18 @@ export function Ribbon() {
             icon={<Wand2 size={17} />}
             title="Format like another graph"
             disabled={!graph || !otherGraphs.length}
-            menu={otherGraphs.length ? otherGraphs.map((g) => ({ label: g.name, onClick: () => copyFormatFrom(g.id) })) : [{ label: "No other graphs", disabled: true }]}
+            menu={
+              otherGraphs.length
+                ? [
+                    {
+                      label: "Apply this graph's formatting to other graphs…",
+                      onClick: () => gid && setDialog({ kind: "uniform", graphIds: [gid, ...otherGraphs.filter((g) => graph && formatCompatible(graph.kind, g.kind)).map((g) => g.id)], sourceId: gid }),
+                    },
+                    { sep: true },
+                    ...otherGraphs.map((g) => ({ label: g.name, onClick: () => copyFormatFrom(g.id) })),
+                  ]
+                : [{ label: "No other graphs", disabled: true }]
+            }
           />
           <Tool
             icon={<BarChart3 size={17} />}
@@ -801,6 +819,7 @@ export function Ribbon() {
               { label: "PNG (600 dpi)…", disabled: !canExport, onClick: () => exportCurrent("png") },
               { label: "PDF (vector)…", disabled: !canExport, onClick: () => exportCurrent("pdf") },
               { label: "SVG (vector)…", disabled: !canExport, onClick: () => exportCurrent("svg") },
+              { label: "TIFF, journal sizes, PowerPoint, Word…", disabled: !canExport, onClick: () => runCommand("export_options") },
               { sep: true },
               { label: "Data table as CSV…", disabled: !table, onClick: () => table && exportTable(table, "csv") },
               { label: "Data table as Excel…", disabled: !table, onClick: () => table && exportTable(table, "xlsx") },
@@ -808,6 +827,7 @@ export function Ribbon() {
               { label: "All graphs as PNG…", onClick: () => exportAllGraphs("png") },
               { label: "All graphs as PDF…", onClick: () => exportAllGraphs("pdf") },
               { label: "All graphs as SVG…", onClick: () => exportAllGraphs("svg") },
+              { label: "Whole project as one Excel workbook…", onClick: () => runCommand("export_workbook") },
             ]}
           />
         </Row2>

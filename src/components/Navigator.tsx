@@ -4,8 +4,35 @@ import { useStore, deleteSheet } from "../store/project";
 import type { DataTable, GraphSpec, Selection, SelectionType } from "../types";
 import type { ResultSheet } from "../lib/analyses";
 import { GraphView } from "../graph/GraphView";
-import { TableIcon } from "./common";
-import { addGraphFor, addInfo, addLayout, confirmAsk, copyGraphics, createLayoutWith, duplicateSheet, resultsForTable } from "../lib/actions";
+import { isComposingKey, TableIcon } from "./common";
+import { addGraphFor, addInfo, addLayout, confirmDeleteSheet, copyGraphics, createLayoutWith, duplicateSheet, resultsForTable, sheetOrder } from "../lib/actions";
+import { registerPendingEdit } from "../lib/editing";
+
+const sameSheet = (a: Selection, b: Selection) => a.type === b.type && a.id === b.id;
+
+/**
+ * The sheet to open after `gone` (the open sheet) was deleted: the next sheet in
+ * navigator order that still exists, else the previous one, else any sheet.
+ */
+export function neighbourAfterDelete(before: Selection[], gone: Selection, after: Selection[]): Selection | null {
+  const alive = (s: Selection) => after.some((x) => sameSheet(x, s));
+  const i = before.findIndex((s) => sameSheet(s, gone));
+  if (i >= 0) {
+    for (let k = i + 1; k < before.length; k++) if (alive(before[k])) return before[k];
+    for (let k = i - 1; k >= 0; k--) if (alive(before[k])) return before[k];
+  }
+  return after[0] ?? null;
+}
+
+/** Delete a sheet; if the open sheet disappears with it, open a neighbouring one instead of a blank page. */
+function deleteSheetAndReselect(sel: Selection) {
+  const st = useStore.getState();
+  const before = sheetOrder();
+  const open = st.selection;
+  st.apply((d) => deleteSheet(d, sel));
+  const after = sheetOrder();
+  if (open && !after.some((s) => sameSheet(s, open))) st.select(neighbourAfterDelete(before, open, after));
+}
 
 /** Small rendering of a graph for the navigator's thumbnail gallery. */
 const Thumb = React.memo(function Thumb({ graph, table, results, selected, onClick, onContext }: { graph: GraphSpec; table: DataTable; results: ResultSheet[]; selected: boolean; onClick: (e: React.MouseEvent) => void; onContext: (e: React.MouseEvent) => void }) {
@@ -60,6 +87,23 @@ function Item({ sel, label, icon, sub }: { sel: Selection; label: string; icon: 
       if (it) it.name = n;
     });
   };
+  // Save, Quit and sheet switches commit a rename that is still being typed.
+  const textRef = React.useRef(text);
+  textRef.current = text;
+  const renameRef = React.useRef(rename);
+  renameRef.current = rename;
+  const finish = React.useRef(false);
+  const commitRename = () => {
+    if (finish.current) return;
+    finish.current = true;
+    renameRef.current(textRef.current);
+    setEditing(false);
+  };
+  React.useEffect(() => {
+    if (!editing) return;
+    finish.current = false;
+    return registerPendingEdit(commitRename);
+  }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => {
     if (!isSel) return;
     const h = (e: Event) => {
@@ -89,11 +133,12 @@ function Item({ sel, label, icon, sub }: { sel: Selection; label: string; icon: 
           className="insp-input h-[18px] flex-1"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onBlur={() => (rename(text), setEditing(false))}
+          onBlur={commitRename}
           onKeyDown={(e) => {
-            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-            if (e.key === "Escape") setEditing(false);
             e.stopPropagation();
+            if (isComposingKey(e)) return; // Enter confirms the input method's text, not the name
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            if (e.key === "Escape") ((finish.current = true), setEditing(false));
           }}
         />
       ) : (
@@ -102,10 +147,10 @@ function Item({ sel, label, icon, sub }: { sel: Selection; label: string; icon: 
       <button
         className="invisible rounded p-0.5 text-[#7a8796] hover:bg-white hover:text-red-600 group-hover:visible"
         title="Delete"
+        aria-label={`Delete ${label}`}
         onClick={(e) => {
           e.stopPropagation();
-          const msg = sel.type === "table" ? `Delete "${label}" and its linked results and graphs?` : `Delete "${label}"?`;
-          confirmAsk(msg).then((ok) => ok && apply((d) => deleteSheet(d, sel)));
+          confirmDeleteSheet(sel, label).then((ok) => ok && deleteSheetAndReselect(sel));
         }}
       >
         <Trash2 size={12} />
@@ -119,14 +164,14 @@ function Folder({ title, count, onAdd, children, addTitle, extra }: { title: str
   return (
     <div className="mb-1">
       <div className="nav-folder">
-        <button onClick={() => setOpen(!open)} className="flex flex-1 items-center gap-1 text-left">
+        <button onClick={() => setOpen(!open)} className="flex flex-1 items-center gap-1 text-left" aria-expanded={open}>
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           {title}
           <span className="ml-1 font-normal text-[#7a8796]">{count}</span>
         </button>
         {extra}
         {onAdd && (
-          <button className="rounded p-0.5 text-[#4f6479] hover:bg-white" onClick={onAdd} title={addTitle ?? `New ${title}`}>
+          <button className="rounded p-0.5 text-[#4f6479] hover:bg-white" onClick={onAdd} title={addTitle ?? `New ${title}`} aria-label={addTitle ?? `New ${title}`}>
             <Plus size={13} />
           </button>
         )}
@@ -182,7 +227,7 @@ export function Navigator() {
           onAdd={currentTableId ? () => addGraphFor(currentTableId) : undefined}
           addTitle="New graph of the current table"
           extra={
-            <button className={`rounded p-0.5 hover:bg-white ${thumbs ? "text-[#1a73e8]" : "text-[#4f6479]"}`} onClick={toggleThumbs} title={thumbs ? "Show graphs as a list" : "Show graph thumbnails"}>
+            <button className={`rounded p-0.5 hover:bg-white ${thumbs ? "text-[#1a73e8]" : "text-[#4f6479]"}`} onClick={toggleThumbs} title={thumbs ? "Show graphs as a list" : "Show graph thumbnails"} aria-label={thumbs ? "Show graphs as a list" : "Show graph thumbnails"} aria-pressed={thumbs}>
               <LayoutGrid size={13} />
             </button>
           }
@@ -284,8 +329,7 @@ function NavContextMenu({ menu, multi, onClose }: { menu: NavMenu; multi: string
     label: "Delete",
     danger: true,
     act: () => {
-      const msg = sel.type === "table" ? `Delete "${label}" and its linked results and graphs?` : `Delete "${label}"?`;
-      confirmAsk(msg).then((ok) => ok && st.apply((d) => deleteSheet(d, sel)));
+      confirmDeleteSheet(sel, label).then((ok) => ok && deleteSheetAndReselect(sel));
     },
   });
   return (

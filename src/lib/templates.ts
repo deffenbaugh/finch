@@ -23,6 +23,24 @@ export interface TableContent {
   replicates: number;
   /** Cells holding text where a number belongs (left blank), with one example for the message. */
   ignored: { count: number; example?: string };
+  /**
+   * Cells marked as excluded in the file (a number followed by "*", see EXCLUDED_MARK), keyed "ds:sub:row"
+   * like DataTable.excluded. Undefined when the file marks none: the table then keeps its own exclusions.
+   */
+  excluded?: string[];
+}
+
+/** Excluded values are written with this mark after the number ("12.5*") and read back as excluded. */
+export const EXCLUDED_MARK = "*";
+
+/** "12.5*" → { text: "12.5", excluded: true }; anything else is returned unchanged. */
+export function splitExcludedMark(s: string): { text: string; excluded: boolean } {
+  const t = (s ?? "").trim();
+  if (t.length > 1 && t.endsWith(EXCLUDED_MARK)) {
+    const inner = t.slice(0, -1).trim();
+    if (parseNumberLoose(inner) !== null || parseNumberLoose(inner, { decimalComma: true }) !== null) return { text: inner, excluded: true };
+  }
+  return { text: s, excluded: false };
 }
 
 const hasX = (k: TableKind) => k === "xy" || k === "survival";
@@ -31,42 +49,104 @@ const EVENT_NOTE = " (1 = event / 0 = censored)";
 /** Ways people write "no value" in a spreadsheet; read as blank. */
 const MISSING = /^(na|n\/a|nan|null|none|missing|-|–|—|\.|#n\/a)$/i;
 
-/** Number in a CSV cell (blank / NA → null; accepts a decimal comma when there is no other separator). */
-export function cellNumber(s: string): number | null | undefined {
+/**
+ * Read a number the way people type it, or null if it isn't one.
+ *   - "1,234", "1,234,567", "12,345.6": thousands separators (groups of three digits after each comma);
+ *   - "0,5", "12,75", "1,2345": a single comma that is not followed by exactly three digits is a decimal comma;
+ *   - with `decimalComma` (semicolon-separated, European files) any single comma is a decimal comma,
+ *     and "1.234,5" uses a dot for thousands;
+ *   - hexadecimal / binary / octal literals ("0x1F", "0b11") and Infinity are not numbers.
+ */
+export function parseNumberLoose(s: string, opts: { decimalComma?: boolean } = {}): number | null {
   const t = s.trim();
-  if (t === "" || MISSING.test(t)) return null;
-  let v = Number(t);
-  if (!Number.isFinite(v) && /^-?\d+,\d+$/.test(t)) v = Number(t.replace(",", "."));
-  return Number.isFinite(v) ? v : undefined; // undefined = text
+  if (t === "" || /^[+-]?0[xob]/i.test(t) || /infinity/i.test(t)) return null;
+  if (!t.includes(",")) {
+    const v = Number(t);
+    return Number.isFinite(v) ? v : null;
+  }
+  let u: string | null = null;
+  if (opts.decimalComma) {
+    if (/^[+-]?\d+,\d+$/.test(t)) u = t.replace(",", ".");
+    else if (/^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(t)) u = t.replace(/\./g, "").replace(",", ".");
+  } else if (/^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(t)) u = t.replace(/,/g, "");
+  else if (/^[+-]?\d+,\d+$/.test(t)) u = t.replace(",", ".");
+  if (u == null) return null;
+  const v = Number(u);
+  return Number.isFinite(v) ? v : null;
 }
 
-// ---------------------------------------------------------------- writing
+/** TRUE / FALSE (spreadsheet booleans) as 1 / 0. */
+const BOOL = /^(true|false)$/i;
 
-/** Rows (heading row first) for a table, in the template layout. */
-export function tableCsvRows(t: DataTable, opts: { blank?: boolean } = {}): string[][] {
-  const n = opts.blank ? (t.kind === "grouped" || t.kind === "contingency" ? t.nRows : 0) : usedRows(t);
+/** Number in a CSV cell (blank / NA → null; text → undefined). See parseNumberLoose for commas. */
+export function cellNumberIn(s: string, opts: { decimalComma?: boolean } = {}): number | null | undefined {
+  const t = s.trim();
+  if (t === "" || MISSING.test(t)) return null;
+  if (BOOL.test(t)) return /^true$/i.test(t) ? 1 : 0;
+  const v = parseNumberLoose(t, opts);
+  return v == null ? undefined : v; // undefined = text
+}
+
+/** Number in a CSV cell (blank / NA → null; text → undefined). */
+export function cellNumber(s: string, opts: { decimalComma?: boolean } = {}): number | null | undefined {
+  return cellNumberIn(s, opts);
+}
+
+/** Delimiter that parseDelimited found in the text the rows came from (";" means decimal commas). */
+export function rowsDelimiter(rows: string[][]): string | undefined {
+  return (rows as string[][] & { delimiter?: string }).delimiter;
+}
+
+/** A heading suffix as written after a data-set title (":Y2", ":N", ":3"…). */
+const SUFFIX = /\s*:\s*(Y\d+|Mean|SD|SEM|N|\d+)$/i;
+
+/** Headings of the X column (if any) and the data columns. */
+function dataHeadings(t: DataTable): string[] {
   const nSub = subcolumnCount(t);
-  const label = t.kind === "grouped" || t.kind === "contingency" || (!opts.blank && t.rowTitles.slice(0, n).some((r) => r && r.trim()));
-  const x = hasX(t.kind);
-  const header: string[] = [];
-  if (label) header.push(t.kind === "grouped" ? "Row factor" : t.kind === "contingency" ? "Outcome" : "Row label");
-  if (x) header.push(t.xTitle || (t.kind === "survival" ? "Time" : "X"));
+  const out: string[] = [];
+  if (hasX(t.kind)) out.push(t.xTitle || (t.kind === "survival" ? "Time" : "X"));
   t.datasets.forEach((d) => {
     for (let s = 0; s < nSub; s++) {
       let suffix = "";
       if (t.entryMode !== "replicates") suffix = [":Mean", t.entryMode === "meanSdN" ? ":SD" : ":SEM", ":N"][s];
       else if (t.kind === "nested") suffix = `:${s + 1}`;
       else if (nSub > 1) suffix = `:Y${s + 1}`;
-      header.push(d.title + suffix + (t.kind === "survival" ? EVENT_NOTE : ""));
+      // a title that itself ends like a suffix ("Day:2", "Ratio:N") gets an explicit one so it reads back whole
+      else if (SUFFIX.test(d.title)) suffix = ":Y1";
+      out.push(d.title + suffix + (t.kind === "survival" ? EVENT_NOTE : ""));
     }
   });
+  return out;
+}
+
+/** Does the exported table start with a row-label column? */
+export function tableHasLabelColumn(t: DataTable, opts: { blank?: boolean } = {}): boolean {
+  const n = opts.blank ? 0 : usedRows(t);
+  if (t.kind === "grouped" || t.kind === "contingency" || (!opts.blank && t.rowTitles.slice(0, n).some((r) => r && r.trim()))) return true;
+  // the heading row must hold some text, or it would be read back as data (titles "0", "10", "100")
+  return !dataHeadings(t).some((h) => h.trim() !== "" && cellNumber(h) === undefined);
+}
+
+// ---------------------------------------------------------------- writing
+
+/** Rows (heading row first) for a table, in the template layout. */
+export function tableCsvRows(t: DataTable, opts: { blank?: boolean; /** Write excluded values with a trailing "*" (default true). */ markExcluded?: boolean } = {}): string[][] {
+  const ex = opts.markExcluded === false ? new Set<string>() : new Set(t.excluded);
+  const mark = (v: number | null | undefined, key: string) => (v == null ? "" : String(v) + (ex.has(key) ? EXCLUDED_MARK : ""));
+  const n = opts.blank ? (t.kind === "grouped" || t.kind === "contingency" ? t.nRows : 0) : usedRows(t);
+  const nSub = subcolumnCount(t);
+  const label = tableHasLabelColumn(t, opts);
+  const x = hasX(t.kind);
+  const header: string[] = [];
+  if (label) header.push(t.kind === "grouped" ? "Row factor" : t.kind === "contingency" ? "Outcome" : "Row label");
+  header.push(...dataHeadings(t));
   const rows: string[][] = [header];
   for (let r = 0; r < n; r++) {
     const row: string[] = [];
     if (label) row.push(t.rowTitles[r] ?? "");
-    if (x) row.push(opts.blank || t.x[r] == null ? "" : String(t.x[r]));
-    t.datasets.forEach((d) => {
-      for (let s = 0; s < nSub; s++) row.push(opts.blank || d.values[s]?.[r] == null ? "" : String(d.values[s][r]));
+    if (x) row.push(opts.blank ? "" : mark(t.x[r], `-1:0:${r}`));
+    t.datasets.forEach((d, di) => {
+      for (let s = 0; s < nSub; s++) row.push(opts.blank ? "" : mark(d.values[s]?.[r], `${di}:${s}:${r}`));
     });
     rows.push(row);
   }
@@ -105,26 +185,50 @@ export function templateFileName(kind: TableKind) {
  * Files may have more or fewer rows and columns than the template: every data set column with a
  * heading or values is read, and anything left completely empty is ignored, namely
  *   - data columns with no values (unused template groups, replicate or subject columns) and
- *   - rows with no values in any data column (unused template rows, even if they have a label).
+ *   - rows with no X value and no values in any data column (unused template rows, even if they have a label).
  * Blank cells inside used rows and columns are kept, since they can mean something (survival
  * tables leave a subject's cell blank in groups it doesn't belong to). If nothing is filled in yet,
  * the headings are kept so a just-linked template still shows its layout.
  */
-export function parseTableCsv(rowsIn: string[][], kind: TableKind): TableContent {
+export function parseTableCsv(rowsIn: string[][], kind: TableKind, opts: { decimalComma?: boolean } = {}): TableContent {
+  // semicolon-separated files (European spreadsheets) write decimal commas
+  const numOpts = { decimalComma: opts.decimalComma ?? rowsDelimiter(rowsIn) === ";" };
+  const cellNumber = (v: string) => cellNumberIn(v, numOpts);
   const rows = rowsIn.map((r) => r.map((c) => c ?? ""));
   if (rows.length && rows[0].length) rows[0][0] = rows[0][0].replace(/^\uFEFF/, ""); // Excel's "CSV UTF-8" marker
   while (rows.length && rows[rows.length - 1].every((c) => c.trim() === "")) rows.pop();
   if (!rows.length) throw new Error("The file is empty.");
   const ncol = Math.max(...rows.map((r) => r.length));
   const pad = (r: string[]) => [...r, ...new Array(Math.max(0, ncol - r.length)).fill("")];
-  const firstIsHeader = rows[0].some((c) => c.trim() !== "" && cellNumber(c) === undefined);
+  // a heading row has text in it, or starts with a row-label heading (data-set titles can be numbers: "0", "10", "100")
+  const firstIsHeader = rows[0].some((c) => c.trim() !== "" && cellNumber(c) === undefined) || LABEL_HEADS.test((rows[0][0] ?? "").trim());
   const header = firstIsHeader ? pad(rows[0]) : new Array(ncol).fill("");
-  let body = (firstIsHeader ? rows.slice(1) : rows).map(pad);
+  // excluded values ("12.5*"): remember which cells were marked, and read the number
+  const marked = new Set<string[]>();
+  const markedCells = new WeakMap<string[], Set<number>>();
+  let body = (firstIsHeader ? rows.slice(1) : rows).map(pad).map((r) => {
+    let cells: Set<number> | undefined;
+    const out = r.map((v, c) => {
+      const m = splitExcludedMark(v);
+      if (!m.excluded) return v;
+      (cells ??= new Set()).add(c);
+      return m.text;
+    });
+    if (cells) {
+      marked.add(out);
+      markedCells.set(out, cells);
+    }
+    return out;
+  });
+  const isMarked = (r: string[], c: number) => !!markedCells.get(r)?.has(c);
 
   // leading columns: row labels, then X
   const textIn = (c: number) => body.some((r) => r[c].trim() !== "" && cellNumber(r[c]) === undefined);
   const labelFirst =
-    kind === "grouped" || kind === "contingency" || (!hasX(kind) && ncol > 1 && (LABEL_HEADS.test(header[0].trim()) || (header[0].trim() === "" && firstIsHeader) || (kind !== "multivar" && textIn(0))));
+    kind === "grouped" ||
+    kind === "contingency" ||
+    (hasX(kind) && ncol > 2 && firstIsHeader && LABEL_HEADS.test(header[0].trim())) ||
+    (!hasX(kind) && ncol > 1 && (LABEL_HEADS.test(header[0].trim()) || (header[0].trim() === "" && firstIsHeader) || (kind !== "multivar" && textIn(0))));
   const labelCol = labelFirst ? 0 : -1;
   const xCol = hasX(kind) ? (labelFirst ? 1 : 0) : -1;
   const first = Math.max(labelCol, xCol) + 1;
@@ -140,9 +244,9 @@ export function parseTableCsv(rowsIn: string[][], kind: TableKind): TableContent
     cols.push(m ? { c, base: m[1].trim(), sub: m[2].toUpperCase() } : { c, base: h, sub: "" });
   }
 
-  // ignore rows with nothing in any data column
+  // ignore rows with nothing in the X column or any data column
   const filled = (v: string | undefined) => cellNumber(v ?? "") !== null;
-  const rowUsed = (r: string[]) => cols.some((cd) => filled(r[cd.c]));
+  const rowUsed = (r: string[]) => (xCol >= 0 && filled(r[xCol])) || cols.some((cd) => filled(r[cd.c]));
   const anyData = body.some(rowUsed);
   body = anyData ? body.filter(rowUsed) : body.filter((r) => r.some((v) => v.trim() !== ""));
 
@@ -158,11 +262,14 @@ export function parseTableCsv(rowsIn: string[][], kind: TableKind): TableContent
     return null;
   };
   const x = xCol >= 0 ? body.map((r, i) => num(r[xCol], i, xTitle ?? "X")) : undefined;
+  const excluded: string[] = [];
+  if (xCol >= 0) body.forEach((r, i) => isMarked(r, xCol) && excluded.push(`-1:0:${i}`));
 
   let groups: Col[][] = [];
   for (const cdef of cols) {
     const last = groups[groups.length - 1];
-    if (last && cdef.sub && last[0].sub && last[0].base === cdef.base) last.push(cdef);
+    // a repeated suffix starts a new data set with the same title ("Ctrl:Y1, Ctrl:Y2, Ctrl:Y1, Ctrl:Y2")
+    if (last && cdef.sub && last[0].sub && last[0].base === cdef.base && !last.some((c) => c.sub === cdef.sub)) last.push(cdef);
     else groups.push([cdef]);
   }
   const subs = new Set(cols.map((c) => c.sub));
@@ -175,7 +282,7 @@ export function parseTableCsv(rowsIn: string[][], kind: TableKind): TableContent
   }
   // ignore data sets (and trailing replicate / subject columns) that are completely empty
   const colUsed = (cd: Col) => body.some((r) => filled(r[cd.c]));
-  if (anyData) {
+  if (cols.some(colUsed)) {
     groups = groups.filter((g) => g.some(colUsed));
     if (entryMode === "replicates") groups = groups.map((g) => g.slice(0, Math.max(...g.map((cd, i) => (colUsed(cd) ? i + 1 : 0)))));
   }
@@ -183,7 +290,7 @@ export function parseTableCsv(rowsIn: string[][], kind: TableKind): TableContent
   const replicates = entryMode === "replicates" ? Math.max(1, ...groups.map((g) => g.length)) : 1;
 
   let unnamed = 0;
-  const datasets = groups.map((g) => {
+  const datasets = groups.map((g, gi) => {
     const title = g[0].base || `${kind === "multivar" ? "Variable" : "Group"} ${String.fromCharCode(65 + (unnamed++ % 26))}`;
     let order = g;
     if (entryMode !== "replicates") {
@@ -201,20 +308,63 @@ export function parseTableCsv(rowsIn: string[][], kind: TableKind): TableContent
     }
     const nSub = entryMode !== "replicates" ? 3 : replicates;
     const values: Cell[][] = Array.from({ length: nSub }, (_, s) => body.map((r, i) => (order[s] ? num(r[order[s].c], i, header[order[s].c].trim()) : null)));
+    for (let s = 0; s < nSub; s++) if (order[s]) body.forEach((r, i) => isMarked(r, order[s].c) && values[s][i] != null && excluded.push(`${gi}:${s}:${i}`));
     return { title, values };
   });
-  return { xTitle, x, rowTitles, datasets, nRows: body.length, entryMode, replicates, ignored };
+  return { xTitle, x, rowTitles, datasets, nRows: body.length, entryMode, replicates, ignored, ...(marked.size ? { excluded } : {}) };
+}
+
+/** Where old data sets and rows went when a table's content was replaced (null = gone). */
+export interface ContentMaps {
+  ds: Array<number | null>;
+  row: (r: number) => number | null;
+}
+
+/**
+ * Row map for replacing a table's rows with new ones. Rows with titles follow their title (first unused
+ * row with the same title); untitled rows keep their place among the non-blank rows, because blank rows
+ * are not read back from a file (so a blank middle row doesn't shift everything after it).
+ */
+function contentRowMap(t: DataTable, c: TableContent): (r: number) => number | null {
+  const oldN = t.nRows;
+  const oldTitles = t.rowTitles.slice(0, oldN).map((x) => (x ?? "").trim());
+  const nonBlank = (r: number) => t.x[r] != null || oldTitles[r] !== "" || t.datasets.some((d) => d.values.some((col) => col[r] != null));
+  const rank: Array<number | null> = [];
+  let k = 0;
+  for (let r = 0; r < oldN; r++) rank.push(nonBlank(r) ? k++ : null);
+  const newTitles = c.rowTitles.map((x) => (x ?? "").trim());
+  const titled = newTitles.some((x) => x !== "");
+  const usedNew = new Set<number>();
+  const byTitle = new Map<number, number | null>();
+  if (titled)
+    for (let r = 0; r < oldN; r++) {
+      if (!oldTitles[r]) continue;
+      const j = newTitles.findIndex((x, i) => x === oldTitles[r] && !usedNew.has(i));
+      if (j >= 0) usedNew.add(j);
+      byTitle.set(r, j >= 0 ? j : null);
+    }
+  const n = Math.max(1, c.nRows);
+  return (r) => {
+    if (r < 0 || r >= oldN) return null;
+    if (byTitle.has(r)) return byTitle.get(r)!;
+    const j = rank[r];
+    if (j == null || j >= n) return null;
+    // an untitled row can't land on a row that now has a title of its own
+    return titled && newTitles[j] && !(oldTitles[r] === newTitles[j]) ? null : j;
+  };
 }
 
 /**
  * Replace a table's data with parsed content, keeping its id and its data-set ids (so graphs keep their
  * styles). Data sets are matched by title first, so adding, removing or reordering columns in the file
  * doesn't hand one group's settings to another; an unmatched data set in the same position counts as renamed.
- * Returns, for each old data-set index, its new index (null if it is gone).
+ * Rows follow their titles (see contentRowMap); excluded cells follow both. Formulas are dropped: the
+ * values now come from the file. Returns where each old data set and row went.
  */
-export function applyTableContent(t: DataTable, c: TableContent): Array<number | null> {
+export function applyTableContentMaps(t: DataTable, c: TableContent): ContentMaps {
   const n = Math.max(1, c.nRows);
   const old = t.datasets;
+  const rowMap = contentRowMap(t, c);
   const newTitles = new Set(c.datasets.map((d) => d.title));
   const used = new Set<number>();
   const picked = c.datasets.map((d, i) => {
@@ -239,15 +389,30 @@ export function applyTableContent(t: DataTable, c: TableContent): Array<number |
   });
   t.nRows = n;
   t.formulas = {};
-  t.excluded = t.excluded.flatMap((k) => {
-    const [ds, sub, r] = k.split(":").map(Number);
-    if (r >= n || sub >= nSub) return [];
-    if (ds === -1) return [k];
-    const nd = oldToNew[ds];
-    return nd == null ? [] : [`${nd}:${sub}:${r}`];
-  });
+  if (c.excluded) {
+    t.excluded = [...new Set(c.excluded)];
+    normalizeShape(t);
+    return { ds: oldToNew, row: rowMap };
+  }
+  t.excluded = [
+    ...new Set(
+      t.excluded.flatMap((k) => {
+        const [ds, sub, r] = k.split(":").map(Number);
+        const nr = rowMap(r);
+        if (nr == null || sub >= nSub) return [];
+        if (ds === -1) return [`-1:${sub}:${nr}`];
+        const nd = oldToNew[ds];
+        return nd == null ? [] : [`${nd}:${sub}:${nr}`];
+      }),
+    ),
+  ];
   normalizeShape(t);
-  return oldToNew;
+  return { ds: oldToNew, row: rowMap };
+}
+
+/** applyTableContent, returning for each old data-set index its new index (null if it is gone). */
+export function applyTableContent(t: DataTable, c: TableContent): Array<number | null> {
+  return applyTableContentMaps(t, c).ds;
 }
 
 /** A display-friendly version of a file path (home folder shortened to ~). */

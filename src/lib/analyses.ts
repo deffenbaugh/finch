@@ -1,60 +1,18 @@
-import type { AnalysisOptions, AnalysisSpec, AnalysisType, DataTable, TableKind } from "../types";
+import type { AnalysisOptions, AnalysisSpec, AnalysisType, DataTable } from "../types";
 import * as S from "../stats";
-import { MODELS, type FitResult, type ModelId } from "../stats/nonlinear";
-import { formatP, stars } from "../stats/descriptive";
-import { columnValues, contingencyMatrix, exKey, groupedCells, isSummaryMode, nestedSubjects, summarize, survivalSubjects, usable, usedRows, xyPoints } from "./tableData";
+import { stars } from "../stats/descriptive";
+import { tukeyDistribution } from "../stats/tukeyFast";
+import { bkyAdjustFast } from "../stats/fdrFast";
+import { columnValues, groupedCells, isSummaryMode, nestedSubjects, summarize, usable, usedRows, xyPoints } from "./tableData";
 import { subcolumnCount } from "./factory";
-import { letter } from "./factory";
+import { all, dsHasValues, dsTitle, empty, fmt, fmtCI, formatP, missingN, missingNMessage, keepBelowCut, pairProblem, tailText, type AnalysisInfo, type ResultSection, type ResultSheet } from "./analysisKit";
+export * from "./analysisKit";
+import { FAMILY_ANALYSES } from "./analyses/index";
+import { runContingency, runCox, runRoc, runSurvival } from "./analyses/categorical";
+import { runAuc, runCorrelation, runCorrmatrix, runLinreg, runLogistic, runMultreg, runNonlin } from "./analyses/models";
+import * as GK from "./analyses/groupsKit";
+import { alphaOf, confOf, pct, pRowA, sigText } from "./analyses/groupsKit";
 
-export interface ResultTable {
-  headers: string[];
-  rows: string[][];
-}
-
-export interface ResultSection {
-  title: string;
-  rows?: Array<[string, string]>;
-  table?: ResultTable;
-  note?: string;
-}
-
-/** A multiplicity-adjusted comparison usable for significance brackets. */
-export interface BracketSource {
-  keyA: string;
-  keyB: string;
-  p: number;
-  label: string;
-}
-
-export interface CurveData {
-  ds: number;
-  predict: (x: number) => number;
-  band?: (x: number) => [number, number];
-  xMin: number;
-  xMax: number;
-}
-
-export interface ResultSheet {
-  title: string;
-  subtitle: string;
-  sections: ResultSection[];
-  error?: string;
-  /** Advisory note (results are still valid). */
-  warning?: string;
-  brackets: BracketSource[];
-  curves: CurveData[];
-}
-
-export interface AnalysisInfo {
-  type: AnalysisType;
-  label: string;
-  category: string;
-  kinds: TableKind[];
-  description: string;
-  defaults: (t: DataTable) => AnalysisOptions;
-}
-
-const all = (t: DataTable) => t.datasets.map((_, i) => i);
 
 /** Guess outcome / predictor columns of a multiple-variables table from their titles. */
 function mvDefaults(t: DataTable, kind: "multreg" | "logistic" | "cox"): AnalysisOptions {
@@ -78,93 +36,52 @@ function mvDefaults(t: DataTable, kind: "multreg" | "logistic" | "cox"): Analysi
   return { yVar: y, xVars: all(t).filter((i) => i !== y) };
 }
 
+// Leaving `datasets` undefined means "every data set", so data sets added to the table later are
+// included automatically; an explicit list is stored only when the user deselects some.
 export const ANALYSES: AnalysisInfo[] = [
   { type: "multreg", label: "Multiple linear regression", category: "Multivariable models", kinds: ["multivar"], description: "Least-squares fit of one Y variable to several X variables: coefficients with SE, t, P and CI, R², ANOVA F test, VIF (multicollinearity) and AICc.", defaults: (t) => mvDefaults(t, "multreg") },
   { type: "logistic", label: "Logistic regression", category: "Multivariable models", kinds: ["multivar"], description: "Predict a binary (0/1) outcome from one or more X variables: odds ratios with CI, likelihood-ratio test, pseudo R², ROC AUC, Hosmer-Lemeshow and classification table.", defaults: (t) => mvDefaults(t, "logistic") },
-  { type: "corrmatrix", label: "Correlation matrix", category: "Multivariable models", kinds: ["multivar", "column"], description: "Pearson or Spearman r (and P value) between every pair of variables.", defaults: (t) => ({ datasets: all(t), method: "pearson" }) },
-  { type: "nested", label: "Nested (hierarchical) comparison", category: "Compare groups", kinds: ["nested"], description: "Mixed-effects model (REML) with subcolumns (subjects) as a random factor: compares groups without pseudoreplication; Tukey comparisons for 3+ groups.", defaults: (t) => ({ datasets: all(t), postHoc: "tukey" }) },
-  { type: "descriptive", label: "Descriptive statistics", category: "Describe & explore", kinds: ["column", "grouped", "xy", "nested", "multivar"], description: "Mean, SD, SEM, median, quartiles, CI, geometric mean for each data set.", defaults: (t) => ({ datasets: all(t) }) },
-  { type: "normality", label: "Normality tests", category: "Describe & explore", kinds: ["column", "multivar"], description: "D'Agostino-Pearson, Anderson-Darling, Shapiro-Wilk and Kolmogorov-Smirnov tests; optionally on log values (lognormality).", defaults: (t) => ({ datasets: all(t), lognormal: false }) },
-  { type: "onesample", label: "One-sample t / Wilcoxon signed-rank test", category: "Compare groups", kinds: ["column", "multivar"], description: "Compare the mean (t test) and median (Wilcoxon signed rank) of each column with a hypothetical value.", defaults: (t) => ({ datasets: all(t), hypothetical: 0, tails: "two" }) },
-  { type: "outliers", label: "Outlier detection (ROUT / Grubbs)", category: "Describe & explore", kinds: ["column", "multivar"], description: "ROUT (robust regression + FDR) or iterative Grubbs test; lists outliers and the cleaned data.", defaults: (t) => ({ datasets: all(t), outlierMethod: "rout", outlierQ: 1 }) },
-  { type: "freqdist", label: "Frequency distribution / histogram", category: "Describe & explore", kinds: ["column", "multivar"], description: "Counts, percentages or cumulative distribution in bins of equal width (histogram).", defaults: (t) => ({ datasets: all(t), binWidth: null, cumulative: false, relative: "count" }) },
-  { type: "ttest", label: "Two-group comparison (t test or nonparametric)", category: "Compare groups", kinds: ["column"], description: "Unpaired, Welch's or paired t test comparing two columns.", defaults: () => ({ a: 0, b: 1, paired: false, welch: false, tails: "two" }) },
-  { type: "mannwhitney", label: "Mann-Whitney test", category: "Compare groups", kinds: ["column"], description: "Nonparametric comparison of two unpaired groups (exact P for small samples).", defaults: () => ({ a: 0, b: 1, tails: "two" }) },
-  { type: "wilcoxon", label: "Wilcoxon matched-pairs signed-rank test", category: "Compare groups", kinds: ["column"], description: "Nonparametric comparison of two paired groups.", defaults: () => ({ a: 0, b: 1, tails: "two" }) },
-  { type: "oneway", label: "One-way ANOVA / Kruskal-Wallis", category: "Compare groups", kinds: ["column"], description: "Ordinary one-way ANOVA with Brown-Forsythe & Welch tests and multiple comparisons.", defaults: (t) => ({ datasets: all(t), postHoc: "tukey", control: 0 }) },
-  { type: "rmanova", label: "Repeated-measures ANOVA / mixed model", category: "Compare groups", kinds: ["column"], description: "Each row is a matched subject measured under every treatment. With missing values a mixed-effects model is fit instead.", defaults: (t) => ({ datasets: all(t), postHoc: "tukey", control: 0 }) },
-  { type: "kruskal", label: "Kruskal-Wallis test", category: "Compare groups", kinds: ["column"], description: "Nonparametric one-way ANOVA with Dunn's multiple comparisons.", defaults: (t) => ({ datasets: all(t) }) },
-  { type: "friedman", label: "Friedman test", category: "Compare groups", kinds: ["column"], description: "Nonparametric repeated-measures comparison.", defaults: (t) => ({ datasets: all(t) }) },
-  { type: "twoway", label: "Two-way ANOVA / mixed model", category: "Compare groups", kinds: ["grouped"], description: "Row factor, column factor and interaction with Šídák or Tukey comparisons. Choose repeated measures when each subcolumn is one subject followed across rows (fit as a mixed-effects model, so missing values are allowed).", defaults: () => ({ postHoc: "sidak", compare: "withinRows", repeated: false }) },
+  { type: "corrmatrix", label: "Correlation matrix", category: "Multivariable models", kinds: ["multivar", "column"], description: "Pearson, Spearman or Kendall correlation (and P value) between every pair of variables.", defaults: () => ({ method: "pearson" }) },
+  { type: "nested", label: "Nested (hierarchical) comparison", category: "Compare groups", kinds: ["nested"], description: "Mixed-effects model (REML) with subcolumns (subjects) as a random factor: compares groups without pseudoreplication; Tukey comparisons for 3+ groups.", defaults: () => ({ postHoc: "tukey" }) },
+  { type: "descriptive", label: "Descriptive statistics", category: "Describe & explore", kinds: ["column", "grouped", "xy", "nested", "multivar"], description: "Mean, SD, SEM, median, quartiles, CIs of the mean and of the median, CV, skewness, kurtosis, geometric and harmonic means for each data set.", defaults: () => ({}) },
+  { type: "normality", label: "Normality tests", category: "Describe & explore", kinds: ["column", "multivar"], description: "D'Agostino-Pearson, Anderson-Darling, Shapiro-Wilk and Kolmogorov-Smirnov tests; optionally on log values, with a likelihood comparison of the normal and lognormal models.", defaults: () => ({ lognormal: false }) },
+  { type: "onesample", label: "One-sample t / Wilcoxon signed-rank test", category: "Compare groups", kinds: ["column", "multivar"], description: "Compare the mean (t test) and median (Wilcoxon signed rank) of each column with a hypothetical value.", defaults: () => ({ hypothetical: 0, tails: "two" }) },
+  { type: "outliers", label: "Outlier detection (ROUT / Grubbs)", category: "Describe & explore", kinds: ["column", "multivar"], description: "ROUT (robust regression + FDR) or iterative Grubbs test; lists outliers and the cleaned data.", defaults: () => ({ outlierMethod: "rout", outlierQ: 1 }) },
+  { type: "freqdist", label: "Frequency distribution / histogram", category: "Describe & explore", kinds: ["column", "multivar"], description: "Counts, percentages or cumulative distribution in bins of equal width (histogram).", defaults: () => ({ binWidth: null, cumulative: false, relative: "count" }) },
+  { type: "ttest", label: "Two-group comparison (t test or nonparametric)", category: "Compare groups", kinds: ["column"], description: "Unpaired, Welch's or paired t test comparing two columns, with Cohen's d / Hedges' g and their CIs. A paired test also runs from the mean and SD of the differences.", defaults: () => ({ a: 0, b: 1, paired: false, welch: false, tails: "two" }) },
+  { type: "mannwhitney", label: "Mann-Whitney test", category: "Compare groups", kinds: ["column"], description: "Nonparametric comparison of two unpaired groups (exact P for small samples), with the rank-biserial correlation.", defaults: () => ({ a: 0, b: 1, tails: "two" }) },
+  { type: "wilcoxon", label: "Wilcoxon matched-pairs signed-rank test", category: "Compare groups", kinds: ["column"], description: "Nonparametric comparison of two paired groups, with the matched-pairs rank-biserial correlation.", defaults: () => ({ a: 0, b: 1, tails: "two" }) },
+  { type: "oneway", label: "One-way ANOVA / Kruskal-Wallis", category: "Compare groups", kinds: ["column"], description: "Ordinary one-way ANOVA with Brown-Forsythe & Welch tests, η² and ω², an optional test for linear trend, and multiple comparisons (including Games-Howell and Dunnett's T3 for unequal SDs).", defaults: () => ({ postHoc: "tukey", control: 0 }) },
+  { type: "rmanova", label: "Repeated-measures ANOVA / mixed model", category: "Compare groups", kinds: ["column"], description: "Each row is a matched subject measured under every treatment. Mauchly's test with Geisser-Greenhouse or Huynh-Feldt correction. With missing values a mixed-effects model is fit instead.", defaults: () => ({ postHoc: "tukey", control: 0 }) },
+  { type: "kruskal", label: "Kruskal-Wallis test", category: "Compare groups", kinds: ["column"], description: "Nonparametric one-way ANOVA with Dunn's multiple comparisons (all pairs or vs. a control; Bonferroni, Šídák, Holm or Holm-Šídák).", defaults: () => ({}) },
+  { type: "friedman", label: "Friedman test", category: "Compare groups", kinds: ["column"], description: "Nonparametric repeated-measures comparison with Dunn's multiple comparisons.", defaults: () => ({}) },
+  { type: "twoway", label: "Two-way ANOVA / mixed model", category: "Compare groups", kinds: ["grouped"], description: "Row factor, column factor and interaction with partial η² and Šídák or Tukey comparisons; also from mean, SD and N. Choose repeated measures when each subcolumn is one subject followed across rows (fit as a mixed-effects model, so missing values are allowed).", defaults: () => ({ postHoc: "sidak", compare: "withinRows", repeated: false }) },
   { type: "multiplet", label: "Row-by-row t tests (with FDR)", category: "Compare groups", kinds: ["grouped"], description: "Compare two data sets at every row with t (or Mann-Whitney) tests, corrected for multiple comparisons with FDR or Holm-Šídák. Pair with a volcano plot.", defaults: () => ({ a: 0, b: 1, mtTest: "ttest", fdr: "bky", fdrQ: 1 }) },
-  { type: "auc", label: "Area under the curve", category: "Relationships & curves", kinds: ["xy"], description: "Total, positive and negative area by the trapezoid rule relative to a baseline, with peaks and SE.", defaults: (t) => ({ datasets: all(t), baseline: 0 }) },
-  { type: "nonlin", label: "Curve fitting (nonlinear regression)", category: "Relationships & curves", kinds: ["xy"], description: "Fit dose-response, binding, enzyme kinetics, exponential and other models. Optionally share parameters between data sets (global fit), test whether a parameter differs between data sets, or compare two models.", defaults: (t) => ({ datasets: all(t), model: "log_agonist_4pl", interpolate: false, unknowns: "", compareModel: "", compareParam: "", shared: [] }) },
-  { type: "linreg", label: "Linear regression", category: "Relationships & curves", kinds: ["xy"], description: "Slope, intercept, R², 95% CI and test for non-zero slope.", defaults: (t) => ({ datasets: all(t) }) },
-  { type: "correlation", label: "Correlation", category: "Relationships & curves", kinds: ["xy", "column", "multivar"], description: "Pearson or Spearman correlation coefficient with two-tailed P value.", defaults: (t) => ({ datasets: all(t), method: "pearson", a: 0, b: 1 }) },
-  { type: "contingency", label: "Chi-square / Fisher's exact test", category: "Counts & diagnostics", kinds: ["contingency"], description: "Fisher's exact test (2×2) or chi-square test of independence.", defaults: () => ({ test: "fisher" }) },
-  { type: "roc", label: "ROC curve", category: "Counts & diagnostics", kinds: ["column"], description: "Receiver-operator characteristic: area under the curve with SE and CI, sensitivity and specificity at every cutoff.", defaults: () => ({ a: 0, b: 1 }) },
-  { type: "cox", label: "Cox regression (proportional hazards)", category: "Survival", kinds: ["survival", "multivar"], description: "Hazard ratios (Efron ties) with likelihood-ratio, Wald and score tests. On a survival table: each group vs. a reference group. On a multiple-variables table: time + event columns and any covariates.", defaults: (t) => (t.kind === "multivar" ? mvDefaults(t, "cox") : { control: 0 }) },
-  { type: "survival", label: "Kaplan-Meier survival", category: "Survival", kinds: ["survival"], description: "Kaplan-Meier estimates, log-rank (Mantel-Cox) test and hazard ratio.", defaults: () => ({}) },
+  { type: "auc", label: "Area under the curve", category: "Relationships & curves", kinds: ["xy"], description: "Total, positive and negative area by the trapezoid rule relative to a baseline, with peaks and SE.", defaults: () => ({ baseline: 0 }) },
+  { type: "nonlin", label: "Curve fitting (nonlinear regression)", category: "Relationships & curves", kinds: ["xy"], description: "Fit dose-response, binding, enzyme kinetics, exponential and other models. Type your own equation, fix or limit parameters, weight points, fit robustly or remove outliers, get profile-likelihood CIs, share parameters between data sets (global fit), test whether a parameter differs between data sets, or compare two models.", defaults: () => ({ model: "log_agonist_4pl", interpolate: false, unknowns: "", compareModel: "", compareParam: "", shared: [] }) },
+  { type: "linreg", label: "Linear regression", category: "Relationships & curves", kinds: ["xy"], description: "Slope, intercept, R², confidence intervals and test for non-zero slope; optionally through the origin or a fixed point. Compares slopes and elevations between data sets, with runs and replicates tests.", defaults: () => ({}) },
+  { type: "correlation", label: "Correlation", category: "Relationships & curves", kinds: ["xy", "column", "multivar"], description: "Pearson, Spearman or Kendall correlation coefficient with confidence interval and two-tailed P value.", defaults: () => ({ method: "pearson", a: 0, b: 1 }) },
+  { type: "contingency", label: "Chi-square / Fisher's exact test", category: "Counts & diagnostics", kinds: ["contingency"], description: "Fisher's exact test (any table size) or chi-square test of independence, with expected counts. For 2×2 tables: relative risk, odds ratio, risk difference and number needed to treat, optionally sensitivity, specificity and predictive values of a diagnostic test. For two rows and ordered columns: chi-square test for trend.", defaults: () => ({ test: "fisher" }) },
+  { type: "roc", label: "ROC curve", category: "Counts & diagnostics", kinds: ["column"], description: "Receiver-operator characteristic: area under the curve with SE and CI, the best cutoff by Youden's index, optional partial area, and sensitivity and specificity at every cutoff.", defaults: () => ({ a: 0, b: 1 }) },
+  { type: "cox", label: "Cox regression (proportional hazards)", category: "Survival", kinds: ["survival", "multivar"], description: "Hazard ratios (Efron ties) with likelihood-ratio, Wald and score tests, and a test of proportional hazards. On a survival table: each group vs. a reference group. On a multiple-variables table: time + event columns and any covariates.", defaults: (t) => (t.kind === "multivar" ? mvDefaults(t, "cox") : { control: 0 }) },
+  { type: "survival", label: "Kaplan-Meier survival", category: "Survival", kinds: ["survival"], description: "Kaplan-Meier estimates and median survival with CI; log-rank, Gehan-Breslow-Wilcoxon, Tarone-Ware or Peto-Peto test; pairwise and trend tests for 3+ groups; hazard ratios, ratio of medians, restricted mean survival time and number at risk.", defaults: () => ({}) },
+  ...FAMILY_ANALYSES,
 ];
 
 export function analysisInfo(type: AnalysisType): AnalysisInfo {
   return ANALYSES.find((a) => a.type === type)!;
 }
 
-// ---------------------------------------------------------------- formatting
-
-export function fmt(v: number | undefined, digits = 4): string {
-  if (v === undefined || v === null || Number.isNaN(v)) return "—";
-  if (!Number.isFinite(v)) return v > 0 ? "∞" : "-∞";
-  const a = Math.abs(v);
-  if (a !== 0 && (a < 1e-4 || a >= 1e7)) return v.toExponential(3);
-  const s = v.toPrecision(Math.max(digits, 1) + (a >= 1 ? Math.floor(Math.log10(a)) : 0));
-  return String(Number(s));
-}
-
-const fmtCI = (lo: number, hi: number) => `${fmt(lo)} to ${fmt(hi)}`;
-const pRow = (p: number): Array<[string, string]> => [
-  ["P value", formatP(p)],
-  ["P value summary", stars(p)],
-  ["Significant (alpha = 0.05)?", !Number.isFinite(p) ? "— (can't be computed: check for empty columns or identical values)" : p < 0.05 ? "Yes" : "No"],
-];
-const tailText = (t?: string) => (t === "two" || !t ? "Two-tailed" : "One-tailed");
-
-function dsTitle(t: DataTable, i: number) {
-  return t.datasets[i]?.title || letter(i);
-}
-
-/** Complete-case rows of a multiple-variables table: y, X (one column per x variable) and an optional extra column. */
-function mvRows(t: DataTable, yv: number, xs: number[], extraVar?: number) {
-  const y: number[] = [];
-  const X: number[][] = [];
-  const extra: number[] = [];
-  let dropped = 0;
-  for (let r = 0; r < t.nRows; r++) {
-    const yy = usable(t, yv, 0, r);
-    const xx = xs.map((i) => usable(t, i, 0, r));
-    const ee = extraVar === undefined ? 0 : usable(t, extraVar, 0, r);
-    const any = yy != null || xx.some((v) => v != null) || (extraVar !== undefined && ee != null);
-    if (yy == null || ee == null || xx.some((v) => v == null)) {
-      if (any) dropped++;
-      continue;
-    }
-    y.push(yy);
-    X.push(xx as number[]);
-    extra.push(ee);
-  }
-  return { y, X, extra, dropped };
-}
-
-function empty(title: string, subtitle: string, error?: string): ResultSheet {
-  return { title, subtitle, sections: [], error, brackets: [], curves: [] };
-}
-
 /** Run an analysis against its data table. Pure and deterministic. */
 export function runAnalysis(spec: AnalysisSpec, t: DataTable | undefined): ResultSheet {
   if (!t) return empty(spec.name, "", "The linked data table no longer exists.");
+  if (spec.options.deletedDataset) return empty(spec.name, t.name, spec.options.deletedDataset);
   try {
-    const r = runInner(spec, t);
+    const info = analysisInfo(spec.type);
+    if (!info) return empty(spec.name, t.name, "This analysis type isn't available in this version of Finch.");
+    if (info.usesDatasetList && !(spec.options.datasets ?? all(t)).some((i) => i < t.datasets.length && dsHasValues(t, i)))
+      return empty(info.label, `Data table: ${t.name}`, "None of the selected data sets has any values.");
+    const r = info.run ? info.run(spec, t) : runInner(spec, t);
     // data sets with no values are left out (one empty column would otherwise spoil the analysis)
     const dropped = (spec.options.datasets ?? all(t)).filter((i) => i < t.datasets.length && !dsHasValues(t, i));
     if (dropped.length && !["multivar", "contingency", "survival"].includes(t.kind) && !r.error)
@@ -175,37 +92,61 @@ export function runAnalysis(spec: AnalysisSpec, t: DataTable | undefined): Resul
   }
 }
 
-function dsHasValues(t: DataTable, i: number): boolean {
-  return t.datasets[i].values.some((col, sub) => col.some((v, r) => v != null && !t.excluded.includes(exKey(i, sub, r))));
-}
+/** Analyses whose data sets come from the "datasets" option. */
+const USES_DATASET_LIST = new Set<AnalysisType>(["descriptive", "normality", "onesample", "outliers", "freqdist", "oneway", "rmanova", "kruskal", "friedman", "twoway", "auc", "nonlin", "linreg", "corrmatrix", "nested", "correlation"]);
 
 function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
   const o = spec.options;
   const res = empty(analysisInfo(spec.type).label, `Data table: ${t.name}`);
   const dsList = (o.datasets ?? all(t)).filter((i) => i < t.datasets.length && dsHasValues(t, i));
   const summaryMode = isSummaryMode(t);
+  if (USES_DATASET_LIST.has(spec.type) && !dsList.length && !(spec.type === "correlation" && t.kind !== "xy"))
+    return empty(res.title, res.subtitle, o.datasets && !o.datasets.some((i) => i < t.datasets.length) ? "No data sets are selected. Choose at least one data set." : "None of the selected data sets has any values.");
 
   switch (spec.type) {
     case "descriptive": {
       const headers = ["", ...dsList.map((i) => dsTitle(t, i))];
+      const conf = confOf(o);
+      const cl = pct(conf);
       if (summaryMode) {
-        // only what the entered mean, SD/SEM and N can tell
-        const sums = dsList.map((i) => summarize(t, i, 0));
-        const line = (label: string, f: (d: NonNullable<(typeof sums)[number]>) => number) => [label, ...sums.map((d) => (d ? fmt(f(d)) : "—"))];
+        // only what the entered mean, SD/SEM and N can tell; one column per data set and row
+        // (column tables have a single row, grouped and XY tables one per row with a mean)
+        const nr = t.kind === "column" ? Math.min(1, usedRows(t)) : usedRows(t);
+        const rowName = (r: number) => t.rowTitles[r] || (t.kind === "xy" && t.x[r] != null ? `X = ${fmt(t.x[r]!)}` : `Row ${r + 1}`);
+        const cols: Array<{ head: string; ds: number; row: number; s: ReturnType<typeof summarize> }> = [];
+        for (const i of dsList)
+          for (let r = 0; r < nr; r++) {
+            if (usable(t, i, 0, r) == null) continue;
+            cols.push({ head: t.kind === "column" ? dsTitle(t, i) : `${dsTitle(t, i)}: ${rowName(r)}`, ds: i, row: r, s: missingN(t, i, r) ? null : summarize(t, i, r) });
+          }
+        if (!cols.length) return empty(res.title, res.subtitle, "Enter a mean (and SD or SEM, and N) for at least one data set.");
+        const line = (label: string, f: (d: NonNullable<ReturnType<typeof summarize>>) => number) => [label, ...cols.map((c) => (c.s ? fmt(f(c.s)) : "N missing"))];
+        const half = (d: NonNullable<ReturnType<typeof summarize>>) => (d.n > 1 ? GK.tCrit(conf, d.n - 1) * d.sem : NaN);
+        const missing = cols.filter((c) => !c.s);
         res.sections.push({
           title: "Descriptive statistics (from the entered mean, SD/SEM and N)",
-          table: { headers, rows: [line("N", (d) => d.n), line("Mean", (d) => d.mean), line("Std. Deviation", (d) => d.sd), line("Std. Error of Mean", (d) => d.sem), line("Lower 95% CI of mean", (d) => d.mean - d.ci), line("Upper 95% CI of mean", (d) => d.mean + d.ci)] },
+          table: {
+            headers: ["", ...cols.map((c) => c.head)],
+            rows: [line("N", (d) => d.n), line("Mean", (d) => d.mean), line("Std. Deviation", (d) => d.sd), line("Std. Error of Mean", (d) => d.sem), line(`Lower ${cl} CI of mean`, (d) => d.mean - half(d)), line(`Upper ${cl} CI of mean`, (d) => d.mean + half(d)), line("Coefficient of variation (%)", (d) => (100 * d.sd) / d.mean)],
+          },
+          note: missing.length ? `N is missing for ${missing.map((c) => c.head).join(", ")}: enter the number of values in the N column.` : undefined,
+          reportSentence: cols
+            .filter((c) => c.s)
+            .map((c) => `${c.head}: mean ${fmt(c.s!.mean)} ± ${fmt(c.s!.sd)} (SD), n = ${c.s!.n}`)
+            .join("; ") + ".",
         });
         return res;
       }
-      const ds = dsList.map((i) => {
-        if (t.kind === "column" || t.kind === "nested" || t.kind === "multivar") return S.describe(columnValues(t, i));
+      const sets = dsList.map((i) => {
+        if (t.kind === "column" || t.kind === "nested" || t.kind === "multivar") return S.clean(columnValues(t, i));
         const vals: number[] = [];
         if (t.kind === "xy") xyPoints(t, i).forEach((p) => vals.push(p.y));
         else groupedCells(t, [i]).forEach((row) => vals.push(...row[0]));
-        return S.describe(vals);
+        return vals;
       });
-      const line = (label: string, f: (d: S.Descriptive) => number) => [label, ...ds.map((d) => fmt(f(d)))];
+      const ds = sets.map((v) => S.describe(v, conf));
+      const mci = sets.map((v) => S.medianCI(v, conf));
+      const line = (label: string, f: (d: S.Descriptive, k: number) => number) => [label, ...ds.map((d, k) => fmt(f(d, k)))];
       res.sections.push({
         title: "Descriptive statistics",
         table: {
@@ -222,16 +163,22 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             line("Mean", (d) => d.mean),
             line("Std. Deviation", (d) => d.sd),
             line("Std. Error of Mean", (d) => d.sem),
-            line("Lower 95% CI of mean", (d) => d.ciLower),
-            line("Upper 95% CI of mean", (d) => d.ciUpper),
+            line(`Lower ${cl} CI of mean`, (d) => d.ciLower),
+            line(`Upper ${cl} CI of mean`, (d) => d.ciUpper),
+            line(`Lower ${cl} CI of median`, (_, k) => mci[k].lower),
+            line(`Upper ${cl} CI of median`, (_, k) => mci[k].upper),
+            ["Actual confidence level of the median CI", ...mci.map((m) => (Number.isFinite(m.actualConfidence) ? `${fmt(100 * m.actualConfidence, 4)}%` : "Too few values"))],
             line("Coefficient of variation (%)", (d) => d.cv),
             line("Geometric mean", (d) => d.geoMean),
             line("Geometric SD factor", (d) => d.geoSdFactor),
+            line("Harmonic mean", (_, k) => S.harmonicMean(sets[k])),
             line("Skewness", (d) => d.skewness),
-            line("Kurtosis", (d) => d.kurtosis),
+            line("Kurtosis (excess)", (d) => d.kurtosis),
             line("Sum", (d) => d.sum),
           ],
         },
+        note: `The CI of the median is distribution-free (exact binomial method on order statistics); its actual coverage is at least ${cl}. Geometric and harmonic means need all values to be positive.`,
+        reportSentence: dsList.map((i, k) => `${dsTitle(t, i)}: mean ${fmt(ds[k].mean)} ± ${fmt(ds[k].sd)} (SD), median ${fmt(ds[k].median)} (IQR ${fmt(ds[k].q1)} to ${fmt(ds[k].q3)}), n = ${ds[k].n}`).join("; ") + ".",
       });
       return res;
     }
@@ -239,27 +186,52 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     case "ttest": {
       const a = o.a ?? 0;
       const b = o.b ?? 1;
-      if (b >= t.datasets.length) return empty(res.title, res.subtitle, "Two data sets are required.");
+      const conf = confOf(o);
+      const alpha = alphaOf(o);
+      const ciN = GK.ciName(o);
+      // paired t test from summary data: mean and SD of the differences, number of pairs (entered as options)
+      const pairedSummary = !!o.paired && summaryMode;
+      const bad = pairedSummary ? null : pairProblem(t, a, b);
+      if (bad) return empty(res.title, res.subtitle, bad);
+      const nameA = dsTitle(t, a);
+      const nameB = dsTitle(t, b);
       let r: S.TTestResult & Partial<{ meanDiff: number; sdDiff: number; pairingR: number; pairingP: number }>;
-      if (summaryMode) {
-        const sa = summarize(t, a, 0);
-        const sb = summarize(t, b, 0);
+      let sa: ReturnType<typeof summarize> = null;
+      let sb: ReturnType<typeof summarize> = null;
+      if (pairedSummary) {
+        const md = o.diffMean;
+        const sdd = o.diffSd;
+        const nn = o.diffN;
+        if (md == null || sdd == null || nn == null || !(nn >= 2) || !(sdd >= 0))
+          return empty(res.title, res.subtitle, "For a paired t test from summary data, enter the mean and SD of the differences (B - A) and the number of pairs in the analysis options.");
+        const ps = S.pairedTTestSummary(md, sdd, Math.round(nn), { tails: o.tails, confidence: conf });
+        r = { test: ps.test, t: ps.t, df: ps.df, p: ps.p, meanA: NaN, meanB: NaN, difference: md, seDifference: ps.seDifference, ciLower: ps.ciLower, ciUpper: ps.ciUpper, r2: ps.r2, nA: ps.n, nB: ps.n, meanDiff: md, sdDiff: sdd, warning: ps.warning };
+      } else if (summaryMode) {
+        const noN = missingNMessage(t, [a, b]);
+        if (noN) return empty(res.title, res.subtitle, noN);
+        sa = summarize(t, a, 0);
+        sb = summarize(t, b, 0);
         if (!sa || !sb) return empty(res.title, res.subtitle, "Enter Mean, SD and N in the first row.");
-        if (o.paired) return empty(res.title, res.subtitle, "A paired t test requires raw replicate values.");
-        r = S.unpairedTTestSummary(sa.mean, sa.sd, sa.n, sb.mean, sb.sd, sb.n, { welch: o.welch, tails: o.tails });
-      } else if (o.paired) r = S.pairedTTest(columnValues(t, a), columnValues(t, b), { tails: o.tails });
-      else r = S.unpairedTTest(columnValues(t, a), columnValues(t, b), { welch: o.welch, tails: o.tails });
-      res.title = o.paired ? "Paired t test" : o.welch ? "Unpaired t test with Welch's correction" : "Unpaired t test";
-      res.sections.push({ title: "Table Analyzed", rows: [["Column A", dsTitle(t, a)], ["vs.", "vs."], ["Column B", dsTitle(t, b)]] });
-      res.sections.push({
+        r = S.unpairedTTestSummary(sa.mean, sa.sd, sa.n, sb.mean, sb.sd, sb.n, { welch: o.welch, tails: o.tails, confidence: conf });
+      } else if (o.paired) r = S.pairedTTest(columnValues(t, a), columnValues(t, b), { tails: o.tails, confidence: conf });
+      else r = S.unpairedTTest(columnValues(t, a), columnValues(t, b), { welch: o.welch, tails: o.tails, confidence: conf });
+      res.title = o.paired ? (pairedSummary ? "Paired t test (from summary data)" : "Paired t test") : o.welch ? "Unpaired t test with Welch's correction" : "Unpaired t test";
+      if (r.warning) res.warning = "The data are essentially constant (no variation), so a t test is not possible.";
+      res.sections.push({ title: "Table Analyzed", rows: [["Column A", nameA], ["vs.", "vs."], ["Column B", nameB]] });
+      const main: ResultSection = {
         title: o.paired ? "Paired t test" : "Unpaired t test",
         rows: [
-          ...pRow(r.p),
+          ...pRowA(r.p, o),
           ["One- or two-tailed P value?", tailText(o.tails)],
           ["t, df", `t=${fmt(r.t)}, df=${fmt(r.df)}`],
           ...(o.paired ? [["Number of pairs", String(r.nA)] as [string, string]] : []),
         ],
-      });
+      };
+      res.sections.push(main);
+      const rawA = summaryMode ? [] : S.clean(columnValues(t, a));
+      const rawB = summaryMode ? [] : S.clean(columnValues(t, b));
+      const testName = o.paired ? "paired t test" : o.welch ? "Welch's t test" : "unpaired t test";
+      const stat = `${testName}, t(${fmt(r.df)}) = ${fmt(Math.abs(r.t))}, ${GK.pText(r.p)}`;
       if (o.paired) {
         res.sections.push({
           title: "How big is the difference?",
@@ -267,59 +239,80 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             ["Mean of differences (B - A)", fmt(r.meanDiff)],
             ["SD of differences", fmt(r.sdDiff)],
             ["SEM of differences", fmt(r.seDifference)],
-            ["95% confidence interval", fmtCI(r.ciLower, r.ciUpper)],
+            [`${ciN} of the mean difference`, fmtCI(r.ciLower, r.ciUpper)],
             ["R squared (partial eta squared)", fmt(r.r2)],
-            ["Effect size dz (mean / SD of differences)", fmt((r.meanDiff ?? NaN) / (r.sdDiff ?? NaN))],
           ],
         });
+        const e = pairedSummary ? S.cohensDPairedSummary(r.meanDiff ?? NaN, r.sdDiff ?? NaN, r.nA, { confidence: conf }) : S.cohensDPaired(columnValues(t, a), columnValues(t, b), conf);
         res.sections.push({
-          title: "How effective was the pairing?",
+          title: "Effect size",
           rows: [
-            ["Correlation coefficient (r)", fmt(r.pairingR)],
-            ["P value (one tailed)", formatP(r.pairingP!)],
-            ["Was the pairing significantly effective?", (r.pairingP ?? 1) < 0.05 ? "Yes" : "No"],
+            [`Cohen's dz (mean / SD of differences), ${ciN}`, `${fmt(e.d)}  (${fmtCI(e.dCI[0], e.dCI[1])})`],
+            [`Hedges' gz (bias corrected), ${ciN}`, `${fmt(e.g)}  (${fmtCI(e.gCI[0], e.gCI[1])})`],
+            ...(e.dav != null ? ([["Cohen's d_av (mean difference / average SD)", fmt(e.dav)], ["Hedges' g_av", fmt(e.gav)]] as Array<[string, string]>) : []),
+            ["Magnitude (|dz|)", GK.magnitudeText(e.d)],
           ],
         });
+        if (!pairedSummary)
+          res.sections.push({
+            title: "How effective was the pairing?",
+            rows: [
+              ["Correlation coefficient (r)", fmt(r.pairingR)],
+              ["P value (one tailed)", formatP(r.pairingP!)],
+              [`Was the pairing significantly effective (alpha = ${fmt(alpha)})?`, (r.pairingP ?? 1) < alpha ? "Yes" : "No"],
+            ],
+          });
+        main.reportSentence = `The mean difference ${nameB} − ${nameA} was ${fmt(r.meanDiff)} (${ciN} ${fmtCI(r.ciLower, r.ciUpper)}, n = ${r.nA} pairs); ${stat}, Cohen's dz = ${fmt(e.d)} [${ciN} ${fmtCI(e.dCI[0], e.dCI[1])}].`;
+        if (pairedSummary) res.assumptions = [{ name: "Normality of the differences", ok: null, detail: "Can't be checked from summary data." }];
+        else {
+          const pr: number[] = [];
+          const ca = columnValues(t, a);
+          const cb = columnValues(t, b);
+          for (let i = 0; i < Math.min(ca.length, cb.length); i++) if (ca[i] != null && cb[i] != null) pr.push(cb[i]! - ca[i]!);
+          res.assumptions = [GK.normalityCheck([{ label: "the differences", values: pr }], alpha, "Normality of the differences (B - A)")];
+        }
       } else {
         res.sections.push({
           title: "How big is the difference?",
           rows: [
-            [`Mean of ${dsTitle(t, a)}`, fmt(r.meanA)],
-            [`Mean of ${dsTitle(t, b)}`, fmt(r.meanB)],
+            [`Mean of ${nameA}`, fmt(r.meanA)],
+            [`Mean of ${nameB}`, fmt(r.meanB)],
             ["Difference between means (B - A) ± SEM", `${fmt(r.difference)} ± ${fmt(r.seDifference)}`],
-            ["95% confidence interval", fmtCI(r.ciLower, r.ciUpper)],
+            [ciN, fmtCI(r.ciLower, r.ciUpper)],
             ["R squared (eta squared)", fmt(r.r2)],
           ],
         });
-        {
-          const e = summaryMode
-            ? (() => {
-                const sa = summarize(t, a, 0)!;
-                const sb = summarize(t, b, 0)!;
-                return S.effectFromSummary(sa.mean, sa.sd, sa.n, sb.mean, sb.sd, sb.n);
-              })()
-            : S.cohensD(S.clean(columnValues(t, a)), S.clean(columnValues(t, b)));
-          res.sections.push({
-            title: "Effect size",
-            rows: [
-              ["Cohen's d (B - A) / pooled SD", `${fmt(e.d)}  (95% CI ${fmtCI(e.dCI[0], e.dCI[1])})`],
-              ["Hedges' g (bias corrected)", `${fmt(e.g)}  (95% CI ${fmtCI(e.gCI[0], e.gCI[1])})`],
-              [`Glass's delta (SD of ${dsTitle(t, a)})`, fmt(e.glass)],
-              ["Magnitude (|d|)", magnitude(Math.abs(e.d))],
-            ],
-          });
-        }
+        const e = summaryMode ? S.cohensDUnpairedSummary(sa!.mean, sa!.sd, sa!.n, sb!.mean, sb!.sd, sb!.n, conf) : S.cohensDUnpaired(rawA, rawB, conf);
+        const sdA = summaryMode ? sa!.sd : Math.sqrt(S.variance(rawA));
+        res.sections.push({
+          title: "Effect size",
+          rows: [
+            [`Cohen's d (B - A) / pooled SD, ${ciN}`, `${fmt(e.d)}  (${fmtCI(e.dCI[0], e.dCI[1])})`],
+            [`Hedges' g (bias corrected), ${ciN}`, `${fmt(e.g)}  (${fmtCI(e.gCI[0], e.gCI[1])})`],
+            [`Glass's delta (SD of ${nameA})`, fmt((r.meanB - r.meanA) / sdA)],
+            ["Magnitude (|d|)", GK.magnitudeText(e.d)],
+          ],
+        });
         if (r.fTest)
           res.sections.push({
             title: "F test to compare variances",
             rows: [
               ["F, DFn, Dfd", `${fmt(r.fTest.f)}, ${r.fTest.dfn}, ${r.fTest.dfd}`],
               ["P value", formatP(r.fTest.p)],
-              ["Significantly different (P < 0.05)?", r.fTest.p < 0.05 ? "Yes" : "No"],
+              [`Significantly different (P < ${fmt(alpha)})?`, sigText(r.fTest.p, alpha)],
             ],
           });
+        const desc = (s: ReturnType<typeof summarize>, raw: number[]) => (summaryMode ? `${fmt(s!.mean)} ± ${fmt(s!.sd)}, n = ${s!.n}` : GK.meanSdText(raw));
+        const verb = !(r.p < alpha) ? "did not differ significantly from" : r.meanB > r.meanA ? "was higher than" : "was lower than";
+        main.reportSentence = `The mean of ${nameB} (${desc(sb, rawB)}) ${verb} ${nameA} (${desc(sa, rawA)}); ${stat}, Hedges' g = ${fmt(e.g)} [${ciN} ${fmtCI(e.gCI[0], e.gCI[1])}].`;
+        res.assumptions = summaryMode
+          ? [{ name: "Normality of each group", ok: null, detail: "Can't be checked from summary data." }]
+          : [
+              GK.normalityCheck([{ label: nameA, values: rawA }, { label: nameB, values: rawB }], alpha),
+              o.welch ? { name: "Equal standard deviations", ok: true, detail: "Not required: Welch's correction does not assume equal SDs." } : GK.equalSdCheck([rawA, rawB], alpha),
+            ];
       }
-      res.brackets.push({ keyA: String(a), keyB: String(b), p: r.p, label: `${dsTitle(t, a)} vs. ${dsTitle(t, b)}` });
+      res.brackets.push({ keyA: String(a), keyB: String(b), p: r.p, label: `${nameA} vs. ${nameB}` });
       return res;
     }
 
@@ -327,11 +320,17 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const a = o.a ?? 0;
       const b = o.b ?? 1;
       if (summaryMode) return empty(res.title, res.subtitle, "Nonparametric tests require raw replicate values.");
+      const bad = pairProblem(t, a, b);
+      if (bad) return empty(res.title, res.subtitle, bad);
+      const conf = confOf(o);
+      const ciN = GK.ciName(o);
       const r = S.mannWhitney(columnValues(t, a), columnValues(t, b), { tails: o.tails });
+      const rb = S.rankBiserialUnpaired(r.rankSumA, r.nA, r.nB, conf);
       res.sections.push({ title: "Table Analyzed", rows: [["Column A", dsTitle(t, a)], ["Column B", dsTitle(t, b)]] });
       res.sections.push({
         title: "Mann Whitney test",
-        rows: [...pRow(r.p), ["Exact or approximate P value?", r.exact ? "Exact" : "Approximate"], ["One- or two-tailed P value?", tailText(o.tails)], ["Sum of ranks in column A,B", `${fmt(r.rankSumA)} , ${fmt(r.rankSumB)}`], ["Mann-Whitney U", fmt(r.U)]],
+        rows: [...pRowA(r.p, o), ["Exact or approximate P value?", r.exact ? "Exact" : "Approximate"], ["One- or two-tailed P value?", tailText(o.tails)], ["Sum of ranks in column A,B", `${fmt(r.rankSumA)} , ${fmt(r.rankSumB)}`], ["Mann-Whitney U", fmt(r.U)]],
+        reportSentence: `The median of ${dsTitle(t, b)} (${fmt(r.medianB)}, n = ${r.nB}) ${!(r.p < alphaOf(o)) ? "did not differ significantly from" : r.medianB > r.medianA ? "was higher than" : "was lower than"} ${dsTitle(t, a)} (${fmt(r.medianA)}, n = ${r.nA}); Mann-Whitney U = ${fmt(r.U)}, ${GK.pText(r.p)}, rank-biserial r = ${fmt(rb.r)} [${ciN} ${fmtCI(rb.ci[0], rb.ci[1])}].`,
       });
       res.sections.push({
         title: "Difference between medians",
@@ -340,9 +339,16 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           [`Median of ${dsTitle(t, b)}, n=${r.nB}`, fmt(r.medianB)],
           ["Difference: Actual", fmt(r.medianB - r.medianA)],
           ["Difference: Hodges-Lehmann", fmt(r.hodgesLehmann)],
-          ["Rank-biserial correlation (effect size)", fmt(2 * (r.rankSumB / r.nB - r.rankSumA / r.nA) / (r.nA + r.nB))],
         ],
       });
+      res.sections.push({
+        title: "Effect size",
+        rows: [
+          [`Rank-biserial correlation r (B vs. A), ${ciN}`, `${fmt(rb.r)}  (${fmtCI(rb.ci[0], rb.ci[1])})`],
+          ["Interpretation", "r > 0: values in B tend to be larger; r = ±1: complete separation."],
+        ],
+      });
+      res.assumptions = [{ name: "Independent samples", ok: null, detail: "The Mann-Whitney test assumes the two groups are independent. It does not assume normality; to compare medians, the two distributions should have similar shapes." }];
       res.brackets.push({ keyA: String(a), keyB: String(b), p: r.p, label: `${dsTitle(t, a)} vs. ${dsTitle(t, b)}` });
       return res;
     }
@@ -351,12 +357,17 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const a = o.a ?? 0;
       const b = o.b ?? 1;
       if (summaryMode) return empty(res.title, res.subtitle, "Nonparametric tests require raw replicate values.");
+      const bad = pairProblem(t, a, b);
+      if (bad) return empty(res.title, res.subtitle, bad);
+      const conf = confOf(o);
+      const ciN = GK.ciName(o);
       const r = S.wilcoxonMatchedPairs(columnValues(t, a), columnValues(t, b), { tails: o.tails });
+      const rb = r.nPairs > 0 ? S.rankBiserialPaired(r.sumPositive, r.sumNegative, r.nPairs, conf) : null;
       res.sections.push({ title: "Table Analyzed", rows: [["Column A", dsTitle(t, a)], ["Column B", dsTitle(t, b)]] });
       res.sections.push({
         title: "Wilcoxon matched-pairs signed rank test",
         rows: [
-          ...pRow(r.p),
+          ...pRowA(r.p, o),
           ["Exact or estimate?", r.exact ? "Exact" : "Estimate"],
           ["One- or two-tailed P value?", tailText(o.tails)],
           ["Sum of positive, negative ranks", `${fmt(r.sumPositive)} , ${fmt(r.sumNegative)}`],
@@ -365,34 +376,59 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           ["Number of pairs with zero difference (excluded)", String(r.nZero)],
           ["Median of differences", fmt(r.medianDiff)],
         ],
+        reportSentence: `The median difference ${dsTitle(t, b)} − ${dsTitle(t, a)} was ${fmt(r.medianDiff)} (n = ${r.nPairs + r.nZero} pairs); Wilcoxon matched-pairs signed rank test, W = ${fmt(r.W)}, ${GK.pText(r.p)}${rb ? `, matched-pairs rank-biserial r = ${fmt(rb.r)} [${ciN} ${fmtCI(rb.ci[0], rb.ci[1])}]` : ""}.`,
       });
+      if (rb)
+        res.sections.push({
+          title: "Effect size",
+          rows: [
+            [`Matched-pairs rank-biserial correlation r, ${ciN}`, `${fmt(rb.r)}  (${fmtCI(rb.ci[0], rb.ci[1])})`],
+            ["Interpretation", "r > 0: B tends to be larger than A within pairs; r = ±1: every difference has the same sign."],
+          ],
+        });
+      res.assumptions = [{ name: "Symmetric differences", ok: null, detail: "The Wilcoxon test assumes the differences (B - A) are distributed symmetrically around their median; it does not assume normality." }];
       res.brackets.push({ keyA: String(a), keyB: String(b), p: r.p, label: `${dsTitle(t, a)} vs. ${dsTitle(t, b)}` });
       return res;
     }
 
     case "oneway":
     case "rmanova": {
-      if (dsList.length < 2) return empty(res.title, res.subtitle, "Select at least two data sets.");
+      if (dsList.length < 2) return empty(res.title, res.subtitle, "Select at least two data sets with values.");
       const labels = dsList.map((i) => dsTitle(t, i));
+      const conf = confOf(o);
+      const alpha = alphaOf(o);
+      const postHoc = spec.type === "rmanova" && (o.postHoc === "gameshowell" || o.postHoc === "dunnettt3") ? "tukey" : o.postHoc ?? "tukey";
       const controlLocal = Math.max(0, dsList.indexOf(o.control ?? dsList[0]));
-      const postHoc = o.postHoc ?? "tukey";
+      const controlNote =
+        postHoc === "dunnett" && o.control != null && !dsList.includes(o.control)
+          ? `The chosen control (${o.control < t.datasets.length ? dsTitle(t, o.control) : "a removed data set"}) is not part of this analysis${o.control < t.datasets.length && !dsHasValues(t, o.control) ? " (it has no values)" : ""}, so ${labels[controlLocal]} was used as the control instead.`
+          : undefined;
+      if (summaryMode) {
+        const noN = missingNMessage(t, dsList);
+        if (noN) return empty(res.title, res.subtitle, noN);
+      }
       let comparisons: S.Comparison[] = [];
       let usedMixed = false;
+      let main: ResultSection | null = null;
       if (spec.type === "oneway") {
+        const raws = summaryMode ? [] : dsList.map((i) => S.clean(columnValues(t, i)));
+        const sums = summaryMode
+          ? dsList.map((i) => {
+              const s = summarize(t, i, 0);
+              return { mean: s?.mean ?? NaN, sd: s?.sd ?? NaN, n: s?.n ?? 0 };
+            })
+          : raws.map((v) => ({ mean: S.mean(v), sd: Math.sqrt(S.variance(v)), n: v.length }));
         const r = summaryMode
-          ? S.oneWayAnovaSummary(
-              dsList.map((i) => {
-                const s = summarize(t, i, 0);
-                return { mean: s?.mean ?? NaN, sd: s?.sd ?? NaN, n: s?.n ?? 0 };
-              }),
-              { postHoc: basicPostHoc(postHoc), control: controlLocal, labels },
-            )
-          : S.oneWayAnova(dsList.map((i) => columnValues(t, i)), { postHoc: basicPostHoc(postHoc), control: controlLocal, labels });
+          ? S.oneWayAnovaSummary(sums, { postHoc: fastPostHoc(postHoc), control: controlLocal, labels, alpha: 1 - conf })
+          : S.oneWayAnova(dsList.map((i) => columnValues(t, i)), { postHoc: fastPostHoc(postHoc), control: controlLocal, labels, alpha: 1 - conf });
         res.title = "Ordinary one-way ANOVA";
-        res.sections.push({
+        const es = S.anovaEffectSizes([{ source: "Treatment", ss: r.table[0]?.ss ?? NaN, df: r.dfBetween }], { ss: r.table[1]?.ss ?? NaN, df: r.dfWithin })[0];
+        main = {
           title: "ANOVA summary",
-          rows: [["F", fmt(r.f)], ...pRow(r.p), ["R squared", fmt(r.r2)]],
-        });
+          rows: [["F", fmt(r.f)], ["F (DFn, DFd)", `${fmt(r.f)} (${r.dfBetween}, ${r.dfWithin})`], ...pRowA(r.p, o), ["R squared", fmt(r.r2)]],
+          reportSentence: `${r.p < alpha ? "The means of the" : "There was no significant difference among the means of the"} ${dsList.length} groups${r.p < alpha ? " differed significantly" : ""}; ordinary one-way ANOVA, F(${r.dfBetween}, ${r.dfWithin}) = ${fmt(r.f)}, ${GK.pText(r.p)}, η² = ${fmt(es.eta2)}, ω² = ${fmt(Math.max(0, es.omega2))}.`,
+        };
+        res.sections.push(main);
         if (r.brownForsytheVariance || r.bartlett)
           res.sections.push({
             title: "Tests for equal variances",
@@ -422,48 +458,120 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             ],
           });
         res.sections.push(anovaTable(r.table));
-        {
-          const ssb = r.table[0]?.ss ?? NaN;
-          const sst = r.table[r.table.length - 1]?.ss ?? NaN;
-          const omega = (ssb - r.dfBetween * r.mse) / (sst + r.mse);
-          res.sections.push({
-            title: "Effect size",
-            rows: [
-              ["Eta squared (η²)", fmt(r.r2)],
-              ["Omega squared (ω²)", fmt(Math.max(0, omega))],
-              ["Cohen's f", fmt(Math.sqrt(r.r2 / (1 - r.r2)))],
-            ],
-          });
+        res.sections.push({
+          title: "Effect size",
+          rows: [
+            ["Eta squared (η²)", fmt(es.eta2)],
+            ["Omega squared (ω², less biased)", fmt(Math.max(0, es.omega2))],
+            ["Cohen's f", fmt(Math.sqrt(r.r2 / (1 - r.r2)))],
+          ],
+          note: es.omega2 < 0 ? "ω² was negative (the effect is smaller than expected by chance) and is shown as 0." : undefined,
+        });
+        if (o.trend) {
+          if (dsList.length < 3) res.sections.push({ title: "Test for linear trend", note: "The test for linear trend needs at least three groups." });
+          else {
+            const lt = S.linearTrendTest(sums);
+            res.sections.push({
+              title: "Test for linear trend",
+              rows: [
+                ["Slope (change in mean per column, left to right)", fmt(lt.slope)],
+                ["R squared (fraction of total variation)", fmt(lt.r2)],
+                ["F (1, DFd)", `${fmt(lt.f)} (1, ${lt.df})`],
+                ...pRowA(lt.p, o),
+                ["Departure from linearity: F (DFn, DFd)", lt.dfNonlinear > 0 ? `${fmt(lt.fNonlinear)} (${lt.dfNonlinear}, ${lt.df})` : "—"],
+                ["Departure from linearity: P value", formatP(lt.pNonlinear)],
+              ],
+              note: "The columns are scored 1, 2, 3, … in the order they were selected; the test asks whether the means increase or decrease steadily from left to right.",
+              reportSentence: `There was ${lt.p < alpha ? "a significant" : "no significant"} linear trend across the ${dsList.length} ordered groups (slope ${fmt(lt.slope)} per group; F(1, ${lt.df}) = ${fmt(lt.f)}, ${GK.pText(lt.p)}).`,
+            });
+          }
         }
-        comparisons = r.comparisons;
-        if (postHoc === "holm") comparisons = S.holmSidakComparisons(r.means, r.ns, r.mse, r.dfWithin, labels);
+        comparisons = postHoc === "tukey" ? tukeyComparisons(r.means, r.ns, r.mse, r.dfWithin, labels, { conf }) : r.comparisons;
+        if (postHoc === "holm") comparisons = S.holmSidakComparisons(r.means, r.ns, r.mse, r.dfWithin, labels, { alpha });
         if (postHoc === "gameshowell") {
           if (summaryMode) res.sections.push({ title: "Games-Howell", note: "Games-Howell comparisons require raw replicate values." });
-          else comparisons = S.gamesHowell(dsList.map((i) => S.clean(columnValues(t, i))), labels);
+          else comparisons = S.gamesHowell(raws, labels, 1 - conf);
         }
+        if (postHoc === "dunnettt3") comparisons = S.dunnettT3(sums, labels, 1 - conf);
+        res.assumptions = summaryMode
+          ? [{ name: "Normality of each group", ok: null, detail: "Can't be checked from summary data." }]
+          : [
+              GK.normalityCheck(raws.map((v, k) => ({ label: labels[k], values: v })), alpha),
+              GK.equalSdCheck(raws, alpha, "Consider Welch's ANOVA (above) with Games-Howell or Dunnett's T3 comparisons."),
+            ];
       } else {
         if (summaryMode) return empty(res.title, res.subtitle, "Repeated measures ANOVA requires raw values.");
         const cols = dsList.map((i) => columnValues(t, i));
-        const mixed = rmMixedIfMissing(cols, labels, postHoc, controlLocal, res);
+        const mixed = rmMixedIfMissing(cols, labels, postHoc, controlLocal, res, conf, alpha);
         usedMixed = !!mixed;
-        if (mixed) comparisons = mixed;
-        else {
-        const r = S.repeatedMeasuresAnova(cols);
-        res.title = "Repeated measures one-way ANOVA";
-        res.sections.push({ title: "Repeated measures ANOVA summary", rows: [["F", fmt(r.f)], ...pRow(r.p), ["Number of complete subjects", String(r.n)]] });
-        res.sections.push(anovaTable(r.table));
-        comparisons =
-          postHoc === "holm"
-            ? S.holmSidakComparisons(r.colMeans, r.colMeans.map(() => r.n), r.mse, r.df, labels)
-            : S.multipleComparisons(r.colMeans, r.colMeans.map(() => r.n), r.mse, r.df, labels, basicPostHoc(postHoc === "gameshowell" ? "tukey" : postHoc), { control: controlLocal });
+        if (mixed) {
+          comparisons = mixed;
+          res.assumptions = [{ name: "Sphericity", ok: null, detail: "Not needed: the mixed-effects model fit with missing values does not use the sphericity correction." }];
+        } else {
+          const r = S.repeatedMeasuresAnovaSphericity(cols);
+          const sph = dsList.length > 2 ? r.sphericity : null;
+          const mode = o.sphericity ?? "none";
+          const useGG = mode === "gg" || (mode === "auto" && !!sph && sph.mauchlyP < alpha);
+          const useHF = mode === "hf";
+          const dfT = dsList.length - 1;
+          const chosen = sph && useGG ? r.geisserGreenhouse : sph && useHF ? r.huynhFeldt : null;
+          const pMain = chosen ? chosen.p : r.p;
+          const corrName = chosen ? (useGG ? "Geisser-Greenhouse" : "Huynh-Feldt") : "";
+          res.title = "Repeated measures one-way ANOVA";
+          const ssT = r.table[0].ss;
+          const ssR = r.table[2].ss;
+          const partialEta = ssT / (ssT + ssR);
+          main = {
+            title: "Repeated measures ANOVA summary",
+            rows: [
+              ["F (DFn, DFd)", chosen ? `${fmt(r.f)} (${fmt(chosen.df1)}, ${fmt(chosen.df2)})` : `${fmt(r.f)} (${dfT}, ${r.df})`],
+              ...pRowA(pMain, o),
+              ["Sphericity correction", chosen ? `${corrName} (epsilon = ${fmt(chosen.epsilon)})` : sph ? "None (sphericity assumed)" : "Not needed (two treatments)"],
+              ["Number of complete subjects", String(r.n)],
+              ["Partial eta squared (η²p)", fmt(partialEta)],
+            ],
+            reportSentence: `The ${dsList.length} repeated treatments ${pMain < alpha ? "differed significantly" : "did not differ significantly"}; repeated-measures one-way ANOVA${chosen ? ` with the ${corrName} correction` : ""}, F(${fmt(chosen ? chosen.df1 : dfT)}, ${fmt(chosen ? chosen.df2 : r.df)}) = ${fmt(r.f)}, ${GK.pText(pMain)}, partial η² = ${fmt(partialEta)}, n = ${r.n} subjects.`,
+          };
+          res.sections.push(main);
+          if (sph)
+            res.sections.push({
+              title: "Sphericity",
+              rows: [
+                ["Mauchly's W", fmt(sph.mauchlyW)],
+                ["Chi-square, df", `${fmt(sph.chi2)}, ${sph.chi2Df}`],
+                ["P value (Mauchly)", formatP(sph.mauchlyP)],
+                ["Geisser-Greenhouse epsilon", fmt(sph.ggEpsilon)],
+                ["Huynh-Feldt epsilon", `${fmt(sph.hfEpsilon)}${sph.hfEpsilon > 1 ? " (capped at 1 for the correction)" : ""}`],
+                ["Lower-bound epsilon", fmt(sph.lowerBoundEpsilon)],
+                ["Geisser-Greenhouse corrected P", formatP(r.geisserGreenhouse.p)],
+                ["Huynh-Feldt corrected P", formatP(r.huynhFeldt.p)],
+              ],
+              note: "Epsilon = 1 means the variances of all differences between treatments are equal (sphericity). The corrected P values multiply both degrees of freedom by epsilon.",
+            });
+          res.sections.push(anovaTable(r.table));
+          comparisons =
+            postHoc === "holm"
+              ? S.holmSidakComparisons(r.colMeans, r.colMeans.map(() => r.n), r.mse, r.df, labels, { alpha })
+              : pooledComparisons(r.colMeans, r.colMeans.map(() => r.n), r.mse, r.df, labels, basicPostHoc(postHoc), { control: controlLocal, conf });
+          // residuals (subject × treatment) of the complete rows, for the normality check
+          const rowsC: number[][] = [];
+          for (let i = 0; i < Math.min(...cols.map((c) => c.length)); i++) {
+            const row = cols.map((c) => c[i]);
+            if (row.every((v) => v != null)) rowsC.push(row as number[]);
+          }
+          const g = S.mean(rowsC.flat());
+          const cm = dsList.map((_, j) => S.mean(rowsC.map((row) => row[j])));
+          const resid = rowsC.flatMap((row) => row.map((v, j) => v - S.mean(row) - cm[j] + g));
+          res.assumptions = [GK.sphericityCheck(sph, alpha), GK.normalityCheck([{ label: "the residuals", values: resid }], alpha, "Normality of the residuals")];
         }
       }
       if (comparisons.length) {
-        const tbl = comparisonTable(comparisons, postHoc);
+        const tbl = comparisonTable(comparisons, postHoc, o);
         if (usedMixed && postHoc === "dunnett") {
           tbl.title = "Comparisons with the control (Šídák-adjusted)";
           tbl.note = [tbl.note, "With missing values the mixed-effects model compares each group with the control using Šídák's correction, a close, slightly conservative stand-in for Dunnett's test."].filter(Boolean).join(" ");
         }
+        if (controlNote) tbl.note = [controlNote, tbl.note].filter(Boolean).join(" ");
         res.sections.push(tbl);
         comparisons.forEach((c) =>
           res.brackets.push({ keyA: String(dsList[c.a]), keyB: String(dsList[c.b]), p: c.pAdjusted, label: `${c.labelA} vs. ${c.labelB}` }),
@@ -475,50 +583,110 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     case "kruskal":
     case "friedman": {
       if (summaryMode) return empty(res.title, res.subtitle, "Nonparametric tests require raw replicate values.");
+      if (dsList.length < 2) return empty(res.title, res.subtitle, `${spec.type === "friedman" ? "The Friedman" : "The Kruskal-Wallis"} test needs at least two data sets with values.`);
       const cols = dsList.map((i) => columnValues(t, i));
+      const alpha = alphaOf(o);
+      const correction = o.dunnCorrection ?? "bonferroni";
+      const toControl = o.dunnCompare === "control";
+      const controlLocal = Math.max(0, dsList.indexOf(o.control ?? dsList[0]));
+      const dunnOpts = { correction, alpha, ...(toControl ? { control: controlLocal } : {}) };
+      const dunnTable = (cmp: S.DunnTestComparison[]): ResultSection => ({
+        title: `Dunn's multiple comparisons test (${GK.DUNN_LABEL[correction]}${toControl ? `, vs. ${dsTitle(t, dsList[controlLocal])}` : ", all pairs"})`,
+        table: {
+          headers: ["Comparison", "Mean rank diff.", "Z", "Unadjusted P", `Significant (alpha = ${fmt(alpha)})?`, "Summary", "Adjusted P Value"],
+          rows: cmp.map((d) => [`${dsTitle(t, dsList[d.a])} vs. ${dsTitle(t, dsList[d.b])}`, fmt(d.meanRankDiff), fmt(Math.abs(d.z)), formatP(d.p), sigText(d.pAdjusted, alpha), stars(d.pAdjusted), formatP(d.pAdjusted)]),
+        },
+      });
+      const pushBrackets = (cmp: S.DunnTestComparison[]) =>
+        cmp.forEach((d) => res.brackets.push({ keyA: String(dsList[d.a]), keyB: String(dsList[d.b]), p: d.pAdjusted, label: `${dsTitle(t, dsList[d.a])} vs. ${dsTitle(t, dsList[d.b])}` }));
       if (spec.type === "friedman") {
         const r = S.friedman(cols);
-        res.sections.push({ title: "Friedman test", rows: [...pRow(r.p), ["Friedman statistic", fmt(r.Q)], ["Number of treatments (columns)", String(dsList.length)], ["Number of subjects (rows)", String(r.n)]] });
-        res.sections.push({ title: "Rank sums", table: { headers: ["Data set", "Sum of ranks"], rows: dsList.map((i, k) => [dsTitle(t, i), fmt(r.rankSums[k])]) } });
+        if (r.n < 2) return empty(res.title, res.subtitle, `The Friedman test needs at least two rows (subjects) with a value in every data set; ${r.n} found.`);
+        const k = dsList.length;
+        const kendallW = r.Q / (r.n * (k - 1));
+        res.sections.push({
+          title: "Friedman test",
+          rows: [...pRowA(r.p, o), ["Friedman statistic", fmt(r.Q)], ["Number of treatments (columns)", String(k)], ["Number of subjects (rows)", String(r.n)], ["Kendall's W (effect size)", fmt(kendallW)]],
+          reportSentence: `The ${k} repeated treatments ${r.p < alpha ? "differed significantly" : "did not differ significantly"}; Friedman test, χ²(${k - 1}) = ${fmt(r.Q)}, ${GK.pText(r.p)}, Kendall's W = ${fmt(kendallW)}, n = ${r.n} subjects.`,
+        });
+        res.sections.push({ title: "Rank sums", table: { headers: ["Data set", "Sum of ranks", "Mean rank"], rows: dsList.map((i, kk) => [dsTitle(t, i), fmt(r.rankSums[kk]), fmt(r.rankSums[kk] / r.n)]) } });
+        if (k > 2) {
+          const dn = S.dunnAfterFriedman(cols, dunnOpts);
+          res.sections.push(dunnTable(dn.comparisons));
+          pushBrackets(dn.comparisons);
+        }
+        res.assumptions = [{ name: "Matched subjects", ok: null, detail: "Each row must be one subject (or matched set) measured under every treatment; rows with a missing value are left out." }];
         return res;
       }
       const r = S.kruskalWallis(cols);
-      res.sections.push({ title: "Kruskal-Wallis test", rows: [...pRow(r.p), ["Exact or approximate P value?", "Approximate"], ["Kruskal-Wallis statistic", fmt(r.H)], ["Number of groups", String(dsList.length)]] });
-      res.sections.push({ title: "Data summary", table: { headers: ["Data set", "N", "Median", "Mean rank"], rows: dsList.map((i, k) => [dsTitle(t, i), String(r.ns[k]), fmt(r.medians[k]), fmt(r.meanRanks[k])]) } });
+      const N = r.ns.reduce((s, n) => s + n, 0);
+      const eps2 = r.H / (N - 1);
       res.sections.push({
-        title: "Dunn's multiple comparisons test",
-        table: {
-          headers: ["Comparison", "Mean rank diff.", "Z", "Significant?", "Summary", "Adjusted P Value"],
-          rows: r.dunn.map((d) => [`${dsTitle(t, dsList[d.a])} vs. ${dsTitle(t, dsList[d.b])}`, fmt(d.meanRankDiff), fmt(Math.abs(d.z)), d.pAdjusted < 0.05 ? "Yes" : "No", stars(d.pAdjusted), formatP(d.pAdjusted)]),
-        },
+        title: "Kruskal-Wallis test",
+        rows: [...pRowA(r.p, o), ["Exact or approximate P value?", "Approximate"], ["Kruskal-Wallis statistic", fmt(r.H)], ["Number of groups", String(dsList.length)], ["Epsilon squared (ε², effect size)", fmt(eps2)]],
+        reportSentence: `The distributions of the ${dsList.length} groups ${r.p < alpha ? "differed significantly" : "did not differ significantly"}; Kruskal-Wallis test, H(${r.df}) = ${fmt(r.H)}, ${GK.pText(r.p)}, ε² = ${fmt(eps2)}, N = ${N}.`,
       });
-      r.dunn.forEach((d) => res.brackets.push({ keyA: String(dsList[d.a]), keyB: String(dsList[d.b]), p: d.pAdjusted, label: `${dsTitle(t, dsList[d.a])} vs. ${dsTitle(t, dsList[d.b])}` }));
+      res.sections.push({ title: "Data summary", table: { headers: ["Data set", "N", "Median", "Mean rank"], rows: dsList.map((i, k) => [dsTitle(t, i), String(r.ns[k]), fmt(r.medians[k]), fmt(r.meanRanks[k])]) } });
+      const dn = S.dunnAfterKruskal(cols, dunnOpts);
+      res.sections.push(dunnTable(dn.comparisons));
+      pushBrackets(dn.comparisons);
+      res.assumptions = [{ name: "Independent samples", ok: null, detail: "The Kruskal-Wallis test assumes independent groups. It does not assume normality; to compare medians, the distributions should have similar shapes." }];
       return res;
     }
 
     case "twoway": {
-      if (summaryMode) return empty(res.title, res.subtitle, "Two-way ANOVA here requires raw replicate values.");
+      if (summaryMode && o.repeated) return empty(res.title, res.subtitle, "Repeated measures need raw values (one subcolumn per subject).");
       if (o.repeated) return twoWayRepeated(t, dsList, o, res);
+      const conf = confOf(o);
+      const alpha = alphaOf(o);
       // rows with no values at all (e.g. a titled but empty "Row 3") are not part of the design
-      const allCells = groupedCells(t, dsList);
-      const keptRows = allCells.map((row, r) => (row.some((c) => c.length > 0) ? r : -1)).filter((r) => r >= 0);
+      const allCells = summaryMode ? [] : groupedCells(t, dsList);
+      const keptRows = summaryMode
+        ? Array.from({ length: usedRows(t) }, (_, r) => (dsList.some((i) => usable(t, i, 0, r) != null) ? r : -1)).filter((r) => r >= 0)
+        : allCells.map((row, r) => (row.some((c) => c.length > 0) ? r : -1)).filter((r) => r >= 0);
       const cells = keptRows.map((r) => allCells[r]);
       const nRows = keptRows.length;
       const rowLabels = keptRows.map((r) => t.rowTitles[r] || `Row ${r + 1}`);
       const colLabels = dsList.map((i) => dsTitle(t, i));
       if (nRows < 2 || colLabels.length < 2) return empty(res.title, res.subtitle, "Two-way ANOVA needs at least two rows and two data sets with values.");
-      const emptyCell = cells.flatMap((row, r) => row.map((c, k) => (c.length ? null : `${rowLabels[r]} × ${colLabels[k]}`))).find((x) => x);
-      if (emptyCell) return empty(res.title, res.subtitle, `Every row × data set cell needs at least one value; ${emptyCell} is empty. Fill it in, or exclude that row or data set.`);
-      const r = S.twoWayAnova(cells, { rowLabels, colLabels, postHoc: basicPostHoc(o.postHoc ?? "sidak"), compare: o.compare ?? "withinRows" });
-      res.title = "Two-way ANOVA";
+      const twOpts = { rowLabels, colLabels, postHoc: basicPostHoc(o.postHoc ?? "sidak"), compare: o.compare ?? "withinRows", alpha: 1 - conf };
+      let r: S.TwoWayAnovaResult;
+      if (summaryMode) {
+        for (const r0 of keptRows) {
+          const noN = missingNMessage(t, dsList, r0);
+          if (noN) return empty(res.title, res.subtitle, noN);
+        }
+        const sumCells = keptRows.map((r0) => dsList.map((i) => summarize(t, i, r0)));
+        const emptyS = sumCells.flatMap((row, ri) => row.map((c, k) => (c ? null : `${rowLabels[ri]} × ${colLabels[k]}`))).find((x) => x);
+        if (emptyS) return empty(res.title, res.subtitle, `Every row × data set cell needs a mean, SD and N; ${emptyS} is empty.`);
+        r = S.twoWayAnovaSummary(sumCells.map((row) => row.map((c) => ({ mean: c!.mean, sd: c!.sd, n: c!.n }))), twOpts);
+      } else {
+        const emptyCell = cells.flatMap((row, ri) => row.map((c, k) => (c.length ? null : `${rowLabels[ri]} × ${colLabels[k]}`))).find((x) => x);
+        if (emptyCell) return empty(res.title, res.subtitle, `Every row × data set cell needs at least one value; ${emptyCell} is empty. Fill it in, or exclude that row or data set.`);
+        r = S.twoWayAnova(cells, twOpts);
+      }
+      // with one value per cell (no replicates) the stats routine fits the additive (no-interaction) model
+      const additive = !!r.additive;
+      res.title = (additive ? "Two-way ANOVA (additive model, no interaction)" : "Two-way ANOVA") + (summaryMode ? " from mean, SD and N" : "");
+      const effects = [r.interaction, r.rowFactor, r.columnFactor].filter((row): row is S.AnovaRow => !!row && !(additive && row === r.interaction && row.p === undefined));
+      const es = S.anovaEffectSizes(effects.map((e) => ({ source: e.source, ss: e.ss, df: e.df })), { ss: r.residual.ss, df: r.residual.df });
+      const dfRes = r.residual.df;
       res.sections.push({
         title: "Source of Variation",
         table: {
-          headers: ["Source of Variation", "% of total variation", "P value", "P value summary", "Significant?"],
-          rows: [r.interaction, r.rowFactor, r.columnFactor].map((row) => [row.source, fmt(row.percentVariation), formatP(row.p!), stars(row.p!), row.p! < 0.05 ? "Yes" : "No"]),
+          headers: ["Source of Variation", "% of total variation", "P value", "P value summary", `Significant (alpha = ${fmt(alpha)})?`, "F (DFn, DFd)", "Partial η²"],
+          rows: effects.map((row, k) => [row.source, fmt(row.percentVariation), row.p === undefined ? "—" : formatP(row.p), row.p === undefined ? "" : stars(row.p), row.p === undefined ? "" : sigText(row.p, alpha), row.f === undefined ? "—" : `${fmt(row.f)} (${row.df}, ${dfRes})`, fmt(es[k].partialEta2)]),
         },
+        note: [additive ? "No replicates: interaction not tested (additive model)." : "", summaryMode ? "Computed from the mean, SD and N of each cell; the results equal those from the raw data." : ""].filter(Boolean).join(" ") || undefined,
+        reportSentence:
+          "Two-way ANOVA: " +
+          effects
+            .map((e, k) => (e.p === undefined ? "" : `${e.source.toLowerCase()} F(${e.df}, ${dfRes}) = ${fmt(e.f)}, ${GK.pText(e.p)}, partial η² = ${fmt(es[k].partialEta2)}`))
+            .filter(Boolean)
+            .join("; ") +
+          ".",
       });
-      res.sections.push(anovaTable(r.table));
+      res.sections.push(anovaTable(additive ? r.table.filter((row) => row !== r.interaction) : r.table));
       res.sections.push({
         title: "Data summary",
         rows: [
@@ -528,8 +696,17 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           ["Design", r.balanced ? "Balanced" : "Unbalanced (Type III sums of squares)"],
         ],
       });
+      if (summaryMode) res.assumptions = [{ name: "Normality of the residuals", ok: null, detail: "Can't be checked from summary data." }];
+      else {
+        const resid = cells.flatMap((row) => row.flatMap((c) => c.map((v) => v - S.mean(c))));
+        const flatCells = cells.flat();
+        res.assumptions = [
+          GK.normalityCheck([{ label: "the residuals", values: resid }], alpha, "Normality of the residuals"),
+          flatCells.every((c) => c.length >= 2) ? GK.equalSdCheck(flatCells, alpha, "The ANOVA is fairly robust to this with equal sample sizes; consider transforming the data.") : { name: "Equal standard deviations (Brown-Forsythe)", ok: null, detail: "Needs at least two values in every cell." },
+        ];
+      }
       if (r.comparisons.length) {
-        res.sections.push(comparisonTable(r.comparisons, o.postHoc ?? "sidak"));
+        res.sections.push(comparisonTable(r.comparisons, o.postHoc ?? "sidak", o));
         r.comparisons.forEach((c) => {
           if (!c.keyA || !c.keyB || c.keyA.includes("*") || c.keyB.includes("*")) return;
           const [ra, ca] = c.keyA.split(":").map(Number);
@@ -540,294 +717,20 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       return res;
     }
 
-    case "correlation": {
-      if (summaryMode) return empty(res.title, res.subtitle, "Correlation requires raw values.");
-      const method = o.method ?? "pearson";
-      const fn = method === "pearson" ? S.pearson : S.spearman;
-      res.title = method === "pearson" ? "Pearson correlation" : "Spearman correlation";
-      const results: Array<[string, S.CorrelationResult]> = [];
-      if (t.kind === "xy") {
-        for (const i of dsList) {
-          const pts = xyPoints(t, i);
-          results.push([`X vs. ${dsTitle(t, i)}`, fn(pts.map((p) => p.x), pts.map((p) => p.y))]);
-        }
-      } else {
-        const a = o.a ?? 0;
-        const b = o.b ?? 1;
-        results.push([`${dsTitle(t, a)} vs. ${dsTitle(t, b)}`, fn(columnValues(t, a), columnValues(t, b))]);
-      }
-      const rl = method === "pearson" ? "Pearson r" : "Spearman r";
-      res.sections.push({
-        title: "Correlation",
-        table: {
-          headers: ["", ...results.map((r) => r[0])],
-          rows: [
-            [rl, ...results.map((r) => fmt(r[1].r))],
-            ["95% confidence interval", ...results.map((r) => fmtCI(r[1].ciLower, r[1].ciUpper))],
-            ["R squared", ...results.map((r) => fmt(r[1].r2))],
-            ["P (two-tailed)", ...results.map((r) => formatP(r[1].p))],
-            ["P value summary", ...results.map((r) => stars(r[1].p))],
-            ["Significant? (alpha = 0.05)", ...results.map((r) => (r[1].p < 0.05 ? "Yes" : "No"))],
-            ["Number of XY Pairs", ...results.map((r) => String(r[1].n))],
-          ],
-        },
-      });
-      return res;
-    }
+    case "correlation":
+      return runCorrelation(spec, t, res, dsList);
 
-    case "linreg": {
-      const fits = dsList.map((i) => {
-        const pts = xyPoints(t, i);
-        return { i, pts, r: S.linearRegression(pts.map((p) => p.x), pts.map((p) => p.y)) };
-      });
-      const col = (f: (r: S.LinearRegressionResult) => string) => fits.map((x) => f(x.r));
-      res.sections.push({
-        title: "Best-fit values and statistics",
-        table: {
-          headers: ["", ...fits.map((f) => dsTitle(t, f.i))],
-          rows: [
-            ["Slope", ...col((r) => `${fmt(r.slope)} ± ${fmt(r.seSlope)}`)],
-            ["Y-intercept", ...col((r) => `${fmt(r.intercept)} ± ${fmt(r.seIntercept)}`)],
-            ["X-intercept", ...col((r) => fmt(r.xIntercept))],
-            ["1/slope", ...col((r) => fmt(1 / r.slope))],
-            ["Slope 95% CI", ...col((r) => fmtCI(r.slopeCI[0], r.slopeCI[1]))],
-            ["Y-intercept 95% CI", ...col((r) => fmtCI(r.interceptCI[0], r.interceptCI[1]))],
-            ["R squared", ...col((r) => fmt(r.r2))],
-            ["Sy.x", ...col((r) => fmt(r.syx))],
-            ["F", ...col((r) => fmt(r.f))],
-            ["DFn, DFd", ...col((r) => `${r.dfn}, ${r.dfd}`)],
-            ["P value (slope ≠ 0)", ...col((r) => formatP(r.p))],
-            ["Deviation from zero?", ...col((r) => (r.p < 0.05 ? "Significant" : "Not significant"))],
-            ["Equation", ...col((r) => `Y = ${fmt(r.slope)}*X ${r.intercept >= 0 ? "+" : "-"} ${fmt(Math.abs(r.intercept))}`)],
-            ["Number of X values", ...col((r) => String(r.n))],
-          ],
-        },
-      });
-      fits.forEach((f) => {
-        const xs = f.pts.map((p) => p.x);
-        if (xs.length > 1) res.curves.push({ ds: f.i, predict: f.r.predict, band: f.r.confidenceBand, xMin: Math.min(...xs), xMax: Math.max(...xs) });
-      });
-      return res;
-    }
+    case "linreg":
+      return runLinreg(spec, t, res, dsList);
 
-    case "nonlin": {
-      const modelId: ModelId = o.model ?? "log_agonist_4pl";
-      const model = MODELS[modelId];
-      res.title = "Nonlinear regression";
-      res.subtitle = `${model.name} — ${res.subtitle}`;
-      const fits: Array<{ i: number; fit: FitResult | null; xs: number[]; ys: number[]; err?: string }> = dsList.map((i) => {
-        const pts = summaryMode
-          ? Array.from({ length: usedRows(t) }, (_, r) => ({ x: t.x[r], y: summarize(t, i, r)?.mean ?? null })).filter((p) => p.x != null && p.y != null) as Array<{ x: number; y: number }>
-          : xyPoints(t, i);
-        if (pts.length <= model.params.length) return { i, fit: null, xs: [], ys: [], err: "Too few data points" };
-        const fit = S.fitCurve(modelId, pts.map((p) => p.x), pts.map((p) => p.y));
-        return { i, fit, xs: pts.map((p) => p.x), ys: pts.map((p) => p.y) };
-      });
-      const ok = fits.filter((f) => f.fit);
-      const H = ["", ...fits.map((f) => dsTitle(t, f.i))];
-      const v = (f: (fit: FitResult) => string) => fits.map((x) => (x.fit ? f(x.fit) : x.err ?? "—"));
-      const rows: string[][] = [["Best-fit values", ...fits.map(() => "")]];
-      model.params.forEach((p, k) => rows.push([p, ...v((fit) => fmt(fit.params[k].value))]));
-      (ok[0]?.fit?.derived ?? []).forEach((d, k) => rows.push([d.name, ...v((fit) => fmt(fit.derived[k]?.value))]));
-      rows.push(["Std. Error", ...fits.map(() => "")]);
-      model.params.forEach((p, k) => rows.push([p, ...v((fit) => fmt(fit.params[k].se))]));
-      rows.push(["95% CI (profile-free asymptotic)", ...fits.map(() => "")]);
-      model.params.forEach((p, k) => rows.push([p, ...v((fit) => fmtCI(fit.params[k].ci[0], fit.params[k].ci[1]))]));
-      (ok[0]?.fit?.derived ?? []).forEach((d, k) => {
-        if (d.ci) rows.push([d.name, ...v((fit) => (fit.derived[k]?.ci ? fmtCI(fit.derived[k].ci![0], fit.derived[k].ci![1]) : "—"))]);
-      });
-      rows.push(["Goodness of Fit", ...fits.map(() => "")]);
-      rows.push(["Degrees of Freedom", ...v((fit) => String(fit.df))]);
-      rows.push(["R squared", ...v((fit) => fmt(fit.r2))]);
-      rows.push(["Sum of Squares", ...v((fit) => fmt(fit.ssRes))]);
-      rows.push(["Sy.x", ...v((fit) => fmt(fit.syx))]);
-      rows.push(["Convergence", ...v((fit) => (fit.converged ? `Converged (${fit.iterations} iterations)` : fit.message ?? "Not converged"))]);
-      rows.push(["Number of points analyzed", ...v((fit) => String(fit.n))]);
-      res.sections.push({ title: "Curve fit results", table: { headers: H, rows }, note: model.equation });
-      if (o.interpolate && o.unknowns) {
-        const ys = o.unknowns
-          .split(/[\s,;]+/)
-          .map(Number)
-          .filter((x) => Number.isFinite(x) && String(x) !== "");
-        res.sections.push({
-          title: "Interpolated X values (unknowns)",
-          table: {
-            headers: ["Y", ...fits.map((f) => `${dsTitle(t, f.i)}: X`), ...(modelId.startsWith("log_") ? fits.map((f) => `${dsTitle(t, f.i)}: 10^X`) : [])],
-            rows: ys.map((y) => {
-              const xs = fits.map((f) => (f.fit?.inverse ? f.fit.inverse(y) : NaN));
-              return [fmt(y), ...xs.map((x) => fmt(x)), ...(modelId.startsWith("log_") ? xs.map((x) => fmt(Math.pow(10, x))) : [])];
-            }),
-          },
-        });
-      }
-      const shared = (o.shared ?? []).filter((n) => model.params.includes(n));
-      let global: S.GlobalFit | null = null;
-      if (shared.length && ok.length >= 2) {
-        global = S.fitGlobal(modelId, ok.map((f) => ({ x: f.xs, y: f.ys })), shared);
-        const gr: string[][] = [];
-        model.params.forEach((pn, j) => gr.push([`${pn}${shared.includes(pn) ? " (shared)" : ""}`, ...global!.sets.map((st) => `${fmt(st.values[j])} ± ${fmt(st.se[j])}`)]));
-        gr.push(["Sum of squares (global)", ...global.sets.map((_, k) => (k === 0 ? fmt(global!.ss) : ""))]);
-        gr.push(["Degrees of freedom (global)", ...global.sets.map((_, k) => (k === 0 ? String(global!.df) : ""))]);
-        gr.push(["Convergence", ...global.sets.map(() => (global!.converged ? "Converged" : "Not converged"))]);
-        res.sections.push({ title: `Global fit — shared: ${shared.join(", ")}`, table: { headers: ["Best-fit value ± SE", ...ok.map((f) => dsTitle(t, f.i))], rows: gr }, note: "Shared parameters have one value fit to all data sets at once; the graph shows the global fit." });
-      }
-      if (o.compareParam && model.params.includes(o.compareParam) && ok.length >= 2) {
-        const pn = o.compareParam;
-        const ssSep = ok.reduce((a, f) => a + f.fit!.ssRes, 0);
-        const dfSep = ok.reduce((a, f) => a + f.fit!.df, 0);
-        const g = S.fitGlobal(modelId, ok.map((f) => ({ x: f.xs, y: f.ys })), [pn]);
-        const ft = S.extraSSFTest(g.ss, g.df, ssSep, dfSep);
-        const nTot = ok.reduce((a, f) => a + f.fit!.n, 0);
-        const kSep = ok.length * model.params.length;
-        const ac = S.aiccCompare(S.aicc(g.ss, nTot, kSep - ok.length + 1), S.aicc(ssSep, nTot, kSep));
-        const j = model.params.indexOf(pn);
-        res.sections.push({
-          title: `Does ${pn} differ between data sets?`,
-          rows: [
-            ["Null hypothesis", `${pn} is the same for all data sets`],
-            ["Extra sum-of-squares F test: F (DFn, DFd)", `${fmt(ft.f)} (${ft.dfn}, ${ft.dfd})`],
-            ...pRow(ft.p),
-            ["Conclusion", ft.p < 0.05 ? `Reject the null hypothesis: ${pn} differs between data sets` : `Do not reject: one ${pn} fits all data sets`],
-            [`Shared ${pn} (if the same)`, `${fmt(g.sets[0].values[j])} ± ${fmt(g.sets[0].se[j])}`],
-            ["AICc: probability different", `${fmt(100 * ac.prob2, 3)}%`],
-          ],
-        });
-      }
-      if (o.compareModel && o.compareModel !== modelId) {
-        const alt = MODELS[o.compareModel];
-        const rows: string[][] = [];
-        const cmp = ok.map((f) => {
-          const g = S.fitCurve(o.compareModel as ModelId, f.xs, f.ys);
-          const a = f.fit!;
-          const simplerIsA = model.params.length <= alt.params.length;
-          const [s1, s2] = simplerIsA ? [a, g] : [g, a];
-          const ft = s1.df > s2.df ? S.extraSSFTest(s1.ssRes, s1.df, s2.ssRes, s2.df) : null;
-          const ac = S.aiccCompare(S.aicc(a.ssRes, a.n, a.params.length), S.aicc(g.ssRes, g.n, g.params.length));
-          return { a, g, ft, ac, simplerIsA };
-        });
-        rows.push([`SS: ${model.name}`, ...cmp.map((c) => fmt(c.a.ssRes))]);
-        rows.push([`SS: ${alt.name}`, ...cmp.map((c) => fmt(c.g.ssRes))]);
-        rows.push(["DF (model 1, model 2)", ...cmp.map((c) => `${c.a.df}, ${c.g.df}`)]);
-        rows.push(["Extra sum-of-squares F test: F (DFn, DFd)", ...cmp.map((c) => (c.ft ? `${fmt(c.ft.f)} (${c.ft.dfn}, ${c.ft.dfd})` : "Same number of parameters"))]);
-        rows.push(["P value", ...cmp.map((c) => (c.ft ? formatP(c.ft.p) : "—"))]);
-        rows.push(["Preferred model (F test)", ...cmp.map((c) => (c.ft ? ((c.ft.p < 0.05) === c.simplerIsA ? alt.name : model.name) : "—"))]);
-        rows.push(["AICc difference (model 2 - model 1)", ...cmp.map((c) => fmt(c.ac.delta))]);
-        rows.push(["Probability model 1 is correct (AICc)", ...cmp.map((c) => `${fmt(100 * c.ac.prob1, 3)}%`)]);
-        rows.push(["Preferred model (AICc)", ...cmp.map((c) => (c.ac.prob1 >= 0.5 ? model.name : alt.name))]);
-        res.sections.push({ title: "Compare models", table: { headers: ["Model 1 vs. model 2", ...ok.map((f) => dsTitle(t, f.i))], rows }, note: "The F test is valid only when the simpler model is a special case of the other (nested models); AICc can compare any two models." });
-      }
-      if (global) global.sets.forEach((st, k) => res.curves.push({ ds: ok[k].i, predict: st.predict, band: st.band, xMin: Math.min(...ok[k].xs), xMax: Math.max(...ok[k].xs) }));
-      else ok.forEach((f) => res.curves.push({ ds: f.i, predict: f.fit!.predict, band: f.fit!.band, xMin: Math.min(...f.xs), xMax: Math.max(...f.xs) }));
-      return res;
-    }
+    case "nonlin":
+      return runNonlin(spec, t, res, dsList);
 
-    case "contingency": {
-      // rows and columns that are entirely empty / zero carry no information (and would give 0/0 expected counts)
-      const full = contingencyMatrix(t);
-      const keepR = full.map((row, i) => (row.some((v) => v > 0) ? i : -1)).filter((i) => i >= 0);
-      const keepC = t.datasets.map((_, j) => (full.some((row) => (row[j] ?? 0) > 0) ? j : -1)).filter((j) => j >= 0);
-      const m = keepR.map((i) => keepC.map((j) => full[i][j]));
-      const colTitle = (k: number) => dsTitle(t, keepC[k]);
-      const rowTitle = (k: number) => t.rowTitles[keepR[k]] || `Row ${keepR[k] + 1}`;
-      if (m.length < 2 || (m[0]?.length ?? 0) < 2) return empty(res.title, res.subtitle, "Enter at least a 2×2 table of counts.");
-      const is2x2 = m.length === 2 && m[0].length === 2;
-      const test = o.test ?? "fisher";
-      if (test === "fisher" && is2x2) {
-        const r = S.fisherExact([
-          [m[0][0], m[0][1]],
-          [m[1][0], m[1][1]],
-        ]);
-        res.title = "Fisher's exact test";
-        res.sections.push({ title: "P value and statistical significance", rows: [["Test", "Fisher's exact test"], ...pRow(r.p), ["One- or two-sided", "Two-sided"]] });
-        res.sections.push({
-          title: "Effect size",
-          table: {
-            headers: ["", "Value", "95% CI"],
-            rows: [
-              ["Relative Risk (Katz log)", fmt(r.relativeRisk), fmtCI(r.relativeRiskCI[0], r.relativeRiskCI[1])],
-              ["Odds ratio (Woolf logit)", fmt(r.oddsRatio), fmtCI(r.oddsRatioCI[0], r.oddsRatioCI[1])],
-            ],
-          },
-        });
-        const cs = S.chiSquare(m);
-        const N = m.flat().reduce((x, y) => x + y, 0);
-        res.sections.push({ title: "Association", rows: [["Phi coefficient (φ)", fmt(Math.sqrt(cs.chi2 / N))]] });
-        res.brackets.push({ keyA: "0", keyB: "1", p: r.p, label: "Fisher's exact" });
-      } else {
-        const r = S.chiSquare(m, { yates: test === "chi2yates" });
-        res.title = "Chi-square test";
-        res.sections.push({
-          title: "P value and statistical significance",
-          rows: [["Test", r.yates ? "Chi-square with Yates' continuity correction" : "Chi-square"], ["Chi-square, df", `${fmt(r.chi2)}, ${r.df}`], ...pRow(r.p)],
-          note: is2x2 || test !== "fisher" ? undefined : "Fisher's exact test requires a 2×2 table; chi-square used instead.",
-        });
-        {
-          const N = m.flat().reduce((x, y) => x + y, 0);
-          const k = Math.min(m.length, m[0].length) - 1;
-          res.sections.push({ title: "Effect size", rows: [["Cramér's V", fmt(Math.sqrt(r.chi2 / (N * k)))], ...(is2x2 ? ([["Phi coefficient (φ)", fmt(Math.sqrt(r.chi2 / N))]] as Array<[string, string]>) : [])] });
-        }
-        res.sections.push({
-          title: "Expected counts",
-          table: { headers: ["", ...keepC.map((_, k) => colTitle(k))], rows: r.expected.map((row, i) => [rowTitle(i), ...row.map((e) => fmt(e))]) },
-        });
-      }
-      return res;
-    }
+    case "contingency":
+      return runContingency(spec, t, res.title);
 
-    case "survival": {
-      const groups = t.datasets.map((_, i) => survivalSubjects(t, i));
-      const kms = groups.map((g) => S.kaplanMeier(g));
-      res.title = "Survival analysis (Kaplan-Meier)";
-      res.sections.push({
-        title: "Data summary",
-        table: {
-          headers: ["", ...t.datasets.map((_, i) => dsTitle(t, i))],
-          rows: [
-            ["Number of subjects", ...kms.map((k) => String(k.n))],
-            ["Number of events", ...kms.map((k) => String(k.events))],
-            ["Number censored", ...kms.map((k) => String(k.n - k.events))],
-            ["Median survival", ...kms.map((k) => (Number.isNaN(k.median) ? "Undefined" : fmt(k.median)))],
-          ],
-        },
-      });
-      // groups with subjects, by their position in the table (so labels match after skipping empty groups)
-      const idx = groups.map((_, i) => i).filter((i) => groups[i].length > 0);
-      if (idx.length >= 2) {
-        const lr = S.logRank(idx.map((i) => groups[i]));
-        const nA = dsTitle(t, idx[0]);
-        const nB = dsTitle(t, idx[1]);
-        res.sections.push({
-          title: "Log-rank (Mantel-Cox) test",
-          rows: [["Chi square", fmt(lr.chi2)], ["df", String(lr.df)], ...pRow(lr.p), ["Are the survival curves sig different?", lr.p < 0.05 ? "Yes" : "No"]],
-        });
-        if (lr.gehan) res.sections.push({ title: "Gehan-Breslow-Wilcoxon test", rows: [["Chi square", fmt(lr.gehan.chi2)], ["df", String(lr.df)], ...pRow(lr.gehan.p)] });
-        if (lr.hazardRatio !== undefined)
-          res.sections.push({
-            title: "Hazard Ratio",
-            table: {
-              headers: ["Method", `Hazard ratio (${nA}/${nB})`, "95% CI of ratio", `Reciprocal (${nB}/${nA})`, "95% CI of reciprocal"],
-              rows: [
-                ["Mantel-Haenszel", fmt(lr.hazardRatioMH), fmtCI(lr.hazardRatioMHCI![0], lr.hazardRatioMHCI![1]), fmt(1 / lr.hazardRatioMH!), fmtCI(1 / lr.hazardRatioMHCI![1], 1 / lr.hazardRatioMHCI![0])],
-                ["Logrank", fmt(lr.hazardRatio), fmtCI(lr.hazardRatioCI![0], lr.hazardRatioCI![1]), fmt(1 / lr.hazardRatio), fmtCI(1 / lr.hazardRatioCI![1], 1 / lr.hazardRatioCI![0])],
-              ],
-            },
-          });
-        res.sections.push({
-          title: "Observed vs. expected events",
-          table: { headers: ["Group", "Observed", "Expected"], rows: lr.observed.map((ob, i) => [dsTitle(t, idx[i]), fmt(ob), fmt(lr.expected[i])]) },
-        });
-      }
-      kms.forEach((k, i) =>
-        res.sections.push({
-          title: `Survival proportions: ${dsTitle(t, i)}`,
-          table: {
-            headers: ["Time", "At risk", "Events", "Censored", "% Survival", "SE", "Lower 95% CI", "Upper 95% CI"],
-            rows: k.steps.map((s) => [fmt(s.time), String(s.atRisk), String(s.events), String(s.censored), fmt(100 * s.survival), fmt(100 * s.se), fmt(100 * s.lower), fmt(100 * s.upper)]),
-          },
-        }),
-      );
-      return res;
-    }
+    case "survival":
+      return runSurvival(spec, t, res.title);
 
     case "nested": {
       if (t.kind !== "nested") return empty(res.title, res.subtitle, "Nested analyses require a nested data table.");
@@ -846,23 +749,32 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         const c = r.coef(1).map((v, j) => v - r.coef(0)[j]);
         const d = r.fit.contrast(c);
         res.title = "Nested comparison (two groups)";
-        res.sections.push({ title: "Nested comparison", rows: [...pRow(d.p), ["t, df", `t=${fmt(Math.abs(d.t))}, df=${fmt(d.df)}`], ["Method", "Mixed-effects model (REML); subcolumns are a random factor"]] });
+        const nci = GK.tCrit(confOf(o), d.df) * d.se;
+        res.sections.push({
+          title: "Nested comparison",
+          rows: [...pRowA(d.p, o), ["t, df", `t=${fmt(Math.abs(d.t))}, df=${fmt(d.df)}`], ["Method", "Mixed-effects model (REML); subcolumns are a random factor"]],
+          reportSentence: `The mean of ${labels[1]} (${fmt(r.means[1].estimate)}) ${!(d.p < alphaOf(o)) ? "did not differ significantly from" : d.estimate > 0 ? "was higher than" : "was lower than"} ${labels[0]} (${fmt(r.means[0].estimate)}); difference ${fmt(d.estimate)} (${GK.ciName(o)} ${fmtCI(d.estimate - nci, d.estimate + nci)}), nested t test (mixed-effects model with subcolumns as a random factor), t(${fmt(d.df)}) = ${fmt(Math.abs(d.t))}, ${GK.pText(d.p)}.`,
+        });
         res.sections.push({
           title: "How big is the difference?",
           rows: [
             [`Mean of ${labels[0]}`, fmt(r.means[0].estimate)],
             [`Mean of ${labels[1]}`, fmt(r.means[1].estimate)],
             ["Difference between means (B - A) ± SE", `${fmt(d.estimate)} ± ${fmt(d.se)}`],
-            ["95% confidence interval", fmtCI(d.ci[0], d.ci[1])],
+            [GK.ciName(o), fmtCI(d.estimate - nci, d.estimate + nci)],
           ],
         });
         res.brackets.push({ keyA: String(dsList[0]), keyB: String(dsList[1]), p: d.p, label: `${labels[0]} vs. ${labels[1]}` });
       } else {
         res.title = "Nested one-way ANOVA";
-        res.sections.push({ title: "Nested one-way ANOVA", rows: [["F (DFn, DFd)", `${fmt(r.test.f)} (${r.test.dfn}, ${fmt(r.test.dfd)})`], ...pRow(r.test.p), ["Method", "Mixed-effects model (REML); subcolumns are a random factor"]] });
-        const cmp = mixedComparisons(r.fit, r.coef, k, labels, o.postHoc ?? "tukey", 0);
+        res.sections.push({
+          title: "Nested one-way ANOVA",
+          rows: [["F (DFn, DFd)", `${fmt(r.test.f)} (${r.test.dfn}, ${fmt(r.test.dfd)})`], ...pRowA(r.test.p, o), ["Method", "Mixed-effects model (REML); subcolumns are a random factor"]],
+          reportSentence: `The ${k} group means ${r.test.p < alphaOf(o) ? "differed significantly" : "did not differ significantly"}; nested one-way ANOVA (mixed-effects model with subcolumns as a random factor), F(${r.test.dfn}, ${fmt(r.test.dfd)}) = ${fmt(r.test.f)}, ${GK.pText(r.test.p)}.`,
+        });
+        const cmp = mixedComparisons(r.fit, r.coef, k, labels, o.postHoc ?? "tukey", 0, { conf: confOf(o) });
         if (cmp.length) {
-          res.sections.push(comparisonTable(cmp, o.postHoc ?? "tukey"));
+          res.sections.push(comparisonTable(cmp, o.postHoc ?? "tukey", o));
           cmp.forEach((cc) => res.brackets.push({ keyA: String(dsList[cc.a]), keyB: String(dsList[cc.b]), p: cc.pAdjusted, label: `${cc.labelA} vs. ${cc.labelB}` }));
         }
       }
@@ -876,6 +788,13 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           ["P value (are the subcolumns different?)", formatP(r.fit.lrt.p)],
         ],
       });
+      res.assumptions = [
+        GK.normalityCheck(
+          [{ label: "the residuals within subcolumns", values: subj.flatMap((ss) => ss.flatMap((sj) => sj.values.map((v) => v - S.mean(sj.values)))) }],
+          alphaOf(o),
+          "Normality of the residuals",
+        ),
+      ];
       res.sections.push({
         title: "Data summary",
         table: {
@@ -890,242 +809,24 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     }
 
     case "multreg":
-    case "logistic": {
-      const yv = o.yVar ?? t.datasets.length - 1;
-      const xs = (o.xVars ?? []).filter((i) => i !== yv && i < t.datasets.length);
-      if (!xs.length) return empty(res.title, res.subtitle, "Choose at least one X (predictor) variable.");
-      const { y, X, dropped } = mvRows(t, yv, xs);
-      const names = xs.map((i) => dsTitle(t, i));
-      res.subtitle = `Y = ${dsTitle(t, yv)} · X = ${names.join(", ")}`;
-      if (spec.type === "multreg") {
-        res.title = "Multiple linear regression";
-        let r: S.MultipleLinearResult;
-        try {
-          r = S.multipleLinearRegression(y, X, names);
-        } catch (e) {
-          return empty(res.title, res.subtitle, (e as Error).message);
-        }
-        res.sections.push({
-          title: "Parameter estimates",
-          table: {
-            headers: ["Variable", "Estimate", "SE", "95% CI", "|t|", "P value", "Summary", "VIF"],
-            rows: r.coefs.map((c, j) => [c.name, fmt(c.estimate), fmt(c.se), fmtCI(c.ci[0], c.ci[1]), fmt(Math.abs(c.stat)), formatP(c.p), stars(c.p), j === 0 ? "" : fmt(r.vif[j - 1])]),
-          },
-        });
-        res.sections.push({
-          title: "Goodness of fit",
-          rows: [
-            ["R squared", fmt(r.r2)],
-            ["Adjusted R squared", fmt(r.adjR2)],
-            ["Sy.x (residual SD)", fmt(r.sigma)],
-            ["AICc", fmt(r.aicc)],
-          ],
-        });
-        res.sections.push({
-          title: "Analysis of variance (is the model better than the mean alone?)",
-          table: {
-            headers: ["Source", "SS", "DF", "MS", "F (DFn, DFd)", "P value"],
-            rows: [
-              ["Regression", fmt(r.ssReg), String(r.p), fmt(r.ssReg / r.p), `F (${r.p}, ${r.dfResid}) = ${fmt(r.f)}`, formatP(r.pF)],
-              ["Residual", fmt(r.ssResid), String(r.dfResid), fmt(r.ssResid / r.dfResid), "", ""],
-              ["Total", fmt(r.ssTotal), String(r.n - 1), "", "", ""],
-            ],
-          },
-        });
-        const maxVif = Math.max(...r.vif);
-        res.sections.push({
-          title: "Data summary",
-          rows: [
-            ["Rows analyzed", String(r.n)],
-            ["Rows skipped (missing or excluded values)", String(dropped)],
-            ["Multicollinearity", maxVif > 10 ? `Severe (largest VIF = ${fmt(maxVif)})` : maxVif > 5 ? `Moderate (largest VIF = ${fmt(maxVif)})` : "Not a concern (all VIF < 5)"],
-          ],
-        });
-      } else {
-        res.title = "Multiple logistic regression";
-        if (y.some((v) => v !== 0 && v !== 1)) return empty(res.title, res.subtitle, `The Y variable (${dsTitle(t, yv)}) must contain only 0 and 1.`);
-        let r: S.LogisticResult;
-        try {
-          r = S.logisticRegression(y, X, names);
-        } catch (e) {
-          return empty(res.title, res.subtitle, (e as Error).message);
-        }
-        res.sections.push({
-          title: "Parameter estimates",
-          table: {
-            headers: ["Variable", "β", "SE", "95% CI of β", "|Z|", "P value", "Summary"],
-            rows: r.coefs.map((c) => [c.name, fmt(c.estimate), fmt(c.se), fmtCI(c.ci[0], c.ci[1]), fmt(Math.abs(c.stat)), formatP(c.p), stars(c.p)]),
-          },
-        });
-        res.sections.push({
-          title: "Odds ratios",
-          table: { headers: ["Variable", "Odds ratio", "95% CI (Wald)"], rows: r.oddsRatios.map((x, j) => [j === 0 ? "Intercept (odds when all X = 0)" : x.name, fmt(x.or), fmtCI(x.ci[0], x.ci[1])]) },
-        });
-        res.sections.push({
-          title: "Model tests and goodness of fit",
-          rows: [
-            ["Likelihood ratio test (vs. intercept only)", `χ² = ${fmt(r.lr.chi2)}, df = ${r.lr.df}, P ${formatP(r.lr.p).startsWith("<") ? "" : "= "}${formatP(r.lr.p)}`],
-            ["Deviance (null deviance)", `${fmt(r.deviance)} (${fmt(r.nullDeviance)})`],
-            ["AIC", fmt(r.aic)],
-            ["Tjur's R squared", fmt(r.tjurR2)],
-            ["McFadden's pseudo R squared", fmt(r.mcFaddenR2)],
-            ["Area under the ROC curve", fmt(r.auc)],
-            ["Hosmer-Lemeshow", r.hosmerLemeshow ? `χ² = ${fmt(r.hosmerLemeshow.chi2)}, df = ${r.hosmerLemeshow.df}, P = ${formatP(r.hosmerLemeshow.p)}` : "Too few rows"],
-          ],
-        });
-        const c = r.classification;
-        const pct = (a: number, b: number) => (b ? `${fmt((100 * a) / b)}%` : "—");
-        res.sections.push({
-          title: "Classification (cutoff = 0.5)",
-          table: {
-            headers: ["", "Predicted 0", "Predicted 1", "Total", "% correctly classified"],
-            rows: [
-              ["Observed 0", String(c.tn), String(c.fp), String(c.tn + c.fp), pct(c.tn, c.tn + c.fp)],
-              ["Observed 1", String(c.fn), String(c.tp), String(c.fn + c.tp), pct(c.tp, c.fn + c.tp)],
-              ["Total", String(c.tn + c.fn), String(c.fp + c.tp), String(r.n), pct(c.tn + c.tp, r.n)],
-            ],
-          },
-        });
-        res.sections.push({
-          title: "Data summary",
-          rows: [
-            ["Rows analyzed", String(r.n)],
-            ["Number of 1s (events)", String(r.events)],
-            ["Number of 0s", String(r.n - r.events)],
-            ["Rows skipped (missing or excluded values)", String(dropped)],
-            ["Converged", r.converged ? "Yes" : "No"],
-          ],
-        });
-        if (r.separation) res.warning = "Perfect or quasi-complete separation: an X variable predicts the outcome (almost) perfectly, so its odds ratio is not estimable.";
-        else if (r.events < 10 * xs.length || r.n - r.events < 10 * xs.length) res.warning = `Fewer than 10 events per X variable (${Math.min(r.events, r.n - r.events)} for ${xs.length}): estimates may be unstable.`;
-      }
-      return res;
-    }
+      return runMultreg(spec, t, res);
 
-    case "corrmatrix": {
-      if (summaryMode) return empty(res.title, res.subtitle, "A correlation matrix requires raw values.");
-      const method = o.method ?? "pearson";
-      const vars = dsList;
-      res.title = `Correlation matrix (${method === "pearson" ? "Pearson" : "Spearman"})`;
-      if (vars.length < 2) return empty(res.title, res.subtitle, "Choose at least two variables.");
-      const m = S.correlationMatrix(vars.map((i) => columnValues(t, i)), method);
-      const names = vars.map((i) => dsTitle(t, i));
-      const grid = (f: (a: number, b: number) => string) => names.map((nm, a) => [nm, ...names.map((_, b) => f(a, b))]);
-      res.sections.push({ title: method === "pearson" ? "Pearson r" : "Spearman r", table: { headers: ["", ...names], rows: grid((a, b) => fmt(m.r[a][b])) } });
-      res.sections.push({ title: "P value (two-tailed)", table: { headers: ["", ...names], rows: grid((a, b) => (a === b ? "" : formatP(m.p[a][b]))) } });
-      res.sections.push({ title: "Number of XY pairs", table: { headers: ["", ...names], rows: grid((a, b) => String(m.n[a][b])) } });
-      return res;
-    }
+    case "logistic":
+      return runLogistic(spec, t, res);
 
-    case "cox": {
-      if (t.kind === "multivar") {
-        const tv = o.yVar ?? 0;
-        const ev = o.eventVar ?? 1;
-        const xs = (o.xVars ?? []).filter((i) => i !== tv && i !== ev && i < t.datasets.length);
-        res.title = "Cox proportional hazards regression";
-        if (!xs.length) return empty(res.title, res.subtitle, "Choose at least one covariate.");
-        const { y: time, X, extra, dropped } = mvRows(t, tv, xs, ev);
-        if (extra.some((v) => v !== 0 && v !== 1)) return empty(res.title, res.subtitle, `The event variable (${dsTitle(t, ev)}) must be 1 (event) or 0 (censored).`);
-        if (time.length < xs.length + 2 || !extra.some((v) => v === 1)) return empty(res.title, res.subtitle, `Cox regression needs more complete rows (time, event and every covariate filled in) and at least one event; ${time.length} complete row${time.length === 1 ? "" : "s"} found.`);
-        const names = xs.map((i) => dsTitle(t, i));
-        res.subtitle = `Time = ${dsTitle(t, tv)} · Event = ${dsTitle(t, ev)} · Covariates = ${names.join(", ")}`;
-        const r = S.coxRegression(time, extra, X);
-        res.sections.push({
-          title: "Hazard ratios",
-          table: {
-            headers: ["Covariate", "β (log hazard ratio)", "SE", "Hazard ratio", "95% CI of HR", "|Z|", "P value", "Summary"],
-            rows: names.map((nm, k) => [nm, fmt(r.coef[k]), fmt(r.se[k]), fmt(r.hr[k]), fmtCI(r.hrCI[k][0], r.hrCI[k][1]), fmt(Math.abs(r.z[k])), formatP(r.p[k]), stars(r.p[k])]),
-          },
-        });
-        res.sections.push({
-          title: "Model tests (does any covariate matter?)",
-          table: {
-            headers: ["Test", "Chi-square", "df", "P value"],
-            rows: [
-              ["Likelihood ratio", fmt(r.lr.chi2), String(r.lr.df), formatP(r.lr.p)],
-              ["Wald", fmt(r.wald.chi2), String(r.wald.df), formatP(r.wald.p)],
-              ["Score", fmt(r.score.chi2), String(r.score.df), formatP(r.score.p)],
-            ],
-          },
-        });
-        res.sections.push({ title: "Data summary", rows: [["Rows analyzed", String(r.n)], ["Number of events", String(r.events)], ["Rows skipped (missing or excluded values)", String(dropped)], ["Ties", "Efron"], ["Converged", r.converged ? "Yes" : "No"]] });
-        if (r.events < 10 * xs.length) res.warning = `Fewer than 10 events per covariate (${r.events} events for ${xs.length} covariates): estimates may be unstable.`;
-        return res;
-      }
-      const groups = t.datasets.map((_, i) => survivalSubjects(t, i));
-      const present = groups.map((g, i) => ({ g, i })).filter((x) => x.g.length > 0);
-      if (present.length < 2) return empty(res.title, res.subtitle, "At least two groups with subjects are required.");
-      const ref = present.some((x) => x.i === (o.control ?? 0)) ? (o.control ?? 0) : present[0].i;
-      const others = present.filter((x) => x.i !== ref).map((x) => x.i);
-      const time: number[] = [];
-      const event: number[] = [];
-      const z: number[][] = [];
-      present.forEach(({ g, i }) =>
-        g.forEach((s) => {
-          time.push(s.time);
-          event.push(s.event);
-          z.push(others.map((o2) => (o2 === i ? 1 : 0)));
-        }),
-      );
-      const r = S.coxRegression(time, event, z);
-      res.title = "Cox proportional hazards regression";
-      res.sections.push({
-        title: `Hazard ratios (reference group: ${dsTitle(t, ref)})`,
-        table: {
-          headers: ["Group", "β (log hazard ratio)", "SE", "Hazard ratio", "95% CI of HR", "|Z|", "P value", "Summary"],
-          rows: others.map((gi, k) => [dsTitle(t, gi), fmt(r.coef[k]), fmt(r.se[k]), fmt(r.hr[k]), fmtCI(r.hrCI[k][0], r.hrCI[k][1]), fmt(Math.abs(r.z[k])), formatP(r.p[k]), stars(r.p[k])]),
-        },
-      });
-      res.sections.push({
-        title: "Model tests (is any group different?)",
-        table: {
-          headers: ["Test", "Chi-square", "df", "P value"],
-          rows: [
-            ["Likelihood ratio", fmt(r.lr.chi2), String(r.lr.df), formatP(r.lr.p)],
-            ["Wald", fmt(r.wald.chi2), String(r.wald.df), formatP(r.wald.p)],
-            ["Score (log-rank)", fmt(r.score.chi2), String(r.score.df), formatP(r.score.p)],
-          ],
-        },
-      });
-      res.sections.push({ title: "Data summary", rows: [["Number of subjects", String(r.n)], ["Number of events", String(r.events)], ["Ties", "Efron"], ["Converged", r.converged ? "Yes" : "No"]] });
-      return res;
-    }
+    case "corrmatrix":
+      return runCorrmatrix(spec, t, res, dsList);
 
-    case "roc": {
-      if (summaryMode) return empty(res.title, res.subtitle, "ROC analysis requires raw values.");
-      const a = o.a ?? 0;
-      const b = o.b ?? 1;
-      const ctrl = S.clean(columnValues(t, a));
-      const pat = S.clean(columnValues(t, b));
-      if (ctrl.length < 2 || pat.length < 2) return empty(res.title, res.subtitle, "Enter at least two values in both columns.");
-      const r = S.rocCurve(ctrl, pat);
-      res.title = "ROC curve";
-      res.subtitle = `Controls: ${dsTitle(t, a)} · Patients: ${dsTitle(t, b)} — ${res.subtitle}`;
-      res.sections.push({
-        title: "Area under the ROC curve",
-        rows: [
-          ["Area", fmt(r.auc)],
-          ["Std. Error", fmt(r.se)],
-          ["95% confidence interval", fmtCI(r.ci[0], r.ci[1])],
-          ["P value (area = 0.5?)", formatP(r.p)],
-          ["Direction", r.direction === "higher" ? `${dsTitle(t, b)} values are higher` : `${dsTitle(t, b)} values are lower`],
-          ["Number of controls, patients", `${r.nControls}, ${r.nPatients}`],
-        ],
-        note: "SE by the method of Hanley & McNeil (1982).",
-      });
-      res.sections.push({
-        title: "Sensitivity and specificity at each cutoff",
-        table: {
-          headers: ["Cutoff", "Sensitivity%", "95% CI", "Specificity%", "95% CI", "Likelihood ratio"],
-          rows: r.points.map((q) => [`${r.direction === "higher" ? ">" : "<"} ${fmt(q.cutoff)}`, fmt(100 * q.sensitivity, 3), `${fmt(100 * q.sensCI[0], 3)} to ${fmt(100 * q.sensCI[1], 3)}`, fmt(100 * q.specificity, 3), `${fmt(100 * q.specCI[0], 3)} to ${fmt(100 * q.specCI[1], 3)}`, fmt(q.lr)]),
-        },
-      });
-      return res;
-    }
+    case "cox":
+      return runCox(spec, t, res.title);
+
+    case "roc":
+      return runRoc(spec, t, res.title);
 
     case "normality": {
       if (summaryMode) return empty(res.title, res.subtitle, "Normality tests require raw replicate values.");
       const log = !!o.lognormal;
+      const alpha = alphaOf(o);
       res.title = log ? "Normality tests (normal and lognormal)" : "Normality tests";
       const cols = dsList.map((i) => S.clean(columnValues(t, i)));
       const block = (title: string, sets: number[][]) => {
@@ -1135,17 +836,44 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           rows.push([tt.name, ...dsList.map(() => "")]);
           rows.push([`  ${tt.statLabel}`, ...tests.map((r) => (r[k].ok ? fmt(r[k].statistic) : `N too small (needs ${r[k].minN})`))]);
           rows.push(["  P value", ...tests.map((r) => (r[k].ok ? formatP(r[k].p) : ""))]);
-          rows.push(["  Passed normality test (alpha=0.05)?", ...tests.map((r) => (r[k].ok ? (r[k].p >= 0.05 ? "Yes" : "No") : ""))]);
+          rows.push([`  Passed normality test (alpha=${fmt(alpha)})?`, ...tests.map((r) => (r[k].ok ? (r[k].p >= alpha ? "Yes" : "No") : ""))]);
           rows.push(["  P value summary", ...tests.map((r) => (r[k].ok ? stars(r[k].p) : ""))]);
         });
         rows.push(["Number of values", ...sets.map((x) => String(x.length))]);
-        res.sections.push({ title, table: { headers: ["", ...dsList.map((i) => dsTitle(t, i))], rows } });
+        const sec: ResultSection = { title, table: { headers: ["", ...dsList.map((i) => dsTitle(t, i))], rows } };
+        res.sections.push(sec);
+        return { sec, tests };
       };
-      block("Test for normal distribution", cols);
+      const first = block("Test for normal distribution", cols);
+      // one sentence per data set from the preferred test (D'Agostino-Pearson, else Shapiro-Wilk)
+      first.sec.reportSentence = dsList
+        .map((i, k) => {
+          const tt = first.tests[k].find((x) => x.ok && x.name.startsWith("D'Agostino")) ?? first.tests[k].find((x) => x.ok && x.name.startsWith("Shapiro"));
+          return tt ? `${dsTitle(t, i)}: ${tt.p >= alpha ? "consistent with" : "departs from"} a Gaussian distribution (${tt.name}, ${tt.statLabel} = ${fmt(tt.statistic)}, ${GK.pText(tt.p)}, n = ${cols[k].length})` : `${dsTitle(t, i)}: too few values to test (n = ${cols[k].length})`;
+        })
+        .join("; ") + ".";
       if (log) {
         const logs = cols.map((x) => x.filter((v) => v > 0).map(Math.log10));
         block("Test for lognormal distribution (log10 of values)", logs);
         if (cols.some((x) => x.some((v) => v <= 0))) res.sections.push({ title: "Note", note: "Zero and negative values were omitted from the lognormality tests." });
+        const lt = cols.map((x) => S.lognormalityTest(x));
+        res.sections.push({
+          title: "Which distribution fits best: normal or lognormal?",
+          table: {
+            headers: ["", ...dsList.map((i) => dsTitle(t, i))],
+            rows: [
+              ["Log-likelihood, normal model", ...lt.map((r) => (r.ok ? fmt(r.logLikNormal) : "—"))],
+              ["Log-likelihood, lognormal model", ...lt.map((r) => (r.ok ? fmt(r.logLikLognormal) : "—"))],
+              ["Likelihood ratio (lognormal / normal)", ...lt.map((r) => (r.ok ? fmt(r.likelihoodRatio) : "—"))],
+              ["Probability the data are lognormal (vs. normal)", ...lt.map((r) => (r.ok ? `${fmt(100 * r.probLognormal)}%` : "—"))],
+              ["More likely distribution", ...lt.map((r) => (!r.ok ? (r.n < 3 ? "Too few values" : "Needs all values > 0") : r.probLognormal > 0.5 ? "Lognormal" : "Normal"))],
+            ],
+          },
+          note: "Both models have two parameters, so their maximized likelihoods can be compared directly. The probability assumes the data come from one of the two models, each equally likely beforehand.",
+          reportSentence: dsList
+            .map((i, k) => (lt[k].ok ? `${dsTitle(t, i)}: the lognormal model was ${fmt(lt[k].likelihoodRatio)} times as likely as the normal model (probability lognormal ${fmt(100 * lt[k].probLognormal)}%)` : `${dsTitle(t, i)}: comparison not possible`))
+            .join("; ") + ".",
+        });
       }
       res.sections.push({
         title: "Interpretation",
@@ -1157,11 +885,21 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     case "onesample": {
       if (summaryMode) return empty(res.title, res.subtitle, "One sample tests require raw replicate values.");
       const mu = o.hypothetical ?? 0;
+      const conf = confOf(o);
+      const alpha = alphaOf(o);
+      const ciN = GK.ciName(o);
       res.title = "One sample t test and Wilcoxon test";
       const H = ["", ...dsList.map((i) => dsTitle(t, i))];
+      const vals = dsList.map((i) => S.clean(columnValues(t, i)));
       const tt = dsList.map((i) => S.oneSampleTTest(columnValues(t, i), mu, o.tails ?? "two"));
-      const ww = dsList.map((i) => S.wilcoxonSignedRank(S.clean(columnValues(t, i)).map((v) => v - mu), { tails: o.tails ?? "two" }));
-      const sd = dsList.map((i) => Math.sqrt(S.variance(S.clean(columnValues(t, i)))));
+      const ww = vals.map((v) => S.wilcoxonSignedRank(v.map((x) => x - mu), { tails: o.tails ?? "two" }));
+      const sd = vals.map((v) => Math.sqrt(S.variance(v)));
+      // CI of the mean at the chosen confidence level (two-sided)
+      const ci = vals.map((v, k) => {
+        const h = v.length > 1 ? GK.tCrit(conf, v.length - 1) * (sd[k] / Math.sqrt(v.length)) : NaN;
+        return [tt[k].difference - h, tt[k].difference + h];
+      });
+      const dz = vals.map((v, k) => S.cohensDPairedSummary(tt[k].difference, sd[k], v.length, { confidence: conf }));
       res.sections.push({
         title: "One sample t test",
         table: {
@@ -1169,17 +907,20 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           rows: [
             ["Theoretical mean", ...tt.map(() => fmt(mu))],
             ["Actual mean", ...tt.map((r) => fmt(r.mean))],
-            ["Number of values", ...dsList.map((i) => String(S.clean(columnValues(t, i)).length))],
+            ["Number of values", ...vals.map((v) => String(v.length))],
             ["t, df", ...tt.map((r) => `t=${fmt(r.t)}, df=${r.df}`)],
             ["P value", ...tt.map((r) => formatP(r.p))],
             ["P value summary", ...tt.map((r) => stars(r.p))],
-            ["Significant (alpha=0.05)?", ...tt.map((r) => (r.p < 0.05 ? "Yes" : "No"))],
+            [`Significant (alpha=${fmt(alpha)})?`, ...tt.map((r) => sigText(r.p, alpha))],
             ["One- or two-tailed P value?", ...tt.map(() => tailText(o.tails))],
             ["Discrepancy (actual - theoretical)", ...tt.map((r) => fmt(r.difference))],
-            ["95% confidence interval", ...tt.map((r) => fmtCI(r.ciLower, r.ciUpper))],
-            ["Effect size (Cohen's d)", ...tt.map((r, k) => fmt(r.difference / sd[k]))],
+            [`${ciN} of the discrepancy`, ...ci.map(([lo, hi]) => fmtCI(lo, hi))],
+            [`Effect size (Cohen's d), ${ciN}`, ...dz.map((e) => `${fmt(e.d)} (${fmtCI(e.dCI[0], e.dCI[1])})`)],
           ],
         },
+        reportSentence: dsList
+          .map((i, k) => `The mean of ${dsTitle(t, i)} (${GK.meanSdText(vals[k])}) ${tt[k].p < alpha ? "differed significantly" : "did not differ significantly"} from ${fmt(mu)} (difference ${fmt(tt[k].difference)}, ${ciN} ${fmtCI(ci[k][0], ci[k][1])}); one-sample t test, t(${tt[k].df}) = ${fmt(tt[k].t)}, ${GK.pText(tt[k].p)}`)
+          .join("; ") + ".",
       });
       res.sections.push({
         title: "Wilcoxon signed rank test",
@@ -1187,17 +928,18 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           headers: H,
           rows: [
             ["Theoretical median", ...ww.map(() => fmt(mu))],
-            ["Actual median", ...dsList.map((i) => fmt(S.median(S.clean(columnValues(t, i)))))],
+            ["Actual median", ...vals.map((v) => fmt(S.median(v)))],
             ["Sum of signed ranks (W)", ...ww.map((r) => fmt(r.W))],
             ["Sum of positive, negative ranks", ...ww.map((r) => `${fmt(r.sumPositive)} , ${fmt(r.sumNegative)}`)],
             ["P value", ...ww.map((r) => formatP(r.p))],
             ["Exact or estimate?", ...ww.map((r) => (r.exact ? "Exact" : "Estimate"))],
             ["P value summary", ...ww.map((r) => stars(r.p))],
-            ["Significant (alpha=0.05)?", ...ww.map((r) => (r.p < 0.05 ? "Yes" : "No"))],
+            [`Significant (alpha=${fmt(alpha)})?`, ...ww.map((r) => sigText(r.p, alpha))],
             ["Values equal to theoretical (excluded)", ...ww.map((r) => String(r.nZero))],
           ],
         },
       });
+      res.assumptions = [GK.normalityCheck(dsList.map((i, k) => ({ label: dsTitle(t, i), values: vals[k] })), alpha, "Normality (t test only; the Wilcoxon test does not need it)")];
       return res;
     }
 
@@ -1221,6 +963,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             ["Outlier values", ...rs.map((r) => (r.outliers.length ? r.outliers.map((k) => fmt(r.values[k])).join(", ") : "None"))],
           ],
         },
+        reportSentence: `${method === "rout" ? `The ROUT method (Q = ${q}%)` : `Grubbs' test (alpha = ${q / 100})`} identified ${dsList.map((i, k) => `${rs[k].outliers.length} outlier${rs[k].outliers.length === 1 ? "" : "s"} in ${dsTitle(t, i)} (n = ${rs[k].values.length})`).join(", ")}.`,
       });
       const maxLen = Math.max(0, ...rs.map((r) => r.cleaned.length));
       res.sections.push({
@@ -1264,14 +1007,15 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
     case "multiplet": {
       const a = o.a ?? 0;
       const b = o.b ?? 1;
-      if (b >= t.datasets.length || a === b) return empty(res.title, res.subtitle, "Choose two different data sets.");
+      const bad = pairProblem(t, a, b);
+      if (bad) return empty(res.title, res.subtitle, bad);
       const test = o.mtTest ?? "ttest";
       const method = (o.fdr ?? "bky") as S.FdrMethod;
       const Q = (o.fdrQ ?? (method === "bky" || method === "bh" || method === "by" ? 1 : 5)) / 100;
       const isFdr = method === "bky" || method === "bh" || method === "by";
       const rows = multipleTTestRows(t, a, b, test);
       const valid = rows.filter((r) => Number.isFinite(r.p));
-      const adj = S.adjustP(valid.map((r) => r.p), method);
+      const adj = method === "bky" ? bkyAdjustFast(valid.map((r) => r.p)) : S.adjustP(valid.map((r) => r.p), method);
       valid.forEach((r, k) => (r.q = adj[k]));
       res.title = "Row-by-row t tests";
       res.subtitle = `${dsTitle(t, a)} vs. ${dsTitle(t, b)} — ${res.subtitle}`;
@@ -1284,93 +1028,118 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           ["Number of rows analyzed", String(valid.length)],
           [isFdr ? "Number of discoveries" : "Number significant", String(valid.filter((r) => (r.q ?? 1) < Q).length)],
         ],
+        reportSentence: `${dsTitle(t, a)} and ${dsTitle(t, b)} were compared at each of ${valid.length} rows with ${test === "mannwhitney" ? "Mann-Whitney tests" : test === "welch" ? "Welch's t tests" : "unpaired t tests"}, corrected for multiple comparisons with ${FDR_NAME(method)} (${isFdr ? "Q" : "alpha"} = ${fmt(Q * 100)}%); ${valid.filter((r) => (r.q ?? 1) < Q).length} row${valid.filter((r) => (r.q ?? 1) < Q).length === 1 ? " was" : "s were"} ${isFdr ? "discoveries" : "significant"}.`,
       });
       res.sections.push({
         title: isFdr ? "Discoveries" : "Results",
         table: {
           headers: ["Row", isFdr ? "Discovery?" : "Significant?", "P value", isFdr ? "q value" : "Adjusted P", `Mean ${dsTitle(t, a)}`, `Mean ${dsTitle(t, b)}`, "Difference (B - A)", "SE of difference", test === "mannwhitney" ? "U" : "t ratio", "df"],
-          rows: rows.map((r) => [r.label, Number.isFinite(r.p) ? ((r.q ?? 1) < Q ? "Yes" : "No") : "Too few values", formatP(r.p), r.q != null ? formatP(r.q) : "—", fmt(r.meanA), fmt(r.meanB), fmt(r.diff), fmt(r.se), fmt(r.stat), fmt(r.df)]),
+          rows: rows.map((r) => [r.label, Number.isFinite(r.p) ? ((r.q ?? 1) < Q ? "Yes" : "No") : missingN(t, a, r.row) || missingN(t, b, r.row) ? "N missing" : "Too few values", formatP(r.p), r.q != null ? formatP(r.q) : "—", fmt(r.meanA), fmt(r.meanB), fmt(r.diff), fmt(r.se), fmt(r.stat), fmt(r.df)]),
         },
       });
       valid.forEach((r) => res.brackets.push({ keyA: `${r.row}:${a}`, keyB: `${r.row}:${b}`, p: r.q ?? r.p, label: `${r.label}: ${dsTitle(t, a)} vs. ${dsTitle(t, b)}` }));
       return res;
     }
 
-    case "auc": {
-      const base = o.baseline ?? 0;
-      res.title = "Area under the curve";
-      const rs = dsList.map((i) => {
-        const pts: Array<{ x: number; y: number; sem?: number; n?: number }> = [];
-        for (let r = 0; r < usedRows(t); r++) {
-          const x = t.x[r];
-          if (x == null || !Number.isFinite(x) || t.excluded.includes(`-1:0:${r}`)) continue;
-          const s = summarize(t, i, r);
-          if (!s) continue;
-          pts.push({ x, y: s.mean, sem: s.n > 1 ? s.sem : undefined, n: s.n });
-        }
-        return S.areaUnderCurve(pts, base);
-      });
-      res.sections.push({
-        title: "Area under curve",
-        table: {
-          headers: ["", ...dsList.map((i) => dsTitle(t, i))],
-          rows: [
-            ["Baseline", ...rs.map(() => fmt(base))],
-            ["Total area", ...rs.map((r) => fmt(r.total))],
-            ["Std. Error", ...rs.map((r) => (r.se != null ? fmt(r.se) : "—"))],
-            ["95% confidence interval", ...rs.map((r) => (r.ci ? fmtCI(r.ci[0], r.ci[1]) : "—"))],
-            ["Positive area", ...rs.map((r) => fmt(r.positive))],
-            ["Negative area", ...rs.map((r) => fmt(r.negative))],
-            ["Number of peaks", ...rs.map((r) => String(r.peaks.length))],
-            ["First X", ...rs.map((r) => fmt(r.xMin))],
-            ["Last X", ...rs.map((r) => fmt(r.xMax))],
-            ["Number of points", ...rs.map((r) => String(r.n))],
-          ],
-        },
-        note: "Trapezoid rule on the mean Y at each X. The SE is propagated from the SEM of replicates at each X.",
-      });
-      rs.forEach((r, k) => {
-        if (r.peaks.length)
-          res.sections.push({
-            title: `Peaks: ${dsTitle(t, dsList[k])}`,
-            table: { headers: ["Peak", "Start X", "End X", "Peak X", "Peak Y", "Area", "% of positive area"], rows: r.peaks.map((p, j) => [String(j + 1), fmt(p.start), fmt(p.end), fmt(p.peakX), fmt(p.peakY), fmt(p.area), fmt((100 * p.area) / r.positive)]) },
-          });
-      });
-      return res;
-    }
+    case "auc":
+      return runAuc(spec, t, res, dsList);
   }
   return res;
 }
 
 const FDR_NAME = (m: S.FdrMethod) => S.FDR_LABEL[m];
 
-/** Multiple comparisons between levels of a mixed model (estimated marginal means). */
-function mixedComparisons(fit: S.LmmFit, coef: (l: number) => number[], k: number, labels: string[], postHoc: string, control: number, opts: { family?: string; keys?: string[]; pairs?: Array<[number, number]>; m?: number } = {}): S.Comparison[] {
-  if (postHoc === "none") return [];
-  let pairs: Array<[number, number]> = opts.pairs ?? [];
-  if (!opts.pairs) {
-    if (postHoc === "dunnett") for (let i = 0; i < k; i++) i !== control && pairs.push([control, i]);
-    else for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) pairs.push([i, j]);
-  }
-  const m = opts.m ?? pairs.length;
-  const raw = pairs.map(([a, b]) => {
-    const ca = coef(a);
-    const cb = coef(b);
-    return { a, b, r: fit.contrast(ca.map((v, j) => v - cb[j])) };
+/** Y values typed as interpolation unknowns: numbers separated by spaces, commas or semicolons; blanks and text are ignored. */
+export function parseUnknowns(text: string): number[] {
+  return text
+    .split(/[\s,;]+/)
+    .filter((tok) => tok.trim() !== "")
+    .map(Number)
+    .filter((x) => Number.isFinite(x));
+}
+
+
+/** Tukey comparisons with a pooled error term (same results as the stats routine, using the fast cached distribution). */
+function tukeyComparisons(means: number[], ns: number[], mse: number, df: number, labels: string[], opts: { family?: string; keys?: string[]; pairs?: Array<[number, number]>; k?: number; conf?: number } = {}): S.Comparison[] {
+  const k = opts.k ?? means.length;
+  const pairs = opts.pairs ?? allPairs(means.length);
+  const dist = tukeyDistribution(k, df);
+  const qcrit = dist.quantile(opts.conf ?? 0.95);
+  return pairs.map(([a, b]) => {
+    const diff = means[a] - means[b];
+    const se = Math.sqrt((mse / 2) * (1 / ns[a] + 1 / ns[b]));
+    const q = Math.abs(diff) / se;
+    const p = dist.pValue(q);
+    return {
+      a,
+      b,
+      labelA: labels[a],
+      labelB: labels[b],
+      meanDiff: diff,
+      ciLower: diff - qcrit * se,
+      ciUpper: diff + qcrit * se,
+      statistic: q,
+      statLabel: "q" as const,
+      df,
+      pAdjusted: Math.min(1, Math.max(0, p)),
+      pUnadjusted: S.tTwoTailed(diff / (se * Math.SQRT2), df),
+      significant: p < 0.05,
+      family: opts.family,
+      keyA: opts.keys?.[a],
+      keyB: opts.keys?.[b],
+    };
   });
-  const holm = postHoc === "holm" ? S.holmSidakAdjust(raw.map((x) => x.r.p)) : null;
-  return raw.map(({ a, b, r }, idx) => {
-    let p = r.p;
-    let crit = S.tInv(0.975, r.df);
-    if (postHoc === "tukey" || postHoc === "gameshowell") {
-      p = S.tukeyPValue(Math.abs(r.t) * Math.SQRT2, k, r.df);
-      crit = S.qtukey(0.95, k, r.df) / Math.SQRT2;
+}
+
+/** Pairwise comparisons with a pooled error term; Tukey uses the fast cached distribution. */
+function pooledComparisons(means: number[], ns: number[], mse: number, df: number, labels: string[], method: S.PostHoc, opts: { control?: number; conf?: number } = {}): S.Comparison[] {
+  if (method === "tukey") return tukeyComparisons(means, ns, mse, df, labels, { conf: opts.conf });
+  return S.multipleComparisons(means, ns, mse, df, labels, method, { control: opts.control, alpha: 1 - (opts.conf ?? 0.95) });
+}
+
+/** Post-hoc option for the stats routines: Tukey is recomputed here (see tukeyComparisons), so it is skipped there. */
+function fastPostHoc(p: string): S.PostHoc {
+  const b = basicPostHoc(p);
+  return b === "tukey" ? "none" : b;
+}
+
+function allPairs(k: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) out.push([i, j]);
+  return out;
+}
+
+/** One contrast (difference between two estimates) before multiplicity adjustment. */
+interface RawContrast {
+  a: number;
+  b: number;
+  estimate: number;
+  se: number;
+  df: number;
+}
+
+/**
+ * Multiplicity-adjusted comparisons from raw contrasts.
+ * k = number of means in the Tukey family, m = number of comparisons for Šídák / Bonferroni.
+ */
+function adjustContrasts(raw: RawContrast[], postHoc: string, k: number, m: number, labels: string[], opts: { family?: string; keys?: string[]; conf?: number } = {}): S.Comparison[] {
+  const pu = raw.map((x) => S.tTwoTailed(x.estimate / x.se, x.df));
+  const holm = postHoc === "holm" ? S.holmSidakAdjust(pu) : null;
+  const conf = opts.conf ?? 0.95;
+  return raw.map(({ a, b, estimate, se, df }, idx) => {
+    const t = estimate / se;
+    let p = pu[idx];
+    let crit = S.tInv(1 - (1 - conf) / 2, df);
+    if (postHoc === "tukey" || postHoc === "gameshowell" || postHoc === "dunnettt3") {
+      const dist = tukeyDistribution(k, df);
+      p = dist.pValue(Math.abs(t) * Math.SQRT2);
+      crit = dist.quantile(conf) / Math.SQRT2;
     } else if (postHoc === "sidak" || postHoc === "dunnett") {
-      p = 1 - Math.pow(1 - r.p, m);
-      crit = S.tInv(1 - (1 - Math.pow(0.95, 1 / m)) / 2, r.df);
+      p = 1 - Math.pow(1 - pu[idx], m);
+      crit = S.tInv(1 - (1 - Math.pow(conf, 1 / m)) / 2, df);
     } else if (postHoc === "bonferroni") {
-      p = Math.min(1, r.p * m);
-      crit = S.tInv(1 - 0.05 / (2 * m), r.df);
+      p = Math.min(1, pu[idx] * m);
+      crit = S.tInv(1 - (1 - conf) / (2 * m), df);
     } else if (holm) {
       p = holm[idx];
       crit = NaN;
@@ -1380,14 +1149,14 @@ function mixedComparisons(fit: S.LmmFit, coef: (l: number) => number[], k: numbe
       b,
       labelA: labels[a],
       labelB: labels[b],
-      meanDiff: r.estimate,
-      ciLower: r.estimate - crit * r.se,
-      ciUpper: r.estimate + crit * r.se,
-      statistic: Math.abs(r.t),
+      meanDiff: estimate,
+      ciLower: estimate - crit * se,
+      ciUpper: estimate + crit * se,
+      statistic: Math.abs(t),
       statLabel: "t" as const,
-      df: r.df,
+      df,
       pAdjusted: Math.min(1, p),
-      pUnadjusted: r.p,
+      pUnadjusted: pu[idx],
       significant: p < 0.05,
       family: opts.family,
       keyA: opts.keys?.[a],
@@ -1396,8 +1165,25 @@ function mixedComparisons(fit: S.LmmFit, coef: (l: number) => number[], k: numbe
   });
 }
 
+/** Multiple comparisons between levels of a mixed model (estimated marginal means). */
+function mixedComparisons(fit: S.LmmFit, coef: (l: number) => number[], k: number, labels: string[], postHoc: string, control: number, opts: { family?: string; keys?: string[]; pairs?: Array<[number, number]>; m?: number; conf?: number } = {}): S.Comparison[] {
+  if (postHoc === "none") return [];
+  let pairs: Array<[number, number]> = opts.pairs ?? [];
+  if (!opts.pairs) {
+    if (postHoc === "dunnett") for (let i = 0; i < k; i++) i !== control && pairs.push([control, i]);
+    else pairs = allPairs(k);
+  }
+  const raw = pairs.map(([a, b]) => {
+    const ca = coef(a);
+    const cb = coef(b);
+    const r = fit.contrast(ca.map((v, j) => v - cb[j]));
+    return { a, b, estimate: r.estimate, se: r.se, df: r.df };
+  });
+  return adjustContrasts(raw, postHoc, k, opts.m ?? pairs.length, labels, opts);
+}
+
 /** One-way repeated measures with missing values → mixed-effects model. Returns comparisons, or null when data are complete. */
-function rmMixedIfMissing(cols: Array<Array<number | null>>, labels: string[], postHoc: string, control: number, res: ResultSheet): S.Comparison[] | null {
+function rmMixedIfMissing(cols: Array<Array<number | null>>, labels: string[], postHoc: string, control: number, res: ResultSheet, conf = 0.95, alpha = 0.05): S.Comparison[] | null {
   const n = Math.max(0, ...cols.map((c) => c.length));
   let incomplete = false;
   const y: number[] = [];
@@ -1413,7 +1199,11 @@ function rmMixedIfMissing(cols: Array<Array<number | null>>, labels: string[], p
   const k = cols.length;
   const r = S.mixedOneFactor(y, lev, subj, k);
   res.title = "Mixed-effects analysis (repeated measures, missing values)";
-  res.sections.push({ title: "Fixed effect (type III)", rows: [["Treatment: F (DFn, DFd)", `${fmt(r.test.f)} (${r.test.dfn}, ${fmt(r.test.dfd)})`], ...pRow(r.test.p)] });
+  res.sections.push({
+    title: "Fixed effect (type III)",
+    rows: [["Treatment: F (DFn, DFd)", `${fmt(r.test.f)} (${r.test.dfn}, ${fmt(r.test.dfd)})`], ...pRowA(r.test.p, { alpha })],
+    reportSentence: `The ${k} repeated treatments ${r.test.p < alpha ? "differed significantly" : "did not differ significantly"}; mixed-effects model (REML, subjects as a random factor, used because of missing values), F(${r.test.dfn}, ${fmt(r.test.dfd)}) = ${fmt(r.test.f)}, ${GK.pText(r.test.p)}.`,
+  });
   res.sections.push({
     title: "Random effects",
     rows: [
@@ -1425,133 +1215,263 @@ function rmMixedIfMissing(cols: Array<Array<number | null>>, labels: string[], p
     note: "Some subjects have missing values, so a mixed-effects model (REML, Satterthwaite df) was fit instead of repeated-measures ANOVA. With complete data the results are identical.",
   });
   res.sections.push({ title: "Estimated means", table: { headers: ["Treatment", "Mean", "SE"], rows: r.means.map((m, i) => [labels[i], fmt(m.estimate), fmt(m.se)]) } });
-  return mixedComparisons(r.fit, r.coef, k, labels, postHoc === "gameshowell" ? "tukey" : postHoc, control);
+  return mixedComparisons(r.fit, r.coef, k, labels, postHoc === "gameshowell" || postHoc === "dunnettt3" ? "tukey" : postHoc, control, { conf });
 }
 
-/** Two-way repeated measures (subcolumns = subjects followed across rows) via a mixed-effects model. */
+/** A family of pairwise comparisons for two-way repeated measures. */
+interface RmFamily {
+  name?: string;
+  /** Number of means in the family (Tukey). */
+  k: number;
+  labels: string[];
+  keys?: string[];
+  pairs: Array<[number, number]>;
+  contrast: (a: number, b: number) => { estimate: number; se: number; df: number };
+}
+
+/**
+ * Two-way repeated measures: subcolumns are subjects followed across rows (the repeated, within-subject
+ * factor); data sets are groups of subjects (the between-subject factor). Complete data → classical
+ * split-plot ANOVA with error strata; missing values → mixed-effects model.
+ */
 function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res: ResultSheet): ResultSheet {
-  const nRows = usedRows(t);
+  if (dsList.length < 2) return empty(res.title, res.subtitle, "Select at least two data sets (groups) with values.");
   const nSub = subcolumnCount(t);
+  // rows with no values at all (e.g. a titled but empty row) are not part of the design
+  const allCells = groupedCells(t, dsList);
+  const keptRows = allCells.map((row, r) => (row.some((c) => c.length > 0) ? r : -1)).filter((r) => r >= 0);
+  const kA = keptRows.length;
+  const kB = dsList.length;
+  if (kA < 2) return empty(res.title, res.subtitle, "Repeated measures need at least two rows with values.");
+  const subjects: Array<{ ci: number; vec: Array<number | null> }> = [];
   const y: number[] = [];
   const a: number[] = [];
   const b: number[] = [];
   const subj: string[] = [];
-  const subjects = new Map<string, Array<number | null>>();
   dsList.forEach((ds, ci) => {
     for (let s = 0; s < nSub; s++) {
-      const vec: Array<number | null> = [];
-      for (let r = 0; r < nRows; r++) {
-        const v = usable(t, ds, s, r);
-        vec.push(v);
-        if (v != null) y.push(v), a.push(r), b.push(ci), subj.push(`${ds}:${s}`);
-      }
-      if (vec.some((v) => v != null)) subjects.set(`${ci}:${s}`, vec);
+      const vec = keptRows.map((r) => usable(t, ds, s, r));
+      if (!vec.some((v) => v != null)) continue;
+      subjects.push({ ci, vec });
+      vec.forEach((v, ri) => v != null && (y.push(v), a.push(ri), b.push(ci), subj.push(`${ds}:${s}`)));
     }
   });
-  if (nRows < 2 || dsList.length < 1 || subjects.size < 2) return empty(res.title, res.subtitle, "Enter at least two rows and two subjects (subcolumns).");
-  const kA = nRows;
-  const kB = dsList.length;
-  let m: ReturnType<typeof S.mixedTwoFactor>;
-  try {
-    m = kB >= 2 ? S.mixedTwoFactor(y, a, b, subj, kA, kB) : (null as never);
-  } catch (e) {
-    return empty(res.title, res.subtitle, (e as Error).message);
-  }
-  if (kB < 2) return empty(res.title, res.subtitle, "Select at least two data sets (groups).");
-  const complete = [...subjects.values()].every((v) => v.every((x) => x != null));
-  // Geisser-Greenhouse epsilon (complete data only)
-  let eps: number | null = null;
-  if (complete && kA > 2) {
-    const T = kA;
-    const S2 = Array.from({ length: T }, () => new Array(T).fill(0));
-    let dfw = 0;
-    for (let ci = 0; ci < kB; ci++) {
-      const vecs = [...subjects.entries()].filter(([key]) => key.startsWith(`${ci}:`)).map(([, v]) => v as number[]);
-      if (vecs.length < 2) continue;
-      const mu = Array.from({ length: T }, (_, j) => S.mean(vecs.map((v) => v[j])));
-      vecs.forEach((v) => {
-        for (let i = 0; i < T; i++) for (let j = 0; j < T; j++) S2[i][j] += (v[i] - mu[i]) * (v[j] - mu[j]);
-      });
-      dfw += vecs.length - 1;
-    }
-    if (dfw > 0) {
-      const Sm = S2.map((r) => r.map((v) => v / dfw));
-      const rm = Sm.map((r) => S.mean(r));
-      const gm = S.mean(rm);
-      const Sc = Sm.map((r, i) => r.map((v, j) => v - rm[i] - rm[j] + gm));
-      let tr = 0;
-      let tr2 = 0;
-      for (let i = 0; i < T; i++) {
-        tr += Sc[i][i];
-        for (let j = 0; j < T; j++) tr2 += Sc[i][j] * Sc[j][i];
-      }
-      eps = Math.min(1, Math.max(1 / (T - 1), (tr * tr) / ((T - 1) * tr2)));
-    }
-  }
-  const rowLabels = Array.from({ length: nRows }, (_, r) => t.rowTitles[r] || `Row ${r + 1}`);
+  if (subjects.length < 3) return empty(res.title, res.subtitle, "Enter at least two rows and more subjects (subcolumns) than groups.");
+  const complete = subjects.every((sj) => sj.vec.every((v) => v != null));
+  const rowLabels = keptRows.map((r) => t.rowTitles[r] || `Row ${r + 1}`);
   const colLabels = dsList.map((i) => dsTitle(t, i));
-  res.title = complete ? "Two-way repeated-measures ANOVA (mixed model)" : "Mixed-effects analysis (two-way, repeated measures)";
+  const cellKey = (ri: number, ci: number) => `${keptRows[ri]}:${dsList[ci]}`;
   const name = (src: string) => (src === "Row factor" ? "Row factor (repeated)" : src === "Interaction" ? "Row factor × Column factor" : "Column factor (between subjects)");
-  res.sections.push({
-    title: "Fixed effects (type III)",
-    table: {
-      headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", "Significant?", ...(eps != null ? ["Geisser-Greenhouse P"] : [])],
-      rows: m.rows.map((r) => {
-        const gg = eps != null && r.source !== "Column factor" ? S.fSf(r.f, r.dfn * eps, r.dfd * eps) : null;
-        return [name(r.source), `${fmt(r.f)} (${r.dfn}, ${fmt(r.dfd)})`, formatP(r.p), stars(r.p), r.p < 0.05 ? "Yes" : "No", ...(eps != null ? [gg != null ? formatP(gg) : "—"] : [])];
-      }),
-    },
-    note: eps != null ? `Geisser-Greenhouse epsilon = ${fmt(eps)} (corrects the repeated factor for lack of sphericity).` : undefined,
-  });
-  res.sections.push({
-    title: "Random effects",
-    rows: [
-      ["SD between subjects", fmt(Math.sqrt(m.fit.tau2))],
-      ["Residual SD", fmt(Math.sqrt(m.fit.sigma2))],
-      ["Number of subjects", String(subjects.size)],
-      ["Number of missing values", String(subjects.size * nRows - y.length)],
-    ],
-    note: complete ? undefined : "Missing values are handled by the mixed-effects model (REML, Satterthwaite df); no subject is discarded.",
-  });
   const postHoc = o.postHoc === "tukey" || o.postHoc === "bonferroni" || o.postHoc === "fisher" || o.postHoc === "none" ? o.postHoc : "sidak";
-  if (postHoc !== "none") {
-    const cmp: S.Comparison[] = [];
-    const withinCols = (o.compare ?? "withinRows") === "withinColumns";
-    // within columns, each later row is compared with the first row (Tukey does not apply to those comparisons)
-    const method = withinCols && postHoc === "tukey" ? "sidak" : postHoc;
-    if (withinCols) {
-      const m2 = kB * (kA - 1);
-      dsList.forEach((ds, ci) => {
-        const coef = (r: number) => m.cellCoef(r, ci);
-        cmp.push(...mixedComparisons(m.fit, coef, kA, rowLabels, method, 0, { family: colLabels[ci], pairs: Array.from({ length: kA - 1 }, (_, r) => [0, r + 1] as [number, number]), m: m2, keys: rowLabels.map((_, r) => `${r}:${ds}`) }));
+  const compare = o.compare ?? "withinRows";
+  let families: RmFamily[] = [];
+
+  /** Comparison families for the "Compare" option; contrast(x, z) compares two cells (r and c set) or two margins (one of them null). */
+  const buildFamilies = (contrast: (ca: { r: number | null; c: number | null }, cb: { r: number | null; c: number | null }) => { estimate: number; se: number; df: number }) => {
+    const out: RmFamily[] = [];
+    if (compare === "withinRows")
+      for (let ri = 0; ri < kA; ri++)
+        out.push({ name: rowLabels[ri], k: kB, labels: colLabels, keys: colLabels.map((_, ci) => cellKey(ri, ci)), pairs: allPairs(kB), contrast: (x, z) => contrast({ r: ri, c: x }, { r: ri, c: z }) });
+    else if (compare === "withinColumns")
+      for (let ci = 0; ci < kB; ci++)
+        out.push({ name: colLabels[ci], k: kA, labels: rowLabels, keys: rowLabels.map((_, ri) => cellKey(ri, ci)), pairs: allPairs(kA), contrast: (x, z) => contrast({ r: x, c: ci }, { r: z, c: ci }) });
+    else if (compare === "columnMeans") out.push({ k: kB, labels: colLabels, pairs: allPairs(kB), contrast: (x, z) => contrast({ r: null, c: x }, { r: null, c: z }) });
+    else if (compare === "rowMeans") out.push({ k: kA, labels: rowLabels, pairs: allPairs(kA), contrast: (x, z) => contrast({ r: x, c: null }, { r: z, c: null }) });
+    else {
+      const labels: string[] = [];
+      const keys: string[] = [];
+      for (let ri = 0; ri < kA; ri++)
+        for (let ci = 0; ci < kB; ci++) {
+          labels.push(`${rowLabels[ri]}:${colLabels[ci]}`);
+          keys.push(cellKey(ri, ci));
+        }
+      out.push({ k: kA * kB, labels, keys, pairs: allPairs(kA * kB), contrast: (x, z) => contrast({ r: Math.floor(x / kB), c: x % kB }, { r: Math.floor(z / kB), c: z % kB }) });
+    }
+    return out;
+  };
+
+  if (complete) {
+    // ------------------------------------------------ classical split-plot ANOVA (error strata)
+    const groups = dsList.map((_, ci) => subjects.filter((sj) => sj.ci === ci).map((sj) => sj.vec as number[]));
+    const ng = groups.map((g) => g.length);
+    const N = subjects.length;
+    const dfS = N - kB;
+    if (dfS < 1) return empty(res.title, res.subtitle, "Repeated measures ANOVA needs at least one group with two or more subjects (subcolumns).");
+    const G = S.mean(y);
+    const Mg = groups.map((g) => S.mean(g.flat()));
+    const Rw = Array.from({ length: kA }, (_, w) => S.mean(groups.flatMap((g) => g.map((v) => v[w]))));
+    const C = Array.from({ length: kA }, (_, w) => groups.map((g) => S.mean(g.map((v) => v[w]))));
+    let ssB = 0;
+    let ssS = 0;
+    let ssCellsWithin = 0;
+    let ssWithinTotal = 0;
+    groups.forEach((g, ci) => {
+      ssB += ng[ci] * kA * (Mg[ci] - G) ** 2;
+      for (let w = 0; w < kA; w++) ssCellsWithin += ng[ci] * (C[w][ci] - Mg[ci]) ** 2;
+      g.forEach((v) => {
+        const ms = S.mean(v);
+        ssS += kA * (ms - Mg[ci]) ** 2;
+        v.forEach((x) => (ssWithinTotal += (x - ms) ** 2));
       });
-    } else {
-      const per = (kB * (kB - 1)) / 2;
-      for (let r = 0; r < kA; r++) {
-        const coef = (c: number) => m.cellCoef(r, c);
-        cmp.push(...mixedComparisons(m.fit, coef, kB, colLabels, postHoc, 0, { family: rowLabels[r], m: postHoc === "tukey" ? per : per * kA, keys: dsList.map((ds) => `${r}:${ds}`) }));
-      }
+    });
+    let ssW = 0;
+    for (let w = 0; w < kA; w++) ssW += N * (Rw[w] - G) ** 2;
+    const ssBW = Math.max(0, ssCellsWithin - ssW);
+    const ssE = Math.max(0, ssWithinTotal - ssCellsWithin);
+    const dfB = kB - 1;
+    const dfW = kA - 1;
+    const dfBW = dfB * dfW;
+    const dfE = dfS * dfW;
+    const msB = ssB / dfB;
+    const msS = ssS / dfS;
+    const msW = ssW / dfW;
+    const msBW = ssBW / dfBW;
+    const msE = ssE / dfE;
+    const fB = msB / msS;
+    const fW = msW / msE;
+    const fBW = msBW / msE;
+    const pB = S.fSf(fB, dfB, dfS);
+    const pW = S.fSf(fW, dfW, dfE);
+    const pBW = S.fSf(fBW, dfBW, dfE);
+    // sphericity of the repeated factor: covariance pooled within the groups (Geisser-Greenhouse and Huynh-Feldt epsilons, Mauchly's test)
+    const sph = kA > 2 ? S.sphericity(groups.flat(), groups.flatMap((g, ci) => g.map(() => ci))) : null;
+    const eps = sph && Number.isFinite(sph.ggEpsilon) ? sph.ggEpsilon : null;
+    const gg = (f: number, d1: number, d2: number) => (eps != null ? S.epsilonCorrectedP(f, d1, d2, eps).p : NaN);
+    const hf = (f: number, d1: number, d2: number) => (sph && Number.isFinite(sph.hfEpsilon) ? S.epsilonCorrectedP(f, d1, d2, sph.hfEpsilon).p : NaN);
+    const alpha = alphaOf(o);
+    res.title = "Two-way repeated-measures ANOVA";
+    const srcRows: Array<[string, number, number, number, number, number | null, number | null, number, number]> = [
+      [name("Interaction"), fBW, dfBW, dfE, pBW, gg(fBW, dfBW, dfE), hf(fBW, dfBW, dfE), ssBW, ssE],
+      [name("Row factor"), fW, dfW, dfE, pW, gg(fW, dfW, dfE), hf(fW, dfW, dfE), ssW, ssE],
+      [name("Column factor"), fB, dfB, dfS, pB, null, null, ssB, ssS],
+    ];
+    res.sections.push({
+      title: "Source of Variation",
+      table: {
+        headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", `Significant (alpha = ${fmt(alpha)})?`, ...(eps != null ? ["Geisser-Greenhouse P"] : [])],
+        rows: srcRows.map(([src, f, d1, d2, p, pg]) => [src, `${fmt(f)} (${d1}, ${d2})`, formatP(p), stars(p), sigText(p, alpha), ...(eps != null ? [pg == null ? "—" : formatP(pg)] : [])]),
+      },
+      note: [
+        "Classical repeated-measures (split-plot) ANOVA: the column factor is tested against the variation between subjects; the row factor and the interaction against the residual variation within subjects.",
+        sph ? `Geisser-Greenhouse epsilon = ${fmt(sph.ggEpsilon)}, Huynh-Feldt epsilon = ${fmt(sph.hfEpsilon)}${sph.hfEpsilon > 1 ? " (capped at 1)" : ""}: the corrected P values multiply both degrees of freedom of the repeated factor and the interaction by epsilon (correction for lack of sphericity). Mauchly's test: W = ${fmt(sph.mauchlyW)}, P = ${formatP(sph.mauchlyP)}.` : "",
+      ]
+        .filter(Boolean)
+        .join(" "),
+      reportSentence: `Two-way repeated-measures ANOVA: ${srcRows.map(([src, f, d1, d2, p, , , ss, se]) => `${src.toLowerCase()} F(${d1}, ${d2}) = ${fmt(f)}, ${GK.pText(p)}, partial η² = ${fmt(ss / (ss + se))}`).join("; ")}.`,
+    });
+    res.sections.push({
+      title: "Effect sizes and Huynh-Feldt correction",
+      table: {
+        headers: ["Source of Variation", "Partial η²", ...(eps != null ? ["Huynh-Feldt P"] : [])],
+        rows: srcRows.map(([src, , , , , , ph, ss, se]) => [src, fmt(ss / (ss + se)), ...(eps != null ? [ph == null ? "—" : formatP(ph)] : [])]),
+      },
+    });
+    res.assumptions = [GK.sphericityCheck(sph, alpha)];
+    res.sections.push(
+      anovaTable([
+        { source: name("Interaction"), ss: ssBW, df: dfBW, ms: msBW, f: fBW, p: pBW },
+        { source: name("Row factor"), ss: ssW, df: dfW, ms: msW, f: fW, p: pW },
+        { source: name("Column factor"), ss: ssB, df: dfB, ms: msB, f: fB, p: pB },
+        { source: "Subjects (within data sets)", ss: ssS, df: dfS, ms: msS },
+        { source: "Residual", ss: ssE, df: dfE, ms: msE },
+        { source: "Total", ss: ssB + ssS + ssWithinTotal, df: N * kA - 1, ms: NaN },
+      ]),
+    );
+    res.sections.push({
+      title: "Data summary",
+      rows: [
+        ["Number of columns (Column Factor)", String(kB)],
+        ["Number of rows (Row Factor)", String(kA)],
+        ["Number of subjects", `${N} (${ng.map((n, ci) => `${colLabels[ci]}: ${n}`).join(", ")})`],
+        ["Number of values", String(y.length)],
+      ],
+    });
+    // variance of a single cell value (between + within subjects), with Satterthwaite df
+    const vCell = (msS + (kA - 1) * msE) / kA;
+    const dfCell = (msS + (kA - 1) * msE) ** 2 / (msS ** 2 / dfS + ((kA - 1) * msE) ** 2 / dfE);
+    const lsRow = (w: number) => S.mean(C[w]);
+    families = buildFamilies(
+      (x, z) => {
+        if (x.r != null && x.c != null && z.r != null && z.c != null) {
+          const est = C[x.r][x.c] - C[z.r][z.c];
+          if (x.c === z.c) return { estimate: est, se: Math.sqrt((2 * msE) / ng[x.c]), df: dfE };
+          return { estimate: est, se: Math.sqrt(vCell * (1 / ng[x.c] + 1 / ng[z.c])), df: dfCell };
+        }
+        if (x.c != null && z.c != null) return { estimate: Mg[x.c] - Mg[z.c], se: Math.sqrt((msS / kA) * (1 / ng[x.c] + 1 / ng[z.c])), df: dfS };
+        const inv = ng.reduce((acc, n) => acc + 1 / n, 0);
+        return { estimate: lsRow(x.r!) - lsRow(z.r!), se: Math.sqrt((msE * 2 * inv) / (kB * kB)), df: dfE };
+      },
+    );
+  } else {
+    // ------------------------------------------------ missing values: mixed-effects model
+    let m: ReturnType<typeof S.mixedTwoFactor>;
+    try {
+      m = S.mixedTwoFactor(y, a, b, subj, kA, kB);
+    } catch (e) {
+      return empty(res.title, res.subtitle, (e as Error).message);
+    }
+    res.title = "Mixed-effects analysis (two-way repeated measures, missing values)";
+    res.sections.push({
+      title: "Fixed effects (type III)",
+      table: {
+        headers: ["Source of Variation", "F (DFn, DFd)", "P value", "P value summary", "Significant?"],
+        rows: m.rows.map((r) => [name(r.source), `${fmt(r.f)} (${r.dfn}, ${fmt(r.dfd)})`, formatP(r.p), stars(r.p), sigText(r.p, alphaOf(o))]),
+      },
+      note: "Some subjects have missing values, so a mixed-effects model (REML, Satterthwaite df) was fit instead of repeated-measures ANOVA; no subject is discarded. With complete data, classical repeated-measures ANOVA is used.",
+    });
+    res.sections.push({
+      title: "Random effects",
+      rows: [
+        ["SD between subjects", fmt(Math.sqrt(m.fit.tau2))],
+        ["Residual SD", fmt(Math.sqrt(m.fit.sigma2))],
+        ["Number of subjects", String(subjects.length)],
+        ["Number of missing values", String(subjects.length * kA - y.length)],
+      ],
+    });
+    const avg = (vs: number[][]) => vs[0].map((_, j) => S.mean(vs.map((v) => v[j])));
+    const coefOf = (x: { r: number | null; c: number | null }) =>
+      x.r != null && x.c != null ? m.cellCoef(x.r, x.c) : x.c != null ? avg(Array.from({ length: kA }, (_, r) => m.cellCoef(r, x.c!))) : avg(Array.from({ length: kB }, (_, c) => m.cellCoef(x.r!, c)));
+    families = buildFamilies(
+      (x, z) => {
+        const ca = coefOf(x);
+        const cb = coefOf(z);
+        const r = m.fit.contrast(ca.map((v, j) => v - cb[j]));
+        return { estimate: r.estimate, se: r.se, df: r.df };
+      },
+    );
+  }
+
+  if (postHoc !== "none" && families.length) {
+    const mTotal = families.reduce((acc, f) => acc + f.pairs.length, 0);
+    const cmp: S.Comparison[] = [];
+    for (const f of families) {
+      const raw = f.pairs.map(([x, z]) => ({ a: x, b: z, ...f.contrast(x, z) }));
+      cmp.push(...adjustContrasts(raw, postHoc, f.k, mTotal, f.labels, { family: f.name, keys: f.keys, conf: confOf(o) }));
     }
     if (cmp.length) {
-      const tbl = comparisonTable(cmp, method);
-      if (withinCols) tbl.note = [tbl.note, `Within each data set, every row is compared with ${rowLabels[0]}.`].filter(Boolean).join(" ");
+      const tbl = comparisonTable(cmp, postHoc, o);
+      const what =
+        compare === "withinRows"
+          ? "Within each row, the data sets are compared."
+          : compare === "withinColumns"
+            ? "Within each data set, the rows are compared."
+            : compare === "columnMeans"
+              ? "Column (data set) means, averaged over rows, are compared."
+              : compare === "rowMeans"
+                ? "Row means, averaged over data sets, are compared."
+                : "Every cell is compared with every other cell.";
+      tbl.note = [tbl.note, what].filter(Boolean).join(" ");
       res.sections.push(tbl);
-      cmp.forEach((c) => c.keyA && c.keyB && res.brackets.push({ keyA: c.keyA, keyB: c.keyB, p: c.pAdjusted, label: `${c.family}: ${c.labelA} vs. ${c.labelB}` }));
+      cmp.forEach((c) => c.keyA && c.keyB && res.brackets.push({ keyA: c.keyA, keyB: c.keyB, p: c.pAdjusted, label: `${c.family ? c.family + ": " : ""}${c.labelA} vs. ${c.labelB}` }));
     }
   }
   return res;
 }
 
-
 function basicPostHoc(p: string): S.PostHoc {
   if (p === "holm") return "none";
-  if (p === "gameshowell") return "none";
+  if (p === "gameshowell" || p === "dunnettt3") return "none";
   return p as S.PostHoc;
-}
-
-function magnitude(d: number): string {
-  if (!Number.isFinite(d)) return "—";
-  return d < 0.2 ? "Negligible" : d < 0.5 ? "Small" : d < 0.8 ? "Medium" : "Large";
 }
 
 export interface RowTest {
@@ -1571,10 +1491,12 @@ export interface RowTest {
 export function multipleTTestRows(t: DataTable, a: number, b: number, test: "ttest" | "welch" | "mannwhitney" = "ttest"): RowTest[] {
   const out: RowTest[] = [];
   const summary = isSummaryMode(t);
-  for (let r = 0; r < usedRows(t); r++) {
+  const nRows = usedRows(t);
+  for (let r = 0; r < nRows; r++) {
     const label = t.rowTitles[r] || `Row ${r + 1}`;
-    const sa = summarize(t, a, r);
-    const sb = summarize(t, b, r);
+    // a blank N in summary entry is missing, not N = 1
+    const sa = missingN(t, a, r) ? null : summarize(t, a, r);
+    const sb = missingN(t, b, r) ? null : summarize(t, b, r);
     const base: RowTest = { row: r, label, meanA: sa?.mean ?? NaN, meanB: sb?.mean ?? NaN, diff: (sb?.mean ?? NaN) - (sa?.mean ?? NaN), se: NaN, stat: NaN, df: NaN, p: NaN };
     if (!sa || !sb || sa.n < 2 || sb.n < 2) {
       out.push(base);
@@ -1617,14 +1539,16 @@ const POSTHOC_NAME: Record<string, string> = {
   fisher: "Uncorrected Fisher's LSD",
   holm: "Holm-Šídák's multiple comparisons test",
   gameshowell: "Games-Howell's multiple comparisons test",
+  dunnettt3: "Dunnett's T3 multiple comparisons test (unequal SDs)",
 };
 
-function comparisonTable(cs: S.Comparison[], method: string): ResultSection {
+function comparisonTable(cs: S.Comparison[], method: string, o: AnalysisOptions = {}): ResultSection {
   const hasFamily = cs.some((c) => c.family);
+  const alpha = alphaOf(o);
   return {
     title: POSTHOC_NAME[method] ?? "Multiple comparisons",
     table: {
-      headers: [...(hasFamily ? ["Family"] : []), "Comparison", "Mean Diff.", "95.00% CI of diff.", cs[0]?.statLabel === "q" ? "q" : "t", "DF", "Significant?", "Summary", "Adjusted P Value"],
+      headers: [...(hasFamily ? ["Family"] : []), "Comparison", "Mean Diff.", `${pct(confOf(o))} CI of diff.`, cs[0]?.statLabel === "q" ? "q" : "t", "DF", `Significant (alpha = ${fmt(alpha)})?`, "Summary", "Adjusted P Value"],
       rows: cs.map((c) => [
         ...(hasFamily ? [c.family ?? ""] : []),
         `${c.labelA} vs. ${c.labelB}`,
@@ -1632,7 +1556,7 @@ function comparisonTable(cs: S.Comparison[], method: string): ResultSection {
         Number.isNaN(c.ciLower) ? "n/a" : fmtCI(c.ciLower, c.ciUpper),
         fmt(c.statistic),
         fmt(c.df),
-        c.significant ? "Yes" : "No",
+        sigText(c.pAdjusted, alpha),
         stars(c.pAdjusted),
         formatP(c.pAdjusted),
       ]),
@@ -1645,7 +1569,8 @@ export function bracketLabel(p: number, style: "stars" | "exact"): string {
   if (!Number.isFinite(p)) return "n/a";
   if (style === "stars") return stars(p);
   if (p < 0.0001) return "p < 0.0001";
-  return `p = ${p < 0.001 ? p.toPrecision(2) : p.toFixed(4)}`;
+  if (p >= 0.9999) return "p > 0.9999";
+  return `p = ${keepBelowCut(p, (k) => (p < 0.001 ? p.toPrecision(2 + k) : p.toFixed(4 + k)))}`;
 }
 
 /** Display order of the analysis categories in the Analyze dialog. */

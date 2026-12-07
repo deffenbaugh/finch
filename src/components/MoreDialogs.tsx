@@ -1,9 +1,9 @@
 import React from "react";
 import { FileText } from "lucide-react";
 import { useStore, findTable } from "../store/project";
-import { Field, Modal, NumberInput, Select } from "./common";
+import { Field, isComposingKey, Modal, NumberInput, Select } from "./common";
 import { clearRecent, notify, openRecent, recentProjects } from "../lib/actions";
-import { normalizeShape } from "../lib/tableData";
+import { exKey, normalizeShape } from "../lib/tableData";
 import { letter, subcolumnCount } from "../lib/factory";
 
 export function RecentDialog() {
@@ -63,7 +63,7 @@ export function PromptDialog({ title, label, value, onOk }: { title: string; lab
     }>
       <div className="p-4">
         <div className="mb-1 text-[12px] text-[#3b4a5c]">{label}</div>
-        <input autoFocus className="insp-input h-[26px] w-full text-[13px]" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ok()} />
+        <input autoFocus className="insp-input h-[26px] w-full text-[13px]" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !isComposingKey(e) && ok()} />
       </div>
     </Modal>
   );
@@ -106,6 +106,8 @@ export function SeriesDialog({ tableId }: { tableId: string }) {
           const [ds, sub] = target.split(":").map(Number);
           tt.datasets[ds].values[sub][r] = val;
         }
+        // a typed value replaces a formula (otherwise recalculation would overwrite the series)
+        if (target !== "title" && tt.formulas) delete tt.formulas[seriesCellKey(target, r)];
       });
       normalizeShape(tt);
     });
@@ -202,4 +204,11 @@ export function ShortcutsDialog() {
       </table>
     </Modal>
   );
+}
+
+/** Formula / exclusion key ("ds:sub:row", ds = -1 for X) of a cell the Series dialog writes. */
+export function seriesCellKey(target: string, row: number): string {
+  if (target === "x") return exKey(-1, 0, row);
+  const [ds, sub] = target.split(":").map(Number);
+  return exKey(ds, sub, row);
 }

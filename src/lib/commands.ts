@@ -140,6 +140,8 @@ const GRID_CMDS: Record<string, string> = {
 };
 
 export function runCommand(id: string) {
+  // File ▸ Open Recent ▸ <file> (the item id carries the path)
+  if (id.startsWith("recent::")) return import("./actions").then((m) => m.openRecent(id.slice("recent::".length)));
   if (ANALYSIS_PRESETS[id]) return analyze(ANALYSIS_PRESETS[id]);
   if (GRAPH_CMDS[id]) return onGraph(GRAPH_CMDS[id]);
   if (GRID_CMDS[id]) return onTable(GRID_CMDS[id]);
@@ -163,10 +165,34 @@ export function runCommand(id: string) {
       return saveProject();
     case "save_as":
       return saveProject(true);
+    case "revert":
+      return import("./actions").then((m) => m.revertToSaved());
+    case "recent_clear":
+      return import("./actions").then((m) => m.clearRecent());
     case "rename_project":
       return renameProject();
     case "import":
+      return import("./dataActions").then((m) => m.importWithPreview());
+    case "import_quick":
       return importData();
+    case "export_options": {
+      const m = import("./dataActions");
+      return m.then(async (d) => {
+        const target = d.currentExportTarget();
+        if (!target) return notify("Select a graph or layout to export.");
+        (await import("../components/DataIoHost")).openExportDialog(target);
+      });
+    }
+    case "export_workbook":
+      return import("./dataActions").then((m) => m.exportProjectWorkbook());
+    case "find_replace":
+      return onTable("findReplace");
+    case "fill_down":
+      return onTable("fillDown");
+    case "fill_right":
+      return onTable("fillRight");
+    case "copy_with_titles":
+      return onTable("copyWithTitles");
     case "export_png":
       return exportCurrent("png");
     case "export_pdf":
@@ -197,8 +223,12 @@ export function runCommand(id: string) {
       return onTable("pasteTranspose");
     case "paste_plain":
       return onTable("pasteText");
-    case "duplicate_sheet":
+    case "duplicate_sheet": {
+      // ⌘D in a data grid with several rows selected fills down (spreadsheet habit); otherwise duplicates the sheet
+      const el = document.activeElement as HTMLElement | null;
+      if (el?.dataset.gridClipboard && Number(el.dataset.gridRows) > 1) return broadcast("fillDown");
       return duplicateSheet();
+    }
     case "rename_sheet":
       return broadcast("renameSheet");
     case "delete_sheet":
@@ -299,6 +329,12 @@ export function runCommand(id: string) {
       return st().apply((d) => void (d.graphs.find((g) => g.id === gid)!.datasetStyles = {}));
     }
 
+    // ---- tools (no data table needed)
+    case "tool_power":
+      return import("../components/ToolsHost").then((m) => m.openTool("power"));
+    case "tool_pvalues":
+      return import("../components/ToolsHost").then((m) => m.openTool("pvalues"));
+
     // ---- help
     case "help_welcome":
       return st().setDialog({ kind: "welcome" });
@@ -310,9 +346,23 @@ export function runCommand(id: string) {
 /** Hook the native menu and window-close events (desktop app only). */
 export async function installNativeHandlers() {
   const { isTauri } = await import("@tauri-apps/api/core");
-  if (!isTauri()) return;
-  const { listen } = await import("@tauri-apps/api/event");
+  const { startupParams } = await import("./windows");
+  const start = startupParams(typeof location !== "undefined" ? location.search : "");
+  if (!isTauri()) {
+    // browser build: offer work kept in localStorage (not for the automated sample links)
+    if (typeof location !== "undefined" && !new URLSearchParams(location.search).has("sample")) {
+      const { offerRecovery } = await import("./autosave");
+      await offerRecovery().catch(() => false);
+    }
+    return;
+  }
+  // events are addressed to one window: each window has its own project
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const me = getCurrentWebviewWindow();
+  const listen = me.listen.bind(me);
   await listen<string>("menu", (e) => runCommand(e.payload));
+  const { installWindowHandlers } = await import("./windows");
+  await installWindowHandlers({ requestQuit });
   let closing = false;
   await listen("app-close-requested", async () => {
     if (closing) return;
@@ -324,11 +374,22 @@ export async function installNativeHandlers() {
     }
   });
   const { invoke } = await import("@tauri-apps/api/core");
-  const { openPaths } = await import("./actions");
+  const { openPaths, openRecent, syncRecentMenu } = await import("./actions");
   await listen<string[]>("open-files", (e) => void openPaths(e.payload));
   await invoke("frontend_ready");
+  void syncRecentMenu();
+  // a window opened for a particular project (File ▸ New Project / Open with a project already open)
+  if (start.open) return void openRecent(start.open);
+  if (start.recover) {
+    const { restoreRecoveryById } = await import("./autosave");
+    await restoreRecoveryById(start.recover).catch(() => false);
+    return;
+  }
+  if (me.label !== "main") return;
   const pending = await invoke<string[]>("take_pending_opens").catch(() => [] as string[]);
+  // unsaved work from a crash is offered first, also when Finch was started by opening a file;
+  // opening that file afterwards asks whether to save the restored work
   const { offerRecovery } = await import("./autosave");
+  await offerRecovery().catch(() => false);
   if (pending.length) void openPaths(pending);
-  else await offerRecovery();
 }

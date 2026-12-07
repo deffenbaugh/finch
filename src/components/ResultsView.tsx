@@ -1,9 +1,64 @@
 import React from "react";
-import { Settings2, BarChart3, Asterisk, Ban, Copy } from "lucide-react";
+import { Settings2, BarChart3, Asterisk, Ban, Copy, Download, MessageSquareText, Check, X, CircleHelp, ListChecks } from "lucide-react";
 import { useStore, findTable } from "../store/project";
 import type { AnalysisSpec, InfoSheet } from "../types";
-import { runAnalysis } from "../lib/analyses";
-import { addPValueBrackets, excludeOutliers } from "../lib/actions";
+import { runAnalysis, type AssumptionCheck } from "../lib/analyses";
+import { addPValueBrackets, excludeOutliers, notify } from "../lib/actions";
+import { gridTsv, noteSheetViewed, sectionGrid, sheetCsvRows, sheetFileName } from "../lib/resultSheets";
+import { rowsToCsv, saveFile } from "../lib/io";
+import { getWorkflowPrefs, setWorkflowPrefs } from "../lib/workflowPrefs";
+
+/** How long changed values stay highlighted after the sheet is opened. */
+const FLASH_MS = 4000;
+
+/**
+ * Which values changed since this sheet was last on screen. The note stays while the sheet is open;
+ * the highlight fades after a few seconds. Nothing is stored in the project or its undo history.
+ */
+function useResultChanges(analysisId: string, grids: string[][][]) {
+  const [changes, setChanges] = React.useState<{ cells: Set<string>; at: number; flash: boolean } | null>(null);
+  const shownId = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const cells = noteSheetViewed(analysisId, grids);
+    if (cells.size) setChanges({ cells, at: Date.now(), flash: true });
+    else if (shownId.current !== analysisId) setChanges(null);
+    shownId.current = analysisId;
+  }, [analysisId, grids]);
+  React.useEffect(() => {
+    if (!changes?.flash) return;
+    const t = window.setTimeout(() => setChanges((c) => (c ? { ...c, flash: false } : c)), FLASH_MS);
+    return () => window.clearTimeout(t);
+  }, [changes]);
+  return changes;
+}
+
+function AssumptionList({ items }: { items: AssumptionCheck[] }) {
+  const [open, setOpen] = React.useState(true);
+  const failed = items.filter((a) => a.ok === false).length;
+  return (
+    <div className="mb-5 rounded border border-[#d5dee9] bg-[#f8fafc]">
+      <button className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[12.5px] font-semibold text-[#22385a]" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <ListChecks size={13} /> Check assumptions
+        <span className="font-normal text-[#7a8796]">{failed ? `· ${failed} may not hold` : "· no problems found"}</span>
+      </button>
+      {open && (
+        <ul className="selectable border-t border-[#e1e7ef] px-3 py-1.5">
+          {items.map((a, i) => (
+            <li key={i} className="flex items-start gap-2 py-0.5 text-[12px]">
+              <span className="mt-[2px] shrink-0" aria-label={a.ok === true ? "met" : a.ok === false ? "may not hold" : "not checked"}>
+                {a.ok === true ? <Check size={13} className="text-[#2e7d32]" /> : a.ok === false ? <X size={13} className="text-[#c62828]" /> : <CircleHelp size={13} className="text-[#7a8796]" />}
+              </span>
+              <span>
+                <span className="font-medium text-[#22385a]">{a.name}</span>
+                {a.detail && <span className="text-[#4f6479]"> — {a.detail}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
   const project = useStore((s) => s.project);
@@ -14,6 +69,18 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
   const { setDialog, select } = useStore.getState();
   const [cellSel, setCellSel] = React.useState<CellSel | null>(null);
   React.useEffect(() => setCellSel(null), [analysis.id]);
+  const grids = React.useMemo(() => res.sections.map(gridOf), [res]);
+  const changes = useResultChanges(analysis.id, grids);
+  const [showReport, setShowReport] = React.useState(getWorkflowPrefs().showReport);
+  const hasReport = res.sections.some((s) => !!s.reportSentence);
+  const exportCsv = async () => {
+    try {
+      const path = await saveFile(rowsToCsv(sheetCsvRows(res)), `${sheetFileName(analysis.name)}.csv`, [{ name: "CSV", extensions: ["csv"] }], "text/csv");
+      if (path) notify(`Exported ${path}`);
+    } catch (e) {
+      notify(`Export failed: ${(e as Error).message}`);
+    }
+  };
   // ⌘C / Edit ▸ Copy with cells selected → tab-separated text + HTML table.
   React.useEffect(() => {
     const onCopy = (e: ClipboardEvent) => {
@@ -70,6 +137,19 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
               <BarChart3 size={12} /> View graph
             </button>
           )}
+          {hasReport && (
+            <button
+              className={`btn flex h-[22px] items-center gap-1 !px-2 ${showReport ? "!bg-sp-select" : ""}`}
+              title="Show a plain-language sentence for reporting each result"
+              aria-pressed={showReport}
+              onClick={() => (setShowReport(!showReport), setWorkflowPrefs({ showReport: !showReport }))}
+            >
+              <MessageSquareText size={12} /> {showReport ? "Hide" : "Show"} how to report
+            </button>
+          )}
+          <button className="btn flex h-[22px] items-center gap-1 !px-2" title="Save this result sheet as a CSV file" onClick={() => void exportCsv()}>
+            <Download size={12} /> Export CSV
+          </button>
           <button className="btn flex h-[22px] items-center gap-1 !px-2" title="Copy every results table (tab-separated + formatted table)" onClick={() => copyGrids(res.sections.filter((x) => x.rows || x.table).map(gridOf), res.sections.filter((x) => x.rows || x.table).map((x) => x.title))}>
             <Copy size={12} /> Copy all
           </button>
@@ -83,6 +163,13 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
         <div className="selectable mb-4 text-[12px] text-[#607d8b]">{res.subtitle}</div>
         {res.error && <div className="mb-4 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900">{res.error}</div>}
         {res.warning && <div className="selectable mb-4 rounded border border-[#c9d7e8] bg-[#f2f7fd] px-3 py-2 text-[12px] text-[#23405f]">ⓘ {res.warning}</div>}
+        {changes && (
+          <div role="status" className="mb-4 rounded border border-[#e6d38a] bg-[#fffbea] px-3 py-1.5 text-[12px] text-[#5d4a00]">
+            Updated at {new Date(changes.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}: {changes.cells.size === 1 ? "1 value" : `${changes.cells.size} values`} changed since you last viewed this sheet
+            {changes.flash ? " (highlighted)" : ""}.
+          </div>
+        )}
+        {res.assumptions && res.assumptions.length > 0 && <AssumptionList items={res.assumptions} />}
         {res.sections.map((s, i) => (
           <div key={i} className="mb-5">
             <div className="mb-1.5 flex items-center gap-2 text-[12.5px] font-semibold text-[#22385a]">
@@ -93,8 +180,16 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
                 </button>
               )}
             </div>
-            {(s.rows || s.table) && <CellTable grid={gridOf(s)} header={!!s.table} id={i} sel={cellSel} setSel={setCellSel} firstWide={!!s.rows} />}
+            {(s.rows || s.table) && <CellTable grid={grids[i]} header={!!s.table} id={i} sel={cellSel} setSel={setCellSel} firstWide={!!s.rows} changed={changes?.flash ? changes.cells : undefined} />}
             {s.note && <div className="selectable mt-1 font-mono text-[11px] text-[#607d8b]">{s.note}</div>}
+            {showReport && s.reportSentence && (
+              <div className="mt-1.5 flex items-start gap-2 rounded border border-[#cfe0d2] bg-[#f3faf4] px-3 py-1.5 text-[12px] text-[#1f3d26]">
+                <span className="selectable flex-1">{s.reportSentence}</span>
+                <button className="flex shrink-0 items-center gap-1 rounded px-1 text-[10.5px] text-[#5b7a62] hover:bg-[#e2f0e4]" title="Copy this sentence" onClick={() => copyText(s.reportSentence!)}>
+                  <Copy size={11} /> Copy
+                </button>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -105,11 +200,17 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
 type Section = ReturnType<typeof runAnalysis>["sections"][number];
 type CellSel = { id: number; r0: number; c0: number; r1: number; c1: number };
 
-function gridOf(s: Section): string[][] {
-  if (s.table) return [s.table.headers.map(String), ...s.table.rows.map((r) => r.map((c) => String(c ?? "")))];
-  return (s.rows ?? []).map(([k, v]) => [String(k ?? ""), String(v ?? "")]);
+const gridOf = (s: Section): string[][] => sectionGrid(s);
+
+function copyText(text: string) {
+  pendingCopy = { text, html: `<meta charset='utf-8'><p>${esc(text)}</p>` };
+  const ok = document.execCommand("copy");
+  if (!ok || pendingCopy) {
+    pendingCopy = null;
+    navigator.clipboard?.writeText(text).catch(() => {});
+  }
+  window.dispatchEvent(new CustomEvent("op-toast", { detail: "Copied the sentence" }));
 }
-const gridTsv = (g: string[][]) => g.map((r) => r.map((c) => c.replace(/[\t\n]/g, " ")).join("\t")).join("\n");
 const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 function gridHtml(grids: string[][][], titles?: string[]) {
   return (
@@ -127,7 +228,8 @@ function gridHtml(grids: string[][][], titles?: string[]) {
 }
 
 let pendingCopy: { text: string; html: string } | null = null;
-document.addEventListener(
+// (guarded so the module can also be loaded outside a browser, e.g. by tests)
+if (typeof document !== "undefined") document.addEventListener(
   "copy",
   (e) => {
     if (!pendingCopy) return;
@@ -153,7 +255,7 @@ function copyGrids(grids: string[][][], titles?: string[]) {
 }
 
 /** A read-only results table with spreadsheet-style cell selection. */
-function CellTable({ grid, header, id, sel, setSel, firstWide }: { grid: string[][]; header: boolean; id: number; sel: CellSel | null; setSel: (s: CellSel | null) => void; firstWide: boolean }) {
+function CellTable({ grid, header, id, sel, setSel, firstWide, changed }: { grid: string[][]; header: boolean; id: number; sel: CellSel | null; setSel: (s: CellSel | null) => void; firstWide: boolean; changed?: Set<string> }) {
   const drag = React.useRef(false);
   React.useEffect(() => {
     const up = () => (drag.current = false);
@@ -182,7 +284,7 @@ function CellTable({ grid, header, id, sel, setSel, firstWide }: { grid: string[
         onPointerDown={(e) => down(e, r, c)}
         onPointerEnter={() => enter(r, c)}
         className={`cursor-cell select-none ${!th && c === 0 ? "text-[#37474f]" : th ? "" : "tabular-nums"} ${firstWide ? (c === 0 ? "min-w-[260px]" : "min-w-[160px] font-medium") : ""}`}
-        style={on ? { background: th ? "var(--g-res-sel-th)" : "var(--g-res-sel)", boxShadow: "inset 0 0 0 1px #7aa3d6" } : undefined}
+        style={on ? { background: th ? "var(--g-res-sel-th)" : "var(--g-res-sel)", boxShadow: "inset 0 0 0 1px #7aa3d6" } : changed?.has(`${id}:${r}:${c}`) ? { background: "#fff1a8", transition: "background 0.6s" } : undefined}
       >
         {v}
       </Tag>

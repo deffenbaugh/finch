@@ -1,0 +1,159 @@
+/// <reference types="vite/client" />
+/** Regression tests for interface fixes (paste parsing, replicate pruning, sheet deletion, shortcuts, hook order). */
+import { describe, expect, it } from "vitest";
+import { detectDecimalComma, parseClipboardGrid } from "../../components/DataGrid";
+import { parseNumberLoose as parseCellNumber } from "../../lib/io";
+import { neighbourAfterDelete } from "../../components/Navigator";
+import { seriesCellKey } from "../../components/MoreDialogs";
+import { menuOwnsShortcut } from "../../App";
+import { newTable } from "../../lib/factory";
+import { normalizeShape, pruneOutOfShapeKeys as pruneSubcolumnKeys } from "../../lib/tableData";
+import type { Selection } from "../../types";
+
+describe("grid paste parsing", () => {
+  it("does not split plain text on commas", () => {
+    expect(parseClipboardGrid("WT, treated")).toEqual([["WT, treated"]]);
+    expect(parseClipboardGrid("WT, treated", { intoTitle: true })).toEqual([["WT, treated"]]);
+  });
+  it("keeps numbers with thousands separators in one cell", () => {
+    expect(parseClipboardGrid("1,234,567")).toEqual([["1,234,567"]]);
+    expect(parseCellNumber("1,234,567")).toBe(1234567);
+    expect(parseCellNumber("-12,345.5")).toBe(-12345.5);
+  });
+  it("splits quoted CSV with commas inside quotes", () => {
+    expect(parseClipboardGrid('"Smith, J",5')).toEqual([["Smith, J", "5"]]);
+    expect(parseClipboardGrid('"say ""hi""",2\n"a, b",3')).toEqual([
+      ['say "hi"', "2"],
+      ["a, b", "3"],
+    ]);
+  });
+  it("splits several lines with the same number of commas as CSV", () => {
+    expect(parseClipboardGrid("a,b,c\n1,2,3\n4,5,6\n")).toEqual([
+      ["a", "b", "c"],
+      ["1", "2", "3"],
+      ["4", "5", "6"],
+    ]);
+  });
+  it("never splits a single line pasted into a title cell", () => {
+    expect(parseClipboardGrid("Mouse 1, left lobe", { intoTitle: true })).toEqual([["Mouse 1, left lobe"]]);
+    expect(parseClipboardGrid('"a",b', { intoTitle: true })).toEqual([['"a",b']]);
+  });
+  it("uses tabs when there are any (spreadsheet copy), commas stay inside cells", () => {
+    expect(parseClipboardGrid("WT, treated\t1,234\t5\r\nKO\t2\t6\r\n")).toEqual([
+      ["WT, treated", "1,234", "5"],
+      ["KO", "2", "6"],
+    ]);
+  });
+  it("does not add an empty row for the trailing newline", () => {
+    expect(parseClipboardGrid("1\n2\n3\n")).toEqual([["1"], ["2"], ["3"]]);
+    expect(parseClipboardGrid("5\r\n")).toEqual([["5"]]);
+  });
+  it("handles quoted cells with line breaks from a spreadsheet", () => {
+    expect(parseClipboardGrid('"two\nlines"\t3\n')).toEqual([["two\nlines", "3"]]);
+  });
+  it("splits a single line of plain numbers but not one number", () => {
+    expect(parseClipboardGrid("1.5,2.5,3")).toEqual([["1.5", "2.5", "3"]]);
+    expect(parseClipboardGrid("0,5")).toEqual([["0,5"]]);
+  });
+  it("reads a column of decimal-comma numbers", () => {
+    const block = parseClipboardGrid("1,5\n2,25\n3,0\n");
+    expect(block).toEqual([["1,5"], ["2,25"], ["3,0"]]);
+    expect(detectDecimalComma(block)).toBe(true);
+    expect(block.map((r) => parseCellNumber(r[0], { decimalComma: true }))).toEqual([1.5, 2.25, 3]);
+    expect(parseCellNumber("1.234,5", { decimalComma: true })).toBe(1234.5);
+    expect(parseCellNumber("0,5")).toBe(0.5);
+    expect(detectDecimalComma([["1,234"]])).toBe(false);
+  });
+  it("parses ordinary numbers and rejects text", () => {
+    expect(parseCellNumber(" 3.25 ")).toBe(3.25);
+    expect(parseCellNumber("1e-3")).toBe(0.001);
+    expect(parseCellNumber("")).toBeNull();
+    expect(parseCellNumber("abc")).toBeNull();
+    expect(parseCellNumber("1,2,3")).toBeNull();
+  });
+});
+
+describe("replicate count", () => {
+  it("lowering it removes exclusions and formulas of the removed subcolumns", () => {
+    const t = newTable("grouped", { replicates: 3 });
+    normalizeShape(t);
+    t.excluded = ["0:0:0", "0:2:1", "1:1:0", "-1:0:2"];
+    t.formulas = { "0:2:0": "=1+1", "0:0:2": "=2", "1:1:1": "=3" };
+    t.replicates = 1;
+    normalizeShape(t);
+    pruneSubcolumnKeys(t);
+    expect(t.excluded.sort()).toEqual(["-1:0:2", "0:0:0"]);
+    expect(t.formulas).toEqual({ "0:0:2": "=2" });
+    t.replicates = 3;
+    normalizeShape(t);
+    pruneSubcolumnKeys(t);
+    expect(t.excluded).not.toContain("0:2:1");
+    expect(t.formulas?.["0:2:0"]).toBeUndefined();
+  });
+});
+
+describe("series dialog", () => {
+  it("targets the formula key of the cell it writes", () => {
+    expect(seriesCellKey("x", 4)).toBe("-1:0:4");
+    expect(seriesCellKey("2:1", 0)).toBe("2:1:0");
+  });
+});
+
+describe("deleting the open sheet", () => {
+  const T = (id: string): Selection => ({ type: "table", id });
+  const G = (id: string): Selection => ({ type: "graph", id });
+  it("opens the next sheet, else the previous one", () => {
+    const before = [T("a"), T("b"), G("ga"), G("gb")];
+    expect(neighbourAfterDelete(before, T("a"), [T("b"), G("gb")])).toEqual(T("b"));
+    expect(neighbourAfterDelete(before, G("gb"), [T("a"), T("b"), G("ga")])).toEqual(G("ga"));
+    expect(neighbourAfterDelete(before, G("ga"), [T("a"), G("gb")])).toEqual(G("gb"));
+  });
+  it("returns null when nothing is left", () => {
+    expect(neighbourAfterDelete([T("a")], T("a"), [])).toBeNull();
+  });
+});
+
+describe("keyboard shortcuts", () => {
+  it("leaves menu-bar shortcuts to the native menu in the desktop app (so they run once)", () => {
+    for (const k of ["s", "S", "z", "o", "n", ","]) expect(menuOwnsShortcut(k, true)).toBe(true);
+    expect(menuOwnsShortcut("y", true)).toBe(false);
+    for (const k of ["s", "z", "o", "n"]) expect(menuOwnsShortcut(k, false)).toBe(false);
+  });
+});
+
+describe("React hook order", () => {
+  // A hook after an early `return` changes the number of hooks between renders and blanks the app
+  // (e.g. the analysis dialog when ⌘Z removes its table).
+  const sources = import.meta.glob(["../../components/*.tsx", "../../App.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+  it("found the component sources", () => {
+    expect(Object.keys(sources).length).toBeGreaterThan(10);
+  });
+  for (const [file, src] of Object.entries(sources)) {
+    it(`${file.split("/").pop()}: no hook after an early return`, () => {
+      const lines = src.split("\n");
+      const problems: string[] = [];
+      let inComponent = false;
+      let returned = -1;
+      lines.forEach((line, i) => {
+        if (/^(export )?function [A-Z]\w*\s*[(<]/.test(line)) {
+          inComponent = true;
+          returned = -1;
+          return;
+        }
+        if (/^}/.test(line)) {
+          inComponent = false;
+          return;
+        }
+        if (!inComponent) return;
+        if (/^ {2}if \(.*\) return\b/.test(line)) returned = i;
+        else if (returned >= 0 && /^ {2}(const|let|\[|React\.use|use)[^=]*=?\s*(React\.)?use[A-Z]\w*\(/.test(line)) problems.push(`line ${i + 1} after return on line ${returned + 1}`);
+      });
+      expect(problems).toEqual([]);
+    });
+  }
+  it("the check catches the original analysis-dialog pattern", () => {
+    const bad = ["export function X() {", "  const [a] = React.useState(1);", "  if (!a) return null;", '  const [q, setQ] = React.useState("");', "}"];
+    const hit = bad.slice(3).some((l) => /^ {2}(const|let|\[|React\.use|use)[^=]*=?\s*(React\.)?use[A-Z]\w*\(/.test(l));
+    expect(hit).toBe(true);
+  });
+});

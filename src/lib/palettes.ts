@@ -96,6 +96,16 @@ export function hsvToRgb(h: number, s: number, v: number): [number, number, numb
   return [(rgb[0] + m) * 255, (rgb[1] + m) * 255, (rgb[2] + m) * 255];
 }
 
+/** Number of colours in a palette before it repeats. */
+export function paletteSize(id: PaletteId): number {
+  return (PALETTES[id]?.colors ?? PALETTES.classic.colors).length;
+}
+
+/** How many times the palette has wrapped around by data set i (0 for the first round of colours). */
+export function paletteRound(id: PaletteId, i: number): number {
+  return Math.floor(Math.max(0, i) / paletteSize(id));
+}
+
 export function paletteColor(id: PaletteId, i: number): string {
   const c = PALETTES[id]?.colors ?? PALETTES.classic.colors;
   return c[((i % c.length) + c.length) % c.length];

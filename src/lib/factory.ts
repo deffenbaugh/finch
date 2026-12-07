@@ -80,11 +80,24 @@ export function defaultGraphKind(kind: TableKind): GraphKind {
 }
 
 /** Graph kinds that need raw values (not available for Mean / SD / N tables). */
-const RAW_ONLY: GraphKind[] = ["beforeAfter", "histogram", "qq", "roc", "box", "violin", "volcano"];
+const RAW_ONLY: GraphKind[] = ["beforeAfter", "histogram", "qq", "roc", "box", "violin", "volcano", "estimation", "blandAltman", "ecdf"];
 
 /** Graph kinds whose X axis shows groups (categories) rather than numbers. */
 export function hasCategoryAxis(kind: GraphKind): boolean {
-  return ["bar", "scatter", "box", "violin", "beforeAfter", "contingencyBar", "stacked", "stacked100", "heatmap", "corrmatrix", "nestedScatter", "superplot"].includes(kind);
+  return ["bar", "scatter", "box", "violin", "beforeAfter", "contingencyBar", "stacked", "stacked100", "heatmap", "corrmatrix", "nestedScatter", "superplot", "estimation", "floatingBar"].includes(kind);
+}
+
+/** Families of graph kinds whose formatting can be copied between each other without surprises. */
+function formatFamily(kind: GraphKind): string {
+  if (kind === "pie" || kind === "donut") return "pie";
+  if (kind === "heatmap" || kind === "corrmatrix") return "heat";
+  if (kind === "forest") return "forest";
+  return hasCategoryAxis(kind) ? "category" : "numeric";
+}
+
+/** True when one graph's formatting suits another graph of the given kind (same family of graph types). */
+export function formatCompatible(a: GraphKind, b: GraphKind): boolean {
+  return formatFamily(a) === formatFamily(b);
 }
 
 export function allowedGraphKinds(kind: TableKind, summaryMode = false): Array<{ id: GraphKind; label: string }> {
@@ -125,6 +138,8 @@ function graphKindsFor(kind: TableKind): Array<{ id: GraphKind; label: string }>
         { id: "violin", label: "Violin plot of each variable" },
         { id: "qq", label: "QQ plot (normality check)" },
         { id: "histogram", label: "Histogram" },
+        { id: "bubble", label: "Bubble plot (X, Y, size and color variables)" },
+        { id: "ecdf", label: "Cumulative distribution of each variable" },
       ];
     case "column":
       return [
@@ -138,6 +153,11 @@ function graphKindsFor(kind: TableKind): Array<{ id: GraphKind; label: string }>
         { id: "qq", label: "QQ plot (normality check)" },
         { id: "pie", label: "Pie chart (parts of whole)" },
         { id: "donut", label: "Donut chart (parts of whole)" },
+        { id: "estimation", label: "Estimation plot (A vs B, mean difference with 95% CI)" },
+        { id: "floatingBar", label: "Floating bars (min to max, or mean ± SD)" },
+        { id: "blandAltman", label: "Bland-Altman agreement (A and B paired by row)" },
+        { id: "ecdf", label: "Cumulative distribution (step plot)" },
+        { id: "forest", label: "Forest plot (mean and 95% CI of each data set, or analysis results)" },
       ];
     case "grouped":
       return [
@@ -149,6 +169,8 @@ function graphKindsFor(kind: TableKind): Array<{ id: GraphKind; label: string }>
         { id: "stacked100", label: "Stacked bars, 100% (fraction of total)" },
         { id: "heatmap", label: "Heat map (mean of each cell)" },
         { id: "volcano", label: "Volcano plot (A vs B at each row)" },
+        { id: "floatingBar", label: "Floating bars (min to max, or mean ± SD)" },
+        { id: "forest", label: "Forest plot (A = estimate, B = lower, C = upper limit per row)" },
       ];
   }
 }
@@ -168,6 +190,17 @@ export function kindAxisTitles(t: DataTable, kind: GraphKind): { x: string; y: s
       return { x: "100% - Specificity%", y: "Sensitivity%" };
     case "residuals":
       return { x: t.xTitle || "X", y: "Residual" };
+    case "blandAltman": {
+      const a = t.datasets[0]?.title || "A";
+      const b = t.datasets[1]?.title || "B";
+      return { x: `Mean of ${a} and ${b}`, y: `Difference (${b} - ${a})` };
+    }
+    case "ecdf":
+      return { x: "Value", y: "Cumulative percent" };
+    case "forest":
+      return { x: "Estimate (95% CI)", y: "" };
+    case "bubble":
+      return { x: t.datasets[0]?.title || "X", y: t.datasets[1]?.title || "Y" };
     case "heatmap":
     case "corrmatrix":
     case "pie":
@@ -182,16 +215,35 @@ export function defaultFormat(t: DataTable, kind: GraphKind): GraphFormat {
   return withGraphPrefs(automaticFormat(t, kind));
 }
 
+/**
+ * The preferences in one section that can safely be applied: plain values whose type matches the
+ * automatic value (a value whose automatic setting is unset or null may be any plain value).
+ */
+function prefsMatching<T extends object>(prefs: unknown, base: T | null): Partial<T> {
+  const out: Record<string, unknown> = {};
+  if (typeof prefs !== "object" || prefs === null || Array.isArray(prefs)) return out as Partial<T>;
+  for (const [k, v] of Object.entries(prefs as Record<string, unknown>)) {
+    if (v === null || v === undefined || typeof v === "object" || typeof v === "function" || (typeof v === "number" && !Number.isFinite(v))) continue;
+    const cur = base ? (base as Record<string, unknown>)[k] : undefined;
+    if (cur !== undefined && cur !== null && typeof cur !== typeof v) continue;
+    out[k] = v;
+  }
+  return out as Partial<T>;
+}
+
 /** Apply the user's Graph preferences on top of Finch's automatic formatting. */
 export function withGraphPrefs(f: GraphFormat): GraphFormat {
   const gp = getSettings().graph;
+  const fmt = prefsMatching(gp.format, f);
+  const bracket = prefsMatching(gp.bracket, f.bracketStyle);
+  const dataset = prefsMatching(gp.dataset, null);
   const out: GraphFormat = {
     ...f,
-    ...gp.format,
-    bracketStyle: { ...f.bracketStyle, ...gp.bracket },
-    xAxis: { ...f.xAxis, ...gp.axis },
-    yAxis: { ...f.yAxis, ...gp.axis },
-    ...(Object.keys(gp.dataset).length ? { datasetDefaults: { ...gp.dataset } } : {}),
+    ...fmt,
+    bracketStyle: { ...f.bracketStyle, ...bracket },
+    xAxis: { ...f.xAxis, ...prefsMatching(gp.axis, f.xAxis) },
+    yAxis: { ...f.yAxis, ...prefsMatching(gp.axis, f.yAxis) },
+    ...(Object.keys(dataset).length ? { datasetDefaults: { ...dataset } } : {}),
   };
   // survival as a fraction: the default 0–100 % axis becomes 0–1
   if (f.kmPercent && !out.kmPercent && !out.yAxis.auto && out.yAxis.max === 100 && /survival/i.test(out.yAxis.title)) {
@@ -203,19 +255,21 @@ export function withGraphPrefs(f: GraphFormat): GraphFormat {
 function automaticFormat(t: DataTable, kind: GraphKind): GraphFormat {
   const yTitle = t.kind === "survival" ? "Percent survival" : t.kind === "contingency" ? "Count" : "Response";
   const kt = kindAxisTitles(t, kind);
-  const square = kind === "corrmatrix" || kind === "qq" || kind === "volcano" || kind === "pie" || kind === "donut" || kind === "roc";
+  const square = kind === "corrmatrix" || kind === "qq" || kind === "volcano" || kind === "pie" || kind === "donut" || kind === "roc" || kind === "bubble" || kind === "blandAltman";
   return {
     ...formatDefaults(),
     ...(square ? { height: kind === "corrmatrix" ? Math.max(160, Math.min(420, 36 * t.datasets.length)) : 240 } : {}),
     ...(kind === "corrmatrix" ? { heatPalette: "blueRed" as const, heatShowValues: true, heatRange: [-1, 1] as [number, number] } : {}),
     ...(kind === "pie" || kind === "donut" || kind === "stacked" || kind === "stacked100" ? { barFill: "solid" as const } : {}),
+    ...(kind === "forest" ? { height: Math.max(100, Math.min(480, 22 * (t.kind === "grouped" && t.datasets.length >= 3 ? t.nRows : t.datasets.length) + 20)) } : {}),
     width: kind === "corrmatrix" ? Math.max(160, Math.min(420, 36 * t.datasets.length)) : square ? 240 : kind === "xy" || kind === "km" || kind === "histogram" ? 300 : kind === "heatmap" ? Math.max(120, 40 * t.datasets.length) : kind === "stacked" || kind === "stacked100" ? Math.max(140, Math.min(360, 55 * Math.max(2, t.nRows))) : Math.max(180, Math.min(420, 60 * Math.max(3, t.datasets.length) + (t.kind === "grouped" ? 80 * t.nRows : 0))),
     errorBar: getSettings().errorBar !== "auto" ? (getSettings().errorBar as GraphFormat["errorBar"]) : kind === "violin" ? "quartiles" : kind === "scatter" ? "sem" : "sd",
     centerLine: kind === "scatter" ? "mean" : "median",
-    showLegend: (t.kind !== "column" && t.kind !== "nested" && t.kind !== "multivar") || kind === "histogram" || kind === "qq" || kind === "pie" || kind === "donut",
+    showLegend: ((t.kind !== "column" && t.kind !== "nested" && t.kind !== "multivar") || kind === "histogram" || kind === "qq" || kind === "pie" || kind === "donut" || kind === "ecdf") && kind !== "bubble" && kind !== "forest" && kind !== "blandAltman" && kind !== "estimation",
     ...(kind === "pie" || kind === "donut" ? { legendPosition: "right" as const } : {}),
     xAxis: defaultAxis(kt ? kt.x : t.kind === "xy" || t.kind === "survival" ? t.xTitle : ""),
     yAxis: defaultAxis(kt ? kt.y : yTitle, t.kind === "survival" ? { auto: false, min: 0, max: 100, major: 25 } : kind === "stacked100" ? { auto: false, min: 0, max: 100, major: 25 } : {}),
+    y2Axis: defaultAxis(""),
   };
 }
 

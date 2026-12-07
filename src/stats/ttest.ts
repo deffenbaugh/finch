@@ -20,6 +20,19 @@ export interface TTestResult {
   nB: number;
   /** F test comparing variances (unpaired only). */
   fTest?: { f: number; dfn: number; dfd: number; p: number };
+  /** Set (and t, P, CI are NaN) when the test cannot be computed, e.g. zero variance. */
+  warning?: string;
+}
+
+export const CONSTANT_DATA_WARNING = "data are essentially constant";
+
+/**
+ * As R t.test: when the standard error is zero (to rounding) relative to the
+ * means, the data are essentially constant and no t test is possible. A
+ * difference in means with zero variance is not evidence of anything.
+ */
+function essentiallyConstant(se: number, ...means: number[]): boolean {
+  return se <= 10 * Number.EPSILON * Math.max(...means.map(Math.abs));
 }
 
 function pFromT(t: number, df: number, tails: Tails): number {
@@ -64,7 +77,8 @@ export function unpairedTTestSummary(
     const pooled = ((nA - 1) * vA + (nB - 1) * vB) / df;
     se = Math.sqrt(pooled * (1 / nA + 1 / nB));
   }
-  const t = diff / se;
+  const constant = essentiallyConstant(se, mA, mB);
+  const t = constant ? NaN : diff / se;
   const crit = tInv(1 - (1 - conf) / 2, df);
   return {
     test: opts.welch ? "Welch's t test" : "Unpaired t test",
@@ -75,12 +89,13 @@ export function unpairedTTestSummary(
     meanB: mB,
     difference: diff,
     seDifference: se,
-    ciLower: diff - crit * se,
-    ciUpper: diff + crit * se,
+    ciLower: constant ? NaN : diff - crit * se,
+    ciUpper: constant ? NaN : diff + crit * se,
     r2: (t * t) / (t * t + df),
     nA,
     nB,
     fTest: varianceFTest(vA, nA, vB, nB),
+    ...(constant ? { warning: CONSTANT_DATA_WARNING } : {}),
   };
 }
 
@@ -119,7 +134,8 @@ export function pairedTTest(
   const md = mean(d);
   const sdd = Math.sqrt(variance(d));
   const se = sdd / Math.sqrt(n);
-  const t = md / se;
+  const constant = essentiallyConstant(se, md);
+  const t = constant ? NaN : md / se;
   const df = n - 1;
   const crit = tInv(1 - (1 - conf) / 2, df);
 
@@ -134,8 +150,9 @@ export function pairedTTest(
     sxx += (A[i] - mA) ** 2;
     syy += (B[i] - mB) ** 2;
   }
-  const r = sxy / Math.sqrt(sxx * syy);
-  const tr = r * Math.sqrt((n - 2) / (1 - r * r));
+  const r0 = sxy / Math.sqrt(sxx * syy);
+  const r = r0 > 1 ? 1 : r0 < -1 ? -1 : r0;
+  const tr = r * r < 1 ? r * Math.sqrt((n - 2) / (1 - r * r)) : r * Infinity;
   const pr = tSf(tr, n - 2);
 
   return {
@@ -147,8 +164,8 @@ export function pairedTTest(
     meanB: mB,
     difference: md,
     seDifference: se,
-    ciLower: md - crit * se,
-    ciUpper: md + crit * se,
+    ciLower: constant ? NaN : md - crit * se,
+    ciUpper: constant ? NaN : md + crit * se,
     r2: (t * t) / (t * t + df),
     nA: n,
     nB: n,
@@ -156,6 +173,7 @@ export function pairedTTest(
     sdDiff: sdd,
     pairingR: r,
     pairingP: pr,
+    ...(constant ? { warning: CONSTANT_DATA_WARNING } : {}),
   };
 }
 
@@ -165,8 +183,19 @@ export function oneSampleTTest(x: ReadonlyArray<number | null>, mu = 0, tails: T
   const n = X.length;
   const m = mean(X);
   const se = Math.sqrt(variance(X) / n);
-  const t = (m - mu) / se;
+  const constant = essentiallyConstant(se, m);
+  const t = constant ? NaN : (m - mu) / se;
   const df = n - 1;
   const crit = tInv(0.975, df);
-  return { t, df, p: pFromT(t, df, tails), mean: m, difference: m - mu, ciLower: m - mu - crit * se, ciUpper: m - mu + crit * se };
+  const out: { t: number; df: number; p: number; mean: number; difference: number; ciLower: number; ciUpper: number; warning?: string } = {
+    t,
+    df,
+    p: pFromT(t, df, tails),
+    mean: m,
+    difference: m - mu,
+    ciLower: constant ? NaN : m - mu - crit * se,
+    ciUpper: constant ? NaN : m - mu + crit * se,
+  };
+  if (constant) out.warning = CONSTANT_DATA_WARNING;
+  return out;
 }

@@ -58,7 +58,25 @@ export type AnalysisType =
   | "freqdist"
   | "nested"
   | "cox"
-  | "roc";
+  | "roc"
+  // counts, diagnostics and survival (src/lib/analyses/categorical.tsx)
+  | "mcnemar"
+  | "binomial"
+  | "mantelhaenszel"
+  | "roccompare"
+  // group comparisons (src/lib/analyses/groups.tsx)
+  | "threeway"
+  | "rmtwowayboth"
+  | "equivalence"
+  | "ks2"
+  | "pcorrect"
+  // relationships, curves and multivariable models (src/lib/analyses/models.tsx)
+  | "deming"
+  | "blandaltman"
+  | "poisson"
+  | "pca"
+  | "partialcorr"
+  | "smoothing";
 
 export interface AnalysisSpec {
   id: string;
@@ -69,6 +87,10 @@ export interface AnalysisSpec {
 }
 
 export interface AnalysisOptions {
+  /** Confidence level for intervals, as a fraction (default 0.95). */
+  confidenceLevel?: number;
+  /** Significance threshold for "Significant?" columns and stars cut-off (default 0.05). */
+  alpha?: number;
   /** Data set indexes included in the analysis. */
   datasets?: number[];
   /** Multiple-variables table: outcome (Y) / time variable. */
@@ -79,13 +101,15 @@ export interface AnalysisOptions {
   eventVar?: number;
   a?: number;
   b?: number;
+  /** Set when one of the two compared data sets was deleted; cleared when the analysis is edited. */
+  deletedDataset?: string;
   paired?: boolean;
   welch?: boolean;
   tails?: "two" | "greater" | "less";
-  postHoc?: "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "holm" | "gameshowell" | "none";
+  postHoc?: "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "holm" | "gameshowell" | "dunnettt3" | "none";
   control?: number;
   compare?: "withinRows" | "withinColumns" | "columnMeans" | "rowMeans" | "allCells";
-  method?: "pearson" | "spearman";
+  method?: "pearson" | "spearman" | "kendall";
   model?: ModelId;
   interpolate?: boolean;
   unknowns?: string;
@@ -114,6 +138,91 @@ export interface AnalysisOptions {
   compareModel?: ModelId | "";
   compareParam?: string;
   shared?: string[];
+  // ---- counts, diagnostics and survival (src/lib/analyses/categorical.tsx)
+  /** 2×2 tables: position (0/1) of the reference group column, and of the event (outcome of interest) row. */
+  refGroup?: 0 | 1;
+  eventOutcome?: 0 | 1;
+  /** Contingency: also summarize the 2×2 table as a diagnostic test; prevalence (fraction) for predictive values. */
+  diagnostic?: boolean;
+  prevalence?: number | null;
+  /** Contingency: chi-square test for trend across ordered columns (2-row tables). */
+  trendTest?: boolean;
+  /** Confidence-interval method for proportions. */
+  ciMethod?: "clopper-pearson" | "wilson" | "wald";
+  /** Binomial test: hypothetical proportion. */
+  p0?: number;
+  /** Survival: weighting of the log-rank family, correction for pairwise tests, RMST horizon, number-at-risk times. */
+  survWeight?: "logrank" | "gehan-breslow" | "tarone-ware" | "peto-peto";
+  pairAdjust?: "holm" | "bonferroni" | "none";
+  rmstTau?: number | null;
+  riskTimes?: string;
+  /** ROC: partial area over this specificity range (%). */
+  paucLow?: number | null;
+  paucHigh?: number | null;
+  /** Comparing two ROC curves: different subjects (unpaired), with the status column of curve 2. */
+  rocUnpaired?: boolean;
+  eventVar2?: number;
+  // ---- group comparisons and describing data
+  /** Paired t test from summary data: mean and SD of the differences (B - A) and number of pairs. */
+  diffMean?: number;
+  diffSd?: number;
+  diffN?: number;
+  /** One-way ANOVA: test for linear trend across the columns (left to right). */
+  trend?: boolean;
+  /** One-way repeated measures: sphericity correction (auto = Geisser-Greenhouse when Mauchly's P < alpha). */
+  sphericity?: "none" | "gg" | "hf" | "auto";
+  /** Dunn's test after Kruskal-Wallis / Friedman: all pairs or each group vs. the control, and the correction. */
+  dunnCompare?: "all" | "control";
+  dunnCorrection?: "bonferroni" | "sidak" | "holm" | "holmSidak" | "none";
+  /** Equivalence test: margins for the difference B - A; non-inferiority uses only the lower margin. */
+  eqLower?: number;
+  eqUpper?: number;
+  eqKind?: "equivalence" | "noninferiority";
+  /** P value correction method (Correct a list of P values). */
+  pMethod?: "bonferroni" | "sidak" | "holm" | "holmSidak" | "hochberg" | "bh" | "by" | "bky";
+  /** Three-way ANOVA / two-way RM on both factors: factor names. */
+  factorNames?: string[];
+  // ---- relationships, curves and multivariable models (src/lib/analyses/models.tsx)
+  /** Nonlinear regression: how each point is weighted. */
+  weighting?: "none" | "1/Y^2" | "1/Y" | "1/X^2" | "1/SD^2" | "poisson";
+  /** Nonlinear regression: per-parameter constraint (fixed value, or lower/upper limits; null = no limit). */
+  constraints?: Record<string, { mode: "free" | "fixed" | "range"; value?: number | null; lower?: number | null; upper?: number | null }>;
+  /** Nonlinear regression: initial values by parameter name (others are estimated from the data). */
+  initialValues?: Record<string, number>;
+  /** Nonlinear regression: robust fit; ROUT outlier removal (Q in outlierQ); profile-likelihood CIs. */
+  robust?: boolean;
+  removeOutliers?: boolean;
+  profileCI?: boolean;
+  /** Nonlinear regression: fit the typed `equation` instead of `model`. */
+  useEquation?: boolean;
+  equation?: string;
+  /** Nonlinear regression (IC50 models): radioligand concentration and Kd for the Cheng-Prusoff Ki. */
+  radioligand?: number | null;
+  kd?: number | null;
+  /** Linear regression: force the line through the origin or through (fixedX, fixedY). */
+  lineThrough?: "none" | "origin" | "point";
+  fixedX?: number;
+  fixedY?: number;
+  /** Multiple linear regression: X variables treated as categorical, and pairwise interactions (data-set indexes). */
+  categorical?: number[];
+  interactions?: Array<[number, number]>;
+  /** Logistic regression: probability cutoff of the classification table. */
+  cutoff?: number;
+  /** Deming regression: ratio of the error variances (Y / X). */
+  errorRatio?: number;
+  /** Bland-Altman: compare as differences, ratios or % differences. */
+  baMode?: "difference" | "ratio" | "percent";
+  /** Poisson regression: exposure variable (its log is the offset), or null. */
+  offsetVar?: number | null;
+  /** PCA: standardise variables; number of random data sets for parallel analysis (0 = none). */
+  standardize?: boolean;
+  parallelIters?: number;
+  /** Smoothing: method and its setting (LOWESS span, spline df, moving-average window), then derivative / integral. */
+  smoothMethod?: "none" | "lowess" | "spline" | "movingAverage";
+  span?: number;
+  splineDf?: number;
+  window?: number;
+  calculus?: "none" | "derivative" | "second" | "integral";
 }
 
 export type GraphKind =
@@ -137,7 +246,14 @@ export type GraphKind =
   | "nestedScatter"
   | "superplot"
   | "roc"
-  | "residuals";
+  | "residuals"
+  // ---- added graph kinds (estimation plot, floating bars, bubble, Bland-Altman, cumulative distribution, forest)
+  | "estimation"
+  | "floatingBar"
+  | "bubble"
+  | "blandAltman"
+  | "ecdf"
+  | "forest";
 export type PaletteId =
   | "classic"
   | "colorblind"
@@ -159,11 +275,14 @@ export type PaletteId =
   | "neon";
 /** "quartiles" = median and quartile lines inside violins (treated as median ± IQR elsewhere). */
 export type ErrorBarMode = "sd" | "sem" | "ci" | "iqr" | "quartiles" | "range" | "none";
-export type AxisScale = "linear" | "log10" | "log2";
+/** "symlog" = symmetric log: log-like, but handles 0 and negative values (linear within ± the threshold). */
+export type AxisScale = "linear" | "log10" | "log2" | "symlog";
 export type SymbolShape = "circle" | "square" | "triangle" | "triangleDown" | "diamond" | "plus" | "cross" | "star" | "hexagon" | "none";
 export type LineDash = "solid" | "dash" | "longdash" | "dot" | "dashdot";
 export type FillPattern = "none" | "hatch" | "backhatch" | "crosshatch" | "horizontal" | "vertical" | "dots";
-export type NumberFormat = "auto" | "decimal" | "scientific" | "exponential" | "power10" | "si" | "percent";
+export type NumberFormat = "auto" | "decimal" | "scientific" | "exponential" | "power10" | "si" | "percent" | "date";
+/** How a date axis labels its ticks. */
+export type DateFormat = "auto" | "iso" | "dmy" | "mdy" | "dayMonth" | "monthYear" | "month" | "year" | "time" | "dateTime";
 
 export interface ReferenceLine {
   id: string;
@@ -222,6 +341,14 @@ export interface AxisFormat {
   breakTo: number;
   /** Fraction of the axis length given to the lower segment. */
   breakPosition: number;
+  // ---- optional (filled in by migrateGraph)
+  /** Symmetric log axis: the axis is linear between -constant and +constant (default 1). */
+  symlogConstant?: number;
+  /** Log axis: values ≤ 0 are left out ("omit", default) or drawn at the bottom of the axis ("clip"). */
+  logNonPositive?: "omit" | "clip";
+  /** Date axis (number format "date"): label style, and what the numbers count (spreadsheet serial days, or seconds since 1970). */
+  dateFormat?: DateFormat;
+  dateBase?: "spreadsheet" | "unix";
 }
 
 /** Per-data-set appearance overrides (anything unset falls back to graph defaults). */
@@ -263,6 +390,12 @@ export interface DatasetStyle {
   // center line (scatter dot plot)
   centerColor?: string;
   centerWidth?: number;
+  /** XY graphs: plot this data set against the right-hand Y axis. */
+  yAxisSide?: "left" | "right";
+  /** Fitted curves: shaded 95% prediction band (where the fit provides one). */
+  predShow?: boolean;
+  predColor?: string;
+  predOpacity?: number;
 }
 
 export interface BracketStyle {
@@ -376,6 +509,30 @@ export interface GraphFormat {
   heatRange?: [number, number];
   /** Default look for every data set (from Graph preferences); per-data-set overrides win. */
   datasetDefaults?: Partial<DatasetStyle>;
+  // ---- optional (filled in by migrateGraph)
+  /** Right-hand Y axis (XY graphs; used by data sets whose yAxisSide is "right"). */
+  y2Axis?: AxisFormat;
+  /** XY graphs: data set whose values are the ± X error of each row (null = no X error bars). */
+  xErrorDs?: number | null;
+  /** Floating bars: min to max, mean ± SD, or quartiles. */
+  floatMode?: "range" | "sd" | "iqr";
+  /** Bubble plot: variables (data set indexes) for X, Y, bubble size and (optional) color. */
+  bubbleX?: number;
+  bubbleY?: number;
+  bubbleSize?: number;
+  bubbleColor?: number | null;
+  /** Diameter (pt) of the largest bubble. */
+  bubbleMaxSize?: number;
+  /** Cumulative distribution: Y as fraction (0–1) or percent (0–100). */
+  ecdfScale?: "fraction" | "percent";
+  /** Forest plot: line of no effect (0 for differences, 1 for ratios) and the "estimate [CI]" column. */
+  forestNull?: number | null;
+  forestShowValues?: boolean;
+  /** Survival graphs: censored subjects shown as vertical ticks, the data set's symbol, or automatic (symbol unless it is "+"). */
+  kmCensorStyle?: "auto" | "tick" | "symbol";
+  /** Decimal places of heat-map cell labels and pie / donut labels (null = automatic). */
+  heatDecimals?: number | null;
+  pieDecimals?: number | null;
 }
 
 export interface Bracket {
@@ -403,12 +560,41 @@ export interface GraphSpec {
 
 export interface LayoutPanel {
   id: string;
+  /** The graph shown in the panel ("" for panels with other `content`). */
   graphId: string;
   x: number;
   y: number;
   w: number;
   h: number;
+  /** Page of the layout the panel is on (0 = first page; missing = 0). */
+  page?: number;
+  /** A panel that shows something other than a graph (data table, result table, text box, line or arrow). */
+  content?: LayoutContent;
 }
+
+/** Font settings of a table or text panel on a layout. */
+export interface LayoutFont {
+  fontSize: number;
+  fontFamily: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+export type LayoutContent =
+  | ({ kind: "table"; tableId: string } & LayoutFont)
+  | ({ kind: "results"; analysisId: string; /** Section index, or -1 / missing for all sections. */ section?: number } & LayoutFont)
+  | ({ kind: "text"; text: string; align: "start" | "middle" | "end"; box: boolean } & LayoutFont)
+  | {
+      kind: "shape";
+      shape: ShapeKind;
+      color: string;
+      width: number;
+      dash: LineDash;
+      fill: string;
+      /** Lines and arrows run from the bottom-left to the top-right corner of the panel instead of top-left to bottom-right. */
+      flip?: boolean;
+    };
 
 export interface LayoutSpec {
   id: string;
@@ -419,6 +605,8 @@ export interface LayoutSpec {
   showLabels: boolean;
   labelSize: number;
   labelFont: string;
+  /** Number of pages (missing = 1). Panels say which page they are on. */
+  pages?: number;
 }
 
 export interface InfoSheet {

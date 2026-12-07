@@ -1,8 +1,12 @@
 import { getSettings } from "./settings";
 import type { AxisFormat, BracketStyle, DatasetStyle, GraphFormat, GraphKind, GraphSpec, LineDash, SymbolShape } from "../types";
-import { darken, lighten, paletteColor } from "./palettes";
+import { darken, lighten, paletteColor, paletteRound } from "./palettes";
 
 export const SYMBOL_SHAPES: SymbolShape[] = ["circle", "square", "triangle", "diamond", "triangleDown", "hexagon", "star", "plus", "cross"];
+
+/** Line styles and fill patterns used after the palette's colours have all been used once. */
+const LINE_CYCLE: LineDash[] = ["solid", "dash", "dot", "dashdot", "longdash"];
+const PATTERN_CYCLE: Array<NonNullable<DatasetStyle["barPattern"]>> = ["hatch", "dots", "backhatch", "crosshatch", "horizontal", "vertical"];
 
 export const DASH_ARRAY: Record<LineDash, string | undefined> = {
   solid: undefined,
@@ -77,6 +81,31 @@ export function axisDefaults(title: string): AxisFormat {
   };
 }
 
+/** Optional axis settings added after the first file format (filled in by migrateGraph). */
+export const AXIS_EXTRA_DEFAULTS: Required<Pick<AxisFormat, "symlogConstant" | "logNonPositive" | "dateFormat" | "dateBase">> = {
+  symlogConstant: 1,
+  logNonPositive: "omit",
+  dateFormat: "auto",
+  dateBase: "spreadsheet",
+};
+
+/** Optional graph settings added after the first file format (filled in by migrateGraph). */
+export const FORMAT_EXTRA_DEFAULTS = {
+  xErrorDs: null,
+  floatMode: "range",
+  bubbleX: 0,
+  bubbleY: 1,
+  bubbleSize: 2,
+  bubbleColor: null,
+  bubbleMaxSize: 24,
+  ecdfScale: "percent",
+  forestNull: null,
+  forestShowValues: true,
+  kmCensorStyle: "auto",
+  heatDecimals: null,
+  pieDecimals: null,
+} satisfies Partial<GraphFormat>;
+
 export function formatDefaults(): Omit<GraphFormat, "xAxis" | "yAxis"> {
   const pref = getSettings();
   return {
@@ -127,8 +156,10 @@ export function migrateGraph(g: GraphSpec): GraphSpec {
     ...formatDefaults(),
     ...f,
     bracketStyle: { ...DEFAULT_BRACKET_STYLE, ...(f.bracketStyle ?? {}) },
-    xAxis: { ...axisDefaults(""), ...(f.xAxis ?? {}) },
-    yAxis: { ...axisDefaults(""), ...(f.yAxis ?? {}) },
+    ...Object.fromEntries(Object.entries(FORMAT_EXTRA_DEFAULTS).filter(([k]) => (f as Record<string, unknown>)[k] === undefined)),
+    xAxis: { ...axisDefaults(""), ...AXIS_EXTRA_DEFAULTS, ...(f.xAxis ?? {}) },
+    yAxis: { ...axisDefaults(""), ...AXIS_EXTRA_DEFAULTS, ...(f.yAxis ?? {}) },
+    y2Axis: { ...axisDefaults(""), ...AXIS_EXTRA_DEFAULTS, ...(f.y2Axis ?? {}) },
   } as GraphFormat;
   g.brackets ??= [];
   g.datasetStyles ??= {};
@@ -169,6 +200,11 @@ export interface ResolvedStyle {
   bandOpacity: number;
   centerColor: string;
   centerWidth: number;
+  /** XY graphs: drawn against the right-hand Y axis. */
+  rightAxis: boolean;
+  predShow: boolean;
+  predColor: string;
+  predOpacity: number;
 }
 
 export function resolveStyle(graph: GraphSpec, ds: number, grouped = false): ResolvedStyle {
@@ -177,16 +213,23 @@ export function resolveStyle(graph: GraphSpec, ds: number, grouped = false): Res
   const o: DatasetStyle = { ...(f.datasetDefaults ?? {}), ...(graph.datasetStyles?.[ds] ?? {}) };
   const color = o.color ?? paletteColor(f.palette, ds);
   const aw = Math.max(0.75, f.axisThickness);
-  const isBarLike = kind === "bar" || kind === "contingencyBar" || kind === "box" || kind === "violin" || kind === "stacked" || kind === "stacked100" || kind === "histogram" || kind === "pie" || kind === "donut" || kind === "heatmap";
+  const isBarLike = kind === "bar" || kind === "contingencyBar" || kind === "box" || kind === "violin" || kind === "stacked" || kind === "stacked100" || kind === "histogram" || kind === "pie" || kind === "donut" || kind === "heatmap" || kind === "floatingBar";
   const solid = f.barFill === "solid";
   const defaultBarFill = f.barFill === "solid" ? color : f.barFill === "light" ? lighten(color, 0.6) : "#ffffff";
-  const defaultShape: SymbolShape = kind === "km" ? "plus" : kind === "xy" || grouped ? SYMBOL_SHAPES[ds % SYMBOL_SHAPES.length] : "circle";
+  // Once the palette's colours run out, later data sets get a different symbol, line style and fill
+  // pattern, so data set 9 never looks exactly like data set 1. Symbol shapes cycle on a period (9)
+  // that differs from every palette's length, so colour + shape pairs stay unique for many data sets.
+  const round = paletteRound(f.palette, ds);
+  const defaultShape: SymbolShape =
+    kind === "km" ? (round ? SYMBOL_SHAPES[(round - 1) % SYMBOL_SHAPES.length] : "plus") : kind === "xy" || grouped ? SYMBOL_SHAPES[ds % SYMBOL_SHAPES.length] : round ? SYMBOL_SHAPES[round % SYMBOL_SHAPES.length] : "circle";
+  const defaultDash: LineDash = round ? LINE_CYCLE[round % LINE_CYCLE.length] : "solid";
+  const defaultPattern: NonNullable<DatasetStyle["barPattern"]> = round ? PATTERN_CYCLE[(round - 1) % PATTERN_CYCLE.length] : "none";
   const defaultSymbolFill = kind === "bar" && solid ? "#1b1b1b" : kind === "box" || kind === "violin" ? darken(color, 0.2) : color;
   const hollow = !!o.symbolHollow;
   return {
     color,
     legendLabel: o.legendLabel,
-    showSymbols: o.showSymbols ?? (isBarLike ? f.showPoints : true),
+    showSymbols: o.showSymbols ?? (isBarLike ? f.showPoints : kind === "ecdf" ? false : true),
     symbolShape: o.symbolShape ?? defaultShape,
     symbolSize: o.symbolSize ?? f.pointSize,
     symbolFill: hollow ? "none" : o.symbolFill ?? defaultSymbolFill,
@@ -196,15 +239,15 @@ export function resolveStyle(graph: GraphSpec, ds: number, grouped = false): Res
     barOpacity: o.barOpacity ?? 1,
     barBorderColor: o.barBorderColor ?? (solid ? darken(color, 0.35) : color),
     barBorderWidth: o.barBorderWidth ?? aw,
-    barPattern: o.barPattern ?? "none",
+    barPattern: o.barPattern ?? defaultPattern,
     errorColor: o.errorColor ?? (kind === "xy" ? color : solid || kind === "scatter" ? "#000000" : darken(color, 0.2)),
     errorWidth: o.errorWidth ?? aw,
     errorCapWidth: o.errorCapWidth ?? 8,
     errorDirection: o.errorDirection ?? "both",
-    lineShow: o.lineShow ?? (kind === "km" ? true : kind === "beforeAfter" ? f.pairedLines !== false : f.connectLine),
+    lineShow: o.lineShow ?? (kind === "km" || kind === "ecdf" ? true : kind === "beforeAfter" ? f.pairedLines !== false : f.connectLine),
     lineColor: o.lineColor ?? (kind === "beforeAfter" ? "#555555" : color),
-    lineWidth: o.lineWidth ?? (kind === "km" ? Math.max(1.2, f.axisThickness * 1.5) : kind === "beforeAfter" ? Math.max(0.6, f.axisThickness * 0.8) : Math.max(1, f.axisThickness * 1.2)),
-    lineDash: o.lineDash ?? "solid",
+    lineWidth: o.lineWidth ?? (kind === "km" || kind === "ecdf" ? Math.max(1.2, f.axisThickness * 1.5) : kind === "beforeAfter" ? Math.max(0.6, f.axisThickness * 0.8) : Math.max(1, f.axisThickness * 1.2)),
+    lineDash: o.lineDash ?? defaultDash,
     fitShow: o.fitShow ?? f.showFit,
     fitColor: o.fitColor ?? color,
     fitWidth: o.fitWidth ?? Math.max(1.2, f.axisThickness * 1.5),
@@ -214,5 +257,9 @@ export function resolveStyle(graph: GraphSpec, ds: number, grouped = false): Res
     bandOpacity: o.bandOpacity ?? 0.15,
     centerColor: o.centerColor ?? "#000000",
     centerWidth: o.centerWidth ?? Math.max(1, f.axisThickness * 1.4),
+    rightAxis: kind === "xy" && o.yAxisSide === "right",
+    predShow: o.predShow ?? false,
+    predColor: o.predColor ?? color,
+    predOpacity: o.predOpacity ?? 0.08,
   };
 }

@@ -6,6 +6,8 @@ import { MODELS, type ModelId } from "../stats/nonlinear";
 import { Check, Field, Modal, Select, TextInput } from "./common";
 import { defaultAnalysisName, saveAnalysis } from "../lib/actions";
 import { letter } from "../lib/factory";
+import { ContingencyOptions, RocOptions, SurvivalOptions } from "../lib/analyses/categorical";
+import { LinregOptions, MultivarModelOptions, NonlinFitOptions, nonlinModel } from "../lib/analyses/models";
 
 export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; preset?: AnalysisType; editId?: string }) {
   const project = useStore((s) => s.project);
@@ -16,11 +18,14 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
   const [type, setType] = React.useState<AnalysisType>(existing?.type ?? preset ?? available[0]?.type ?? "descriptive");
   const [opts, setOpts] = React.useState<AnalysisOptions>(() => existing?.options ?? (t ? analysisInfo(type).defaults(t) : {}));
   const [name, setName] = React.useState(existing?.name ?? "");
+  const [query, setQuery] = React.useState("");
+  // Every hook must run before this early return (the table can vanish on undo).
   if (!t) return null;
 
   const pick = (ty: AnalysisType) => {
     setType(ty);
-    setOpts(analysisInfo(ty).defaults(t));
+    // Keep the confidence level and significance threshold when switching analyses.
+    setOpts((o) => ({ ...analysisInfo(ty).defaults(t), ...(o.confidenceLevel != null ? { confidenceLevel: o.confidenceLevel } : {}), ...(o.alpha != null ? { alpha: o.alpha } : {}) }));
   };
   const set = (patch: Partial<AnalysisOptions>) => setOpts((o) => ({ ...o, ...patch }));
   const dsOptions = t.datasets.map((d, i) => ({ value: i, label: `${letter(i)}: ${d.title}` }));
@@ -29,7 +34,6 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
     on ? cur.add(i) : cur.delete(i);
     set({ datasets: [...cur].sort((a, b) => a - b) });
   };
-  const [query, setQuery] = React.useState("");
   const shown = available.filter((a) => !query.trim() || (a.label + " " + a.description).toLowerCase().includes(query.trim().toLowerCase()));
   const categories = Array.from(new Set(shown.map((a) => a.category))).sort((x, y) => CATEGORY_ORDER.indexOf(x) - CATEGORY_ORDER.indexOf(y));
   const tails = (
@@ -101,6 +105,7 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
               Each row is one observation; rows missing any chosen value are skipped. Code categories as numbers (e.g. sex: 0 = female, 1 = male).
               {type === "logistic" && " The Y column must contain only 0 and 1."}
             </div>
+            <MultivarModelOptions type={type} t={t} opts={opts} set={set} />
           </>
         );
       case "corrmatrix":
@@ -113,6 +118,7 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                 options={[
                   { value: "pearson", label: "Pearson (assume Gaussian)" },
                   { value: "spearman", label: "Spearman (nonparametric)" },
+                  { value: "kendall", label: "Kendall's tau (nonparametric, robust to ties)" },
                 ]}
               />
             </Field>
@@ -134,6 +140,20 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
               />
             </Field>
             {!opts.paired && <Check label="Welch's correction (do not assume equal SDs)" checked={!!opts.welch} onChange={(v) => set({ welch: v })} />}
+            {opts.paired && (t.entryMode === "meanSdN" || t.entryMode === "meanSemN") && (
+              <div className="mt-1 rounded border border-sp-border p-2">
+                <div className="mb-1 text-[11.5px] text-[#607d8b]">This table holds summary data, so enter the differences (B - A) directly:</div>
+                <Field label="Mean of the differences (B - A)">
+                  <NumInput value={opts.diffMean ?? null} onChange={(v) => set({ diffMean: v ?? undefined })} />
+                </Field>
+                <Field label="SD of the differences">
+                  <NumInput value={opts.diffSd ?? null} onChange={(v) => set({ diffSd: v ?? undefined })} />
+                </Field>
+                <Field label="Number of pairs">
+                  <NumInput value={opts.diffN ?? null} onChange={(v) => set({ diffN: v ?? undefined })} />
+                </Field>
+              </div>
+            )}
             {tails}
           </>
         );
@@ -161,7 +181,12 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                   { value: "sidak", label: "Šídák (all pairs)" },
                   { value: "bonferroni", label: "Bonferroni (all pairs)" },
                   { value: "holm", label: "Holm-Šídák (all pairs, more power)" },
-                  ...(type === "oneway" ? [{ value: "gameshowell" as const, label: "Games-Howell (unequal SDs)" }] : []),
+                  ...(type === "oneway"
+                    ? [
+                        { value: "gameshowell" as const, label: "Games-Howell (unequal SDs)" },
+                        { value: "dunnettt3" as const, label: "Dunnett's T3 (unequal SDs, small samples)" },
+                      ]
+                    : []),
                   { value: "fisher", label: "Fisher's LSD (no correction)" },
                   { value: "none", label: "No multiple comparisons" },
                 ]}
@@ -170,6 +195,22 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
             {opts.postHoc === "dunnett" && (
               <Field label="Control column">
                 <Select value={opts.control ?? 0} onChange={(v) => set({ control: v })} options={dsOptions} width={200} />
+              </Field>
+            )}
+            {type === "oneway" && <Check label="Test for linear trend across the columns (left to right)" checked={!!opts.trend} onChange={(v) => set({ trend: v })} />}
+            {type === "rmanova" && (
+              <Field label="Sphericity correction">
+                <Select
+                  value={opts.sphericity ?? "none"}
+                  onChange={(v) => set({ sphericity: v })}
+                  width={260}
+                  options={[
+                    { value: "none", label: "None (assume sphericity)" },
+                    { value: "gg", label: "Geisser-Greenhouse" },
+                    { value: "hf", label: "Huynh-Feldt" },
+                    { value: "auto", label: "Automatic (Geisser-Greenhouse if Mauchly's test is significant)" },
+                  ]}
+                />
               </Field>
             )}
           </>
@@ -215,16 +256,9 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
           </Field>
         );
       case "roc":
-        return (
-          <>
-            <Field label="Controls (normal)">
-              <Select value={opts.a ?? 0} onChange={(v) => set({ a: v })} options={dsOptions} width={200} />
-            </Field>
-            <Field label="Patients (abnormal)">
-              <Select value={opts.b ?? 1} onChange={(v) => set({ b: v })} options={dsOptions} width={200} />
-            </Field>
-          </>
-        );
+        return <RocOptions t={t} opts={opts} set={set} />;
+      case "survival":
+        return <SurvivalOptions t={t} opts={opts} set={set} />;
       case "normality":
         return (
           <>
@@ -345,9 +379,50 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
         );
       case "kruskal":
       case "friedman":
+        return (
+          <>
+            {datasetChecks}
+            <Field label="Dunn's test: compare">
+              <Select
+                value={opts.dunnCompare ?? "all"}
+                onChange={(v) => set({ dunnCompare: v })}
+                width={220}
+                options={[
+                  { value: "all", label: "Every pair of groups" },
+                  { value: "control", label: "Each group with a control" },
+                ]}
+              />
+            </Field>
+            {opts.dunnCompare === "control" && (
+              <Field label="Control column">
+                <Select value={opts.control ?? 0} onChange={(v) => set({ control: v })} options={dsOptions} width={200} />
+              </Field>
+            )}
+            <Field label="Correction for multiple comparisons">
+              <Select
+                value={opts.dunnCorrection ?? "bonferroni"}
+                onChange={(v) => set({ dunnCorrection: v })}
+                width={220}
+                options={[
+                  { value: "bonferroni", label: "Bonferroni" },
+                  { value: "sidak", label: "Šídák" },
+                  { value: "holm", label: "Holm" },
+                  { value: "holmSidak", label: "Holm-Šídák" },
+                  { value: "none", label: "None (uncorrected)" },
+                ]}
+              />
+            </Field>
+          </>
+        );
       case "descriptive":
-      case "linreg":
         return datasetChecks;
+      case "linreg":
+        return (
+          <>
+            {datasetChecks}
+            <LinregOptions t={t} opts={opts} set={set} />
+          </>
+        );
       case "twoway":
         return (
           <>
@@ -392,6 +467,7 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                 options={[
                   { value: "pearson", label: "Pearson (assume Gaussian)" },
                   { value: "spearman", label: "Spearman (nonparametric)" },
+                  { value: "kendall", label: "Kendall's tau (nonparametric, robust to ties)" },
                 ]}
               />
             </Field>
@@ -400,6 +476,13 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
         );
       case "nonlin": {
         const groupsM = Array.from(new Set(Object.values(MODELS).map((m) => m.group)));
+        const mParams = (() => {
+          try {
+            return nonlinModel(opts).model.params;
+          } catch {
+            return [];
+          }
+        })();
         return (
           <>
             <div className="mb-1 text-[12px] font-semibold text-[#23405f]">Choose an equation</div>
@@ -410,14 +493,14 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                   {Object.values(MODELS)
                     .filter((m) => m.group === g)
                     .map((m) => (
-                      <button key={m.id} className={`block w-full px-4 py-1 text-left text-[12px] ${opts.model === m.id ? "bg-sp-select font-medium" : "hover:bg-[#f0f4f9]"}`} onClick={() => set({ model: m.id as ModelId, shared: [], compareParam: "" })}>
+                      <button key={m.id} className={`block w-full px-4 py-1 text-left text-[12px] ${opts.model === m.id && !opts.useEquation ? "bg-sp-select font-medium" : "hover:bg-[#f0f4f9]"}`} onClick={() => set({ model: m.id as ModelId, shared: [], compareParam: "", useEquation: false, constraints: undefined, initialValues: undefined })}>
                         {m.name}
                       </button>
                     ))}
                 </div>
               ))}
             </div>
-            <div className="mt-1 font-mono text-[11px] text-[#607d8b]">{MODELS[opts.model ?? "log_agonist_4pl"].equation}</div>
+            <div className="mt-1 font-mono text-[11px] text-[#607d8b]">{opts.useEquation ? "Your own equation (below)" : MODELS[opts.model ?? "log_agonist_4pl"].equation}</div>
             {datasetChecks}
             <div className="mt-3 rounded border border-sp-border bg-[#f8fafc] p-2">
               <div className="mb-1 text-[12px] font-semibold text-[#23405f]">Compare &amp; share</div>
@@ -426,7 +509,7 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                   value={opts.compareParam ?? ""}
                   onChange={(v) => set({ compareParam: v })}
                   width={200}
-                  options={[{ value: "", label: "No comparison" }, ...MODELS[opts.model ?? "log_agonist_4pl"].params.map((p) => ({ value: p, label: p }))]}
+                  options={[{ value: "", label: "No comparison" }, ...mParams.map((p) => ({ value: p, label: p }))]}
                 />
               </Field>
               <Field label="Compare with another model">
@@ -434,16 +517,17 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                   value={opts.compareModel ?? ""}
                   onChange={(v) => set({ compareModel: v as ModelId | "" })}
                   width={300}
-                  options={[{ value: "", label: "No model comparison" }, ...Object.values(MODELS).filter((m) => m.id !== (opts.model ?? "log_agonist_4pl")).map((m) => ({ value: m.id, label: m.name }))]}
+                  options={[{ value: "", label: "No model comparison" }, ...Object.values(MODELS).filter((m) => opts.useEquation || m.id !== (opts.model ?? "log_agonist_4pl")).map((m) => ({ value: m.id, label: m.name }))]}
                 />
               </Field>
               <div className="mt-1 text-[12px]">Share parameters between data sets (global fit):</div>
               <div className="flex flex-wrap gap-x-3">
-                {MODELS[opts.model ?? "log_agonist_4pl"].params.map((p) => (
+                {mParams.map((p) => (
                   <Check key={p} label={p} checked={(opts.shared ?? []).includes(p)} onChange={(v) => set({ shared: v ? [...(opts.shared ?? []), p] : (opts.shared ?? []).filter((x) => x !== p) })} />
                 ))}
               </div>
             </div>
+            <NonlinFitOptions t={t} opts={opts} set={set} />
             <Check label="Interpolate unknowns from standard curve" checked={!!opts.interpolate} onChange={(v) => set({ interpolate: v })} />
             {opts.interpolate && (
               <Field label="Unknown Y values (comma separated)">
@@ -454,27 +538,23 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
         );
       }
       case "contingency":
-        return (
-          <Field label="Test">
-            <Select
-              value={opts.test ?? "fisher"}
-              onChange={(v) => set({ test: v })}
-              width={260}
-              options={[
-                { value: "fisher", label: "Fisher's exact test (2×2)" },
-                { value: "chi2", label: "Chi-square" },
-                { value: "chi2yates", label: "Chi-square with Yates' correction" },
-              ]}
-            />
-          </Field>
-        );
-      default:
-        return <div className="text-[12px] text-[#607d8b]">No options required.</div>;
+        return <ContingencyOptions t={t} opts={opts} set={set} />;
+      default: {
+        const info = analysisInfo(type);
+        if (info?.Options)
+          return (
+            <>
+              <info.Options t={t} opts={opts} set={set} />
+              {info.usesDatasetList && datasetChecks}
+            </>
+          );
+        return info?.usesDatasetList ? datasetChecks : <div className="text-[12px] text-[#607d8b]">No options required.</div>;
+      }
     }
   })();
 
   const ok = () => {
-    saveAnalysis({ id: existing?.id, tableId: t.id, type, options: opts, name: name.trim() || (existing && existing.type === type ? existing.name : defaultAnalysisName(type, t)) });
+    saveAnalysis({ id: existing?.id, tableId: t.id, type, options: { ...opts, deletedDataset: undefined }, name: name.trim() || (existing && existing.type === type ? existing.name : defaultAnalysisName(type, t)) });
     close();
   };
 
@@ -520,6 +600,7 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
             Analyze data table: <b>{t.name}</b>
           </div>
           {params}
+          <ConfidenceFields opts={opts} set={set} />
           <div className="mt-4 border-t border-sp-border pt-3">
             <Field label="Results sheet name">
               <TextInput value={name} onChange={setName} placeholder={defaultAnalysisName(type, t)} width={300} />
@@ -528,6 +609,46 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Global confidence level and significance threshold, shown for every analysis. */
+function ConfidenceFields({ opts, set }: { opts: AnalysisOptions; set: (patch: Partial<AnalysisOptions>) => void }) {
+  const level = opts.confidenceLevel ?? 0.95;
+  const alpha = opts.alpha ?? 0.05;
+  const presets = [0.9, 0.95, 0.99];
+  const isPreset = presets.some((p) => Math.abs(p - level) < 1e-9);
+  const [custom, setCustom] = React.useState(!isPreset);
+  return (
+    <div className="mt-3 rounded border border-sp-border bg-[#f8fafc] p-2">
+      <div className="mb-1 text-[12px] font-semibold text-[#23405f]">Confidence and significance</div>
+      <Field label="Confidence level for intervals">
+        <Select
+          value={custom ? "custom" : String(level)}
+          onChange={(v) => {
+            if (v === "custom") setCustom(true);
+            else {
+              setCustom(false);
+              set({ confidenceLevel: Number(v) });
+            }
+          }}
+          options={[
+            { value: "0.9", label: "90%" },
+            { value: "0.95", label: "95%" },
+            { value: "0.99", label: "99%" },
+            { value: "custom", label: "Other…" },
+          ]}
+        />
+      </Field>
+      {custom && (
+        <Field label="Confidence level (%)">
+          <NumInput value={Math.round(level * 10000) / 100} onChange={(v) => v != null && v > 0 && v < 100 && set({ confidenceLevel: v / 100 })} />
+        </Field>
+      )}
+      <Field label="Significance threshold (alpha)">
+        <NumInput value={alpha} onChange={(v) => v != null && v > 0 && v < 1 && set({ alpha: v })} />
+      </Field>
+    </div>
   );
 }
 

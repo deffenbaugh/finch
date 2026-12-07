@@ -10,6 +10,8 @@
  *  - Acklam's inverse normal with one Halley refinement step
  *  - Studentized range & Dunnett distributions by direct numerical
  *    integration (adaptive Gauss–Kronrod 7/15).
+ *
+ * A NaN argument always gives NaN (never a valid-looking probability).
  */
 
 const LANCZOS = [
@@ -40,6 +42,7 @@ const FPMIN = 1e-300;
 
 /** Regularized lower incomplete gamma P(a, x). */
 export function gammaP(a: number, x: number): number {
+  if (Number.isNaN(a) || Number.isNaN(x)) return NaN;
   if (x <= 0) return 0;
   if (!isFinite(x)) return 1;
   if (x < a + 1) return gammaSeries(a, x);
@@ -48,6 +51,7 @@ export function gammaP(a: number, x: number): number {
 
 /** Regularized upper incomplete gamma Q(a, x) = 1 - P(a, x). */
 export function gammaQ(a: number, x: number): number {
+  if (Number.isNaN(a) || Number.isNaN(x)) return NaN;
   if (x <= 0) return 1;
   if (!isFinite(x)) return 0;
   if (x < a + 1) return 1 - gammaSeries(a, x);
@@ -89,6 +93,7 @@ function gammaCF(a: number, x: number): number {
 
 /** Regularized incomplete beta I_x(a, b). */
 export function betaInc(x: number, a: number, b: number): number {
+  if (Number.isNaN(x) || Number.isNaN(a) || Number.isNaN(b)) return NaN;
   if (x <= 0) return 0;
   if (x >= 1) return 1;
   const lbt = a * Math.log(x) + b * Math.log(1 - x) - logBeta(a, b);
@@ -133,6 +138,7 @@ function betaCF(x: number, a: number, b: number): number {
 
 /** Complementary error function. */
 export function erfc(x: number): number {
+  if (Number.isNaN(x)) return NaN;
   if (x >= 0) return gammaQ(0.5, x * x);
   return 1 + gammaP(0.5, x * x);
 }
@@ -160,6 +166,7 @@ export function normSf(z: number): number {
 
 /** Inverse standard normal CDF (Acklam + Halley refinement). */
 export function normInv(p: number): number {
+  if (Number.isNaN(p)) return NaN;
   if (p <= 0) return -Infinity;
   if (p >= 1) return Infinity;
   const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];
@@ -192,7 +199,9 @@ export function normInv(p: number): number {
 
 /** CDF of Student's t with df degrees of freedom. */
 export function tCdf(t: number, df: number): number {
+  if (Number.isNaN(t) || Number.isNaN(df) || !(df > 0)) return NaN;
   if (!isFinite(df)) return normCdf(t);
+  if (!isFinite(t)) return t > 0 ? 1 : 0;
   const x = df / (df + t * t);
   const tail = 0.5 * betaInc(x, df / 2, 0.5);
   return t > 0 ? 1 - tail : tail;
@@ -209,12 +218,14 @@ export function tTwoTailed(t: number, df: number): number {
 
 /** Upper-tail probability P(T > t). */
 export function tSf(t: number, df: number): number {
+  if (Number.isNaN(t)) return NaN;
   if (t >= 0) return 0.5 * tTwoTailed(t, df);
   return 1 - 0.5 * tTwoTailed(t, df);
 }
 
 /** Inverse CDF of Student's t. */
 export function tInv(p: number, df: number): number {
+  if (Number.isNaN(p) || Number.isNaN(df) || !(df > 0)) return NaN;
   if (p <= 0) return -Infinity;
   if (p >= 1) return Infinity;
   if (p === 0.5) return 0;
@@ -227,17 +238,24 @@ export function tInv(p: number, df: number): number {
   const g1 = (z ** 3 + z) / 4;
   const g2 = (5 * z ** 5 + 16 * z ** 3 + 3 * z) / 96;
   let t = z + g1 / df + g2 / (df * df);
-  // Bracket and refine with Newton + bisection safeguard
-  let lo = -1e6;
+  // Bracket (expanding as far as needed: with df < 1 the quantiles can be
+  // astronomically large) and refine with Newton + bisection safeguard.
+  let lo = -1;
   let hi = 0;
-  for (let i = 0; i < 200; i++) {
+  while (lo > -1e300 && tCdf(lo, df) > q) {
+    hi = lo;
+    lo *= 10;
+  }
+  if (!(t > lo && t < hi)) t = hi < 0 ? -Math.sqrt(lo * hi) : lo / 2;
+  for (let i = 0; i < 400; i++) {
     const f = tCdf(t, df) - q;
     if (Math.abs(f) < 1e-15 * Math.max(q, 1e-300)) break;
     if (f > 0) hi = t;
     else lo = t;
     const dens = Math.exp(logGamma((df + 1) / 2) - logGamma(df / 2) - 0.5 * Math.log(df * Math.PI) - ((df + 1) / 2) * Math.log(1 + (t * t) / df));
     let tn = t - f / dens;
-    if (!(tn > lo && tn < hi) || !isFinite(tn)) tn = (lo + hi) / 2;
+    // bisect geometrically while the bracket spans orders of magnitude
+    if (!(tn > lo && tn < hi) || !isFinite(tn)) tn = hi < 0 && lo / hi > 4 ? -Math.sqrt(lo * hi) : (lo + hi) / 2;
     if (Math.abs(tn - t) < 1e-14 * Math.max(1, Math.abs(t))) {
       t = tn;
       break;
@@ -264,6 +282,7 @@ export function fCdf(f: number, df1: number, df2: number): number {
 /** Upper tail P(X² > x) for chi-square with k degrees of freedom. */
 export function chi2Sf(x: number, k: number): number {
   if (Number.isNaN(x) || !(k > 0)) return NaN;
+  if (!isFinite(x)) return 0;
   if (x <= 0) return 1;
   return gammaQ(k / 2, x / 2);
 }
@@ -372,16 +391,24 @@ const Z_PHI = Float64Array.from(Z_NODES.x, (z) => normPdf(z));
 const Z_CDF = Float64Array.from(Z_NODES.x, (z) => normCdf(z));
 
 /** Integrate g(s) against the density of s = sqrt(χ²_ν/ν) with composite Gauss–Legendre. */
-function integrateOverS(nu: number, g: (s: number) => number): number {
+function integrateOverS(nu: number, g: (s: number) => number, scale = 0): number {
   if (!isFinite(nu) || nu > 1e5) return g(1);
   const spread = 9 / Math.sqrt(nu);
   const lo = Math.max(0, 1 - spread);
   const hi = 1 + spread + (nu < 5 ? 4 : 0);
   const mode = Math.sqrt(Math.max(nu - 1, 0) / nu);
-  const segs: Array<[number, number]> = mode > lo && mode < hi ? [[lo, mode], [mode, hi]] : [[lo, hi]];
+  // Breakpoints: the mode of the density, and (for few df, where the density
+  // does not vanish near s = 0) the region s ≈ 1/scale where g(s) changes
+  // fastest when the statistic is large.
+  const pts = [lo, hi];
+  if (mode > lo && mode < hi) pts.push(mode);
+  if (nu < 10 && scale > 0) for (const c of [0.25, 0.5, 1, 2, 4, 8, 16]) if (c / scale > lo && c / scale < hi) pts.push(c / scale);
+  pts.sort((a, b) => a - b);
+  const segs: Array<[number, number]> = [];
+  for (let i = 1; i < pts.length; i++) if (pts[i] > pts[i - 1]) segs.push([pts[i - 1], pts[i]]);
   let total = 0;
   for (const [a, b] of segs) {
-    const { x, w } = glNodes(a, b, 6);
+    const { x, w } = glNodes(a, b, Math.max(2, Math.round(12 / segs.length)));
     for (let i = 0; i < x.length; i++) {
       const ld = logChiScaledDensity(x[i], nu);
       if (ld < -745) continue;
@@ -407,20 +434,26 @@ function rangeCdfNormal(w: number, k: number): number {
 
 /** CDF of the studentized range distribution P(Q ≤ q; k, ν). */
 export function ptukey(q: number, k: number, df: number): number {
+  if (Number.isNaN(q) || Number.isNaN(k) || Number.isNaN(df)) return NaN;
   if (q <= 0) return 0;
-  const v = integrateOverS(df, (s) => rangeCdfNormal(q * s, k));
+  if (!isFinite(q)) return 1;
+  const v = integrateOverS(df, (s) => rangeCdfNormal(q * s, k), q);
   return Math.min(1, Math.max(0, v));
 }
 
 /** Upper tail p-value for the studentized range statistic. */
 export function tukeyPValue(q: number, k: number, df: number): number {
+  if (Number.isNaN(q)) return NaN;
   return Math.min(1, Math.max(0, 1 - ptukey(q, k, df)));
 }
 
 /** Solve cdf(x) = p for a monotone CDF by safeguarded secant iteration. */
 function invertCdf(cdf: (x: number) => number, p: number, x0: number, x1: number): number {
+  if (Number.isNaN(p)) return NaN;
+  if (p <= 0) return 0;
+  if (p >= 1) return Infinity;
   let lo = 0;
-  let hi = 200;
+  let hi = Infinity;
   let a = x0;
   let fa = cdf(a) - p;
   let b = x1;
@@ -431,7 +464,7 @@ function invertCdf(cdf: (x: number) => number, p: number, x0: number, x1: number
     if (fb < 0) lo = Math.max(lo, b);
     else hi = Math.min(hi, b);
     let c = fb !== fa ? b - (fb * (b - a)) / (fb - fa) : 0.5 * (lo + hi);
-    if (!(c > lo && c < hi) || !isFinite(c)) c = 0.5 * (lo + hi);
+    if (!(c > lo && c < hi) || !isFinite(c)) c = isFinite(hi) ? 0.5 * (lo + hi) : 2 * Math.max(lo, a, b, 1);
     a = b;
     fa = fb;
     b = c;
@@ -456,7 +489,9 @@ export function qtukey(p: number, k: number, df: number): number {
  * two-dimensional integral.
  */
 export function pdunnett(c: number, lambdas: number[], df: number): number {
+  if (Number.isNaN(c) || Number.isNaN(df)) return NaN;
   if (c <= 0) return 0;
+  if (!isFinite(c)) return 1;
   const sds = lambdas.map((l) => Math.sqrt(1 - l * l));
   const inner = (cs: number) => {
     let v = 0;
@@ -472,14 +507,49 @@ export function pdunnett(c: number, lambdas: number[], df: number): number {
     }
     return v;
   };
-  const v = integrateOverS(df, (s) => inner(c * s));
+  const v = integrateOverS(df, (s) => inner(c * s), c);
   return Math.min(1, Math.max(0, v));
 }
 
 export function dunnettPValue(t: number, lambdas: number[], df: number): number {
+  if (Number.isNaN(t)) return NaN;
   return Math.min(1, Math.max(0, 1 - pdunnett(Math.abs(t), lambdas, df)));
 }
 
 export function qdunnett(p: number, lambdas: number[], df: number): number {
   return invertCdf((c) => pdunnett(c, lambdas, df), p, 2, 2.5);
+}
+
+// ---------------------------------------------------------------- Binomial and beta quantile
+
+/** Binomial probability P(X = k) for X ~ Binomial(n, p) (as R dbinom). */
+export function binomPmf(k: number, n: number, p: number): number {
+  if (k < 0 || k > n || !Number.isInteger(k)) return 0;
+  if (p <= 0) return k === 0 ? 1 : 0;
+  if (p >= 1) return k === n ? 1 : 0;
+  return Math.exp(logGamma(n + 1) - logGamma(k + 1) - logGamma(n - k + 1) + k * Math.log(p) + (n - k) * Math.log1p(-p));
+}
+
+/** Binomial lower tail P(X ≤ k) (as R pbinom). */
+export function binomCdf(k: number, n: number, p: number): number {
+  k = Math.floor(k);
+  if (k < 0) return 0;
+  if (k >= n) return 1;
+  return betaInc(1 - p, n - k, k + 1);
+}
+
+/** Quantile of the beta distribution (as R qbeta), by bisection on betaInc. */
+export function betaInv(prob: number, a: number, b: number): number {
+  if (Number.isNaN(prob) || Number.isNaN(a) || Number.isNaN(b)) return NaN;
+  if (prob <= 0) return 0;
+  if (prob >= 1) return 1;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2;
+    if (mid === lo || mid === hi) break;
+    if (betaInc(mid, a, b) < prob) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
 }

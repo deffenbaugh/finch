@@ -289,6 +289,12 @@ export interface TwoWayAnovaResult {
   dfResidual: number;
   comparisons: Comparison[];
   balanced: boolean;
+  /**
+   * True when the additive model (no interaction) was fit, because there is
+   * no replication (one value per cell) or opts.additive was set. The
+   * interaction row then has no F or P value and is left out of `table`.
+   */
+  additive?: boolean;
 }
 
 /**
@@ -305,6 +311,8 @@ export function twoWayAnova(
     postHoc?: PostHoc;
     compare?: "withinRows" | "withinColumns" | "columnMeans" | "rowMeans" | "allCells";
     alpha?: number;
+    /** Fit the additive model (no interaction), as R aov(y ~ R + C). Automatic when there is no replication. */
+    additive?: boolean;
   } = {},
 ): TwoWayAnovaResult {
   const R = data.length;
@@ -353,10 +361,14 @@ export function twoWayAnova(
       for (const t of terms) row.push(...(t === "row" ? rowCols(i) : t === "col" ? colCols(i) : intCols(i)));
       return row;
     });
-  const full = leastSquares(build(["row", "col", "int"]), ys);
-  const noRow = leastSquares(build(["col", "int"]), ys);
-  const noCol = leastSquares(build(["row", "int"]), ys);
+  const saturated = leastSquares(build(["row", "col", "int"]), ys);
   const noInt = leastSquares(build(["row", "col"]), ys);
+  // No replication (one value per cell): the full model has no residual df,
+  // so fit the additive model y ~ Row + Column instead (as R aov(y ~ R + C)).
+  const additive = !!opts.additive || N - saturated.rank === 0;
+  const full = additive ? noInt : saturated;
+  const noRow = leastSquares(build(additive ? ["col"] : ["col", "int"]), ys);
+  const noCol = leastSquares(build(additive ? ["row"] : ["row", "int"]), ys);
   const ssRes = full.rss;
   // degrees of freedom from model ranks (correct even when some levels are confounded)
   const dfRes = N - full.rank;
@@ -368,7 +380,9 @@ export function twoWayAnova(
     const f = ms / mse;
     return { source, ss, df, ms, f, p: fSf(f, df, dfRes), percentVariation: (100 * ss) / sst };
   };
-  const interaction = mkRow("Interaction", Math.max(0, noInt.rss - ssRes), full.rank - noInt.rank);
+  const interaction: AnovaRow = additive
+    ? { source: "Interaction", ss: NaN, df: 0, ms: NaN }
+    : mkRow("Interaction", Math.max(0, noInt.rss - ssRes), full.rank - noInt.rank);
   const rowFactor = mkRow("Row Factor", Math.max(0, noRow.rss - ssRes), full.rank - noRow.rank);
   const columnFactor = mkRow("Column Factor", Math.max(0, noCol.rss - ssRes), full.rank - noCol.rank);
   const residual: AnovaRow = { source: "Residual", ss: ssRes, df: dfRes, ms: mse };
@@ -480,7 +494,7 @@ export function twoWayAnova(
   }
 
   return {
-    table: [interaction, rowFactor, columnFactor, residual],
+    table: additive ? [rowFactor, columnFactor, residual] : [interaction, rowFactor, columnFactor, residual],
     interaction,
     rowFactor,
     columnFactor,
@@ -492,6 +506,7 @@ export function twoWayAnova(
     dfResidual: dfRes,
     comparisons,
     balanced,
+    ...(additive ? { additive: true } : {}),
   };
 }
 
@@ -505,14 +520,23 @@ export function repeatedMeasuresAnova(columns: ReadonlyArray<ReadonlyArray<numbe
     if (r.every((v) => v != null && Number.isFinite(v))) rows.push(r as number[]);
   }
   const n = rows.length;
-  const all = rows.flat();
+  // Work on values shifted by a data value (improves precision when the
+  // values are large relative to their spread)
+  const shift = n > 0 ? rows[0][0] : 0;
+  const Y = rows.map((r) => r.map((v) => v - shift));
+  const all = Y.flat();
   const grand = mean(all);
-  const colMeans = Array.from({ length: k }, (_, j) => mean(rows.map((r) => r[j])));
-  const rowMeans = rows.map((r) => mean(r));
-  const ssTreat = n * sum(colMeans.map((m) => (m - grand) ** 2));
+  const colMeansY = Array.from({ length: k }, (_, j) => mean(Y.map((r) => r[j])));
+  const colMeans = colMeansY.map((m) => m + shift);
+  const rowMeans = Y.map((r) => mean(r));
+  const ssTreat = n * sum(colMeansY.map((m) => (m - grand) ** 2));
   const ssSubj = k * sum(rowMeans.map((m) => (m - grand) ** 2));
   const ssTot = sum(all.map((v) => (v - grand) ** 2));
-  const ssRes = ssTot - ssTreat - ssSubj;
+  // Residuals computed directly (y − subject mean − treatment mean + grand
+  // mean); SS_total − SS_treatment − SS_subjects cancels catastrophically
+  // when subjects differ a lot relative to the residual variation.
+  let ssRes = 0;
+  for (let i = 0; i < n; i++) for (let j = 0; j < k; j++) ssRes += (Y[i][j] - rowMeans[i] - colMeansY[j] + grand) ** 2;
   const dfT = k - 1;
   const dfS = n - 1;
   const dfR = dfT * dfS;

@@ -1,9 +1,11 @@
 /** Regression tests for data-table bugs found in the December 2026 review. */
 import { describe, it, expect } from "vitest";
 import { rewriteFormulaRefs, recalcTable } from "../../lib/formulas";
-import { parseDelimited, parseProject } from "../../lib/io";
+import { NEWER_FILE_WARNING, parseDelimited, parseProject, parseProjectWithWarnings } from "../../lib/io";
 import { newTable } from "../../lib/factory";
-import { remapTableReferences } from "../../lib/actions";
+import { DELETED_DATASET_NOTE, remapTableReferences, type AnalysisOptionsWithNote } from "../../lib/actions";
+import { normalizeShape, pruneOutOfShapeKeys, summarize, survivalIssues, survivalSubjects, transformProblem, transformTable } from "../../lib/tableData";
+import { deleteSheet } from "../../store/project";
 import type { Project } from "../../types";
 
 describe("formula references follow edits", () => {
@@ -64,5 +66,123 @@ describe("project files", () => {
     expect(p.graphs).toEqual([]);
     expect(p.tables[0].nRows).toBe(2);
     expect(p.tables[0].excluded).toEqual([]);
+  });
+});
+
+describe("transforms make a snapshot and respect Mean / SD / N tables", () => {
+  const summaryGrouped = () => {
+    const t = newTable("grouped", { datasets: 2, rows: 2, entryMode: "meanSdN" });
+    t.datasets[0].values = [[50, 100], [5, 10], [3, 3]];
+    t.datasets[1].values = [[100, 200], [10, 20], [3, 3]];
+    return t;
+  };
+  it("drops the file link and the formulas", () => {
+    const t = newTable("column", { datasets: 2, rows: 3 });
+    t.datasets[0].values[0] = [1, 10, 100];
+    t.formulas = { "1:0:0": "=A1*2" };
+    t.link = { path: "/x.csv", modified: 1 };
+    recalcTable(t);
+    const c = transformTable(t, "log10y");
+    expect(c.link).toBeUndefined();
+    expect(c.formulas).toBeUndefined();
+    expect(c.datasets[1].values[0][0]).toBeCloseTo(Math.log10(2));
+  });
+  it("normalizing to a control scales the SD with the mean", () => {
+    const c = transformTable(summaryGrouped(), "normalizeControl", 1);
+    expect(c.datasets[0].values).toEqual([[50, 50], [5, 5], [3, 3]]);
+    expect(c.datasets[1].values).toEqual([[100, 100], [10, 10], [3, 3]]);
+  });
+  it("subtracting a baseline leaves the SD alone; min-max uses the means", () => {
+    const b = transformTable(summaryGrouped(), "baselineFirstRow");
+    expect(b.datasets[0].values).toEqual([[0, 50], [5, 10], [3, 3]]);
+    const m = transformTable(summaryGrouped(), "normalizeMinMax");
+    expect(m.datasets[0].values).toEqual([[0, 100], [10, 20], [3, 3]]);
+  });
+  it("column tables of means use the means", () => {
+    const t = newTable("column", { datasets: 2, rows: 1, entryMode: "meanSdN" });
+    t.datasets[0].values = [[50], [5], [3]];
+    t.datasets[1].values = [[100], [10], [3]];
+    const c = transformTable(t, "normalizeControl", 0);
+    expect(c.datasets.map((d) => d.values)).toEqual([[[100], [10], [3]], [[200], [20], [3]]]);
+  });
+  it("log of a mean and SD is refused with a message", () => {
+    expect(transformProblem(summaryGrouped(), "log10y")).toMatch(/raw replicate/);
+    expect(() => transformTable(summaryGrouped(), "log10y")).toThrow(/SD/);
+    expect(transformProblem(summaryGrouped(), "log10x")).toBeNull();
+  });
+});
+
+describe("table shape and entry rules", () => {
+  it("fewer replicates drop exclusions and formulas of the removed subcolumns", () => {
+    const t = newTable("grouped", { datasets: 2, rows: 3, replicates: 3 });
+    t.excluded = ["0:2:0", "0:0:1", "5:0:0", "-1:0:1", "0:0:9"];
+    t.formulas = { "1:2:0": "=1", "1:0:0": "=2" };
+    t.replicates = 2;
+    normalizeShape(t);
+    expect(t.excluded).toEqual(["0:0:1", "-1:0:1"]);
+    expect(t.formulas).toEqual({ "1:0:0": "=2" });
+    const u = newTable("column", { datasets: 1, rows: 2 });
+    u.excluded = ["0:1:0", "0:0:1"];
+    pruneOutOfShapeKeys(u);
+    expect(u.excluded).toEqual(["0:0:1"]);
+  });
+  it("a blank N is missing, not N = 1", () => {
+    const t = newTable("column", { datasets: 2, rows: 1, entryMode: "meanSdN" });
+    t.datasets[0].values = [[10], [2], [null]];
+    t.datasets[1].values = [[10], [2], [5]];
+    expect(summarize(t, 0, 0)).toBeNull();
+    expect(summarize(t, 1, 0)?.n).toBe(5);
+  });
+  it("survival codes other than 0 / 1 and negative times are left out and counted", () => {
+    const t = newTable("survival", { datasets: 1, rows: 5 });
+    t.x = [1, 2, 3, -4, 5];
+    t.datasets[0].values[0] = [1, 0, 2, 1, -1];
+    expect(survivalSubjects(t, 0)).toEqual([{ time: 1, event: 1 }, { time: 2, event: 0 }]);
+    const issues = survivalIssues(t);
+    expect([issues.badCodes, issues.negativeTimes]).toEqual([2, 1]);
+    expect(issues.note).toMatch(/2 values other than 1/);
+  });
+});
+
+describe("project files are repaired", () => {
+  it("newer files warn; bad x values, unknown kinds, missing panels and dangling references are fixed", () => {
+    const t = newTable("column", { datasets: 1, rows: 2 });
+    const xy = { ...newTable("xy", { datasets: 1, rows: 2 }), x: ["abc", 2] };
+    const text = JSON.stringify({
+      format: "finch", fileVersion: 999, name: "p",
+      tables: [t, xy, { id: "nokind", datasets: [] }],
+      graphs: [{ id: "g", tableId: "gone", format: {} }],
+      analyses: [{ id: "a", tableId: "gone", type: "ttest", options: {} }],
+      layouts: [{ id: "l", name: "L" }, { id: "l2", panels: [{ id: "p", graphId: "missing", x: 0, y: 0, w: 1, h: 1 }] }],
+    });
+    const { project, warnings } = parseProjectWithWarnings(text);
+    expect(warnings[0]).toBe(NEWER_FILE_WARNING);
+    expect(warnings.join(" ")).toMatch(/type is missing/);
+    expect(warnings.join(" ")).toMatch(/2 analyses or graphs/);
+    expect(project.tables.map((x) => x.id)).toEqual([t.id, xy.id]);
+    expect(project.tables[1].x).toEqual([null, 2]);
+    expect(project.layouts.map((l) => l.panels)).toEqual([[], []]);
+    expect(parseProjectWithWarnings(JSON.stringify({ tables: [] })).warnings).toEqual([]);
+  });
+  it("deleting a table whose layout has no panel list doesn't crash", () => {
+    const t = newTable("column");
+    const p = { version: 1, name: "x", tables: [t], infos: [], analyses: [], graphs: [], layouts: [{ id: "l" }] } as unknown as Project;
+    expect(() => deleteSheet(p, { type: "table", id: t.id })).not.toThrow();
+    expect(p.layouts[0].panels).toEqual([]);
+  });
+});
+
+describe("deleting a compared data set", () => {
+  it("is flagged instead of quietly comparing other data sets", () => {
+    const t = newTable("column", { datasets: 3 });
+    const p = {
+      version: 1, name: "x", tables: [t], infos: [], layouts: [], graphs: [],
+      analyses: [{ id: "a", name: "a", type: "ttest", tableId: t.id, options: { a: 1, b: 2 } }],
+    } as unknown as Project;
+    remapTableReferences(p, t.id, { ds: (i) => (i === 1 ? null : i > 1 ? i - 1 : i) });
+    const o = p.analyses[0].options as AnalysisOptionsWithNote;
+    expect(o.b).toBe(1);
+    expect(o.a).toBeUndefined();
+    expect(o.deletedDataset).toBe(DELETED_DATASET_NOTE);
   });
 });

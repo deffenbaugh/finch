@@ -4,7 +4,9 @@ import { useStore } from "../store/project";
 import type { Annotation, AxisFormat, BracketStyle, DataTable, DatasetStyle, FillPattern, GraphFormat, GraphShape, GraphSpec, LegendPosition, LineDash, NumberFormat, ShapeKind, SymbolShape } from "../types";
 import { NumberInput, Select, TextInput } from "./common";
 import { ColorButton } from "./ColorPicker";
-import { DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from "../lib/styles";
+import { axisDefaults, AXIS_EXTRA_DEFAULTS, DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from "../lib/styles";
+import { RICH_TEXT_HELP } from "../graph/RichText";
+import { DATE_FORMATS } from "../graph/dates";
 import { PALETTES } from "../lib/palettes";
 import { hasCategoryAxis, letter } from "../lib/factory";
 import { uid } from "../lib/ids";
@@ -127,7 +129,11 @@ export function useGraphEdit(graphId: string) {
   const g = (d: { graphs: GraphSpec[] }) => d.graphs.find((x) => x.id === graphId)!;
   return {
     setF: (patch: Partial<GraphFormat>, key = Object.keys(patch).join(",")) => apply((d) => void Object.assign(g(d).format, patch), `fmt-${graphId}-${key}`),
-    setAxis: (which: "xAxis" | "yAxis", patch: Partial<AxisFormat>) => apply((d) => void Object.assign(g(d).format[which], patch), `ax-${graphId}-${which}-${Object.keys(patch).join(",")}`),
+    setAxis: (which: "xAxis" | "yAxis" | "y2Axis", patch: Partial<AxisFormat>) =>
+      apply((d) => {
+        const fm = g(d).format;
+        fm[which] = { ...axisDefaults(""), ...(fm[which] ?? {}), ...patch };
+      }, `ax-${graphId}-${which}-${Object.keys(patch).join(",")}`),
     setDs: (dsList: number[], patch: Partial<DatasetStyle>) =>
       apply((d) => {
         const gr = g(d);
@@ -189,12 +195,12 @@ export function DatasetPanel({ graph, table, ds, part, onDsChange }: { graph: Gr
   const set = (p: Partial<DatasetStyle>) => ed.setDs(targets, p);
   const focus = part ? PART_SECTIONS[part] : null;
   const f = graph.format;
-  const barLike = kind === "bar" || kind === "contingencyBar" || kind === "box" || kind === "violin" || kind === "stacked" || kind === "stacked100" || kind === "histogram" || kind === "pie" || kind === "donut";
+  const barLike = kind === "bar" || kind === "contingencyBar" || kind === "box" || kind === "violin" || kind === "stacked" || kind === "stacked100" || kind === "histogram" || kind === "pie" || kind === "donut" || kind === "floatingBar";
   const hasSymbols = kind !== "contingencyBar";
-  const hasErrors = kind === "bar" || kind === "scatter" || (kind === "xy" && f.errorBar !== "none");
-  const hasLine = kind === "xy" || kind === "km" || kind === "beforeAfter";
+  const hasErrors = kind === "bar" || kind === "scatter" || kind === "forest" || kind === "estimation" || (kind === "xy" && (f.errorBar !== "none" || f.xErrorDs != null));
+  const hasLine = kind === "xy" || kind === "km" || kind === "beforeAfter" || kind === "ecdf" || kind === "blandAltman";
   const hasFit = kind === "xy";
-  const hasCenter = kind === "scatter" || kind === "box";
+  const hasCenter = kind === "scatter" || kind === "box" || kind === "floatingBar" || kind === "estimation";
 
   return (
     <div>
@@ -225,6 +231,19 @@ export function DatasetPanel({ graph, table, ds, part, onDsChange }: { graph: Gr
         <Row label="Legend / label">
           <TextInput value={o.legendLabel ?? ""} onChange={(v) => set({ legendLabel: v || undefined })} width={150} placeholder={table.datasets[ds]?.title} />
         </Row>
+        {kind === "xy" && (
+          <Row label="Y axis" hint="Plot this data set against the left or the right-hand Y axis (each has its own range and scale)">
+            <Select
+              value={o.yAxisSide ?? "left"}
+              onChange={(v) => set({ yAxisSide: v === "right" ? "right" : undefined })}
+              options={[
+                { value: "left", label: "Left" },
+                { value: "right", label: "Right (second Y axis)" },
+              ]}
+              width={150}
+            />
+          </Row>
+        )}
       </div>
 
       {hasSymbols && (
@@ -328,6 +347,20 @@ export function DatasetPanel({ graph, table, ds, part, onDsChange }: { graph: Gr
           {kind === "km" && (
             <>
               <Toggle label="Show censored ticks" checked={f.showCensorTicks} onChange={(v) => ed.setF({ showCensorTicks: v })} />
+              {f.showCensorTicks && (
+                <Row label="Censored marks">
+                  <Select
+                    value={f.kmCensorStyle ?? "auto"}
+                    onChange={(v) => ed.setF({ kmCensorStyle: v })}
+                    options={[
+                      { value: "auto", label: "Automatic" },
+                      { value: "tick", label: "Vertical ticks" },
+                      { value: "symbol", label: "Symbols" },
+                    ]}
+                    width={130}
+                  />
+                </Row>
+              )}
               <Toggle label="Shade 95% confidence band" checked={s.bandShow} onChange={(v) => set({ bandShow: v })} />
               {s.bandShow && (
                 <Row label="Band">
@@ -363,11 +396,21 @@ export function DatasetPanel({ graph, table, ds, part, onDsChange }: { graph: Gr
               </Row>
             </>
           )}
+          <Toggle label="Shade 95% prediction band" checked={s.predShow} onChange={(v) => set({ predShow: v })} />
+          {s.predShow && (
+            <>
+              <Row label="Prediction band">
+                <ColorButton value={s.predColor} onChange={(c) => set({ predColor: c })} />
+                <input type="range" min={0.03} max={0.6} step={0.01} value={s.predOpacity} onChange={(e) => set({ predOpacity: Number(e.target.value) })} className="w-[80px]" />
+              </Row>
+              <div className="text-[10px] text-[#8a97a6]">Where new single values are expected to fall (wider than the confidence band). Shown when the fit provides it.</div>
+            </>
+          )}
         </Sec>
       )}
 
       {hasCenter && (
-        <Sec title={kind === "box" ? "Median line" : "Mean / median line"} highlight={focus === "center"} defaultOpen={!focus || focus === "center"}>
+        <Sec title={kind === "box" ? "Median line" : kind === "floatingBar" || kind === "estimation" ? "Mean line" : "Mean / median line"} highlight={focus === "center"} defaultOpen={!focus || focus === "center"}>
           {kind === "scatter" && (
             <Row label="Line at">
               <Select
@@ -401,10 +444,11 @@ export function DatasetPanel({ graph, table, ds, part, onDsChange }: { graph: Gr
 
 // ------------------------------------------------------------------ axis panel
 
-export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSpec; which: "x" | "y"; focusTitle?: boolean }) {
+export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSpec; which: "x" | "y" | "y2"; focusTitle?: boolean }) {
   const ed = useGraphEdit(graph.id);
-  const key = which === "x" ? "xAxis" : "yAxis";
-  const a = graph.format[key];
+  const key = which === "x" ? "xAxis" : which === "y" ? "yAxis" : "y2Axis";
+  const a: AxisFormat = { ...axisDefaults(""), ...AXIS_EXTRA_DEFAULTS, ...(graph.format[key] ?? {}) };
+  const isLog = a.scale === "log10" || a.scale === "log2";
   const set = (p: Partial<AxisFormat>) => ed.setAxis(key, p);
   const isCategory = which === "x" && hasCategoryAxis(graph.kind);
   const titleRef = React.useRef<HTMLInputElement | null>(null);
@@ -420,7 +464,10 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
     <div>
       <Sec title="Title" highlight={focusTitle}>
         <input ref={titleRef} className="insp-input w-full" value={a.title} onFocus={(e) => e.target.select()} onChange={(e) => set({ title: e.target.value })} />
-        <div className="mt-0.5 text-[10px] text-[#8a97a6]">^{"{"}…{"}"} superscript · _{"{"}…{"}"} subscript</div>
+        <div className="mt-0.5 text-[10px] text-[#8a97a6]" title={RICH_TEXT_HELP}>
+          ^{"{"}…{"}"} superscript · _{"{"}…{"}"} subscript · \mu → μ (hover for more)
+        </div>
+        {which === "y2" && <div className="mt-1 text-[10px] text-[#8a97a6]">Data sets use this axis when “Plot against the right Y axis” is chosen in their format panel.</div>}
         <Row label="Font size (pt)">
           <NumberInput value={a.titleFontSize ?? Math.round(fs * 1.05 * 10) / 10} onChange={(v) => set({ titleFontSize: Math.max(4, Math.min(72, v)) })} width={56} step={0.5} />
         </Row>
@@ -441,10 +488,29 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
                 { value: "linear", label: "Linear" },
                 { value: "log10", label: "Log 10" },
                 { value: "log2", label: "Log 2" },
+                { value: "symlog", label: "Symmetric log (allows 0 and negatives)" },
               ]}
               width={110}
             />
           </Row>
+          {a.scale === "symlog" && (
+            <Row label="Linear within ±" hint="Between minus and plus this value the axis is linear; beyond it, logarithmic">
+              <NumberInput value={a.symlogConstant ?? 1} onChange={(v) => v > 0 && Number.isFinite(v) && set({ symlogConstant: v })} width={64} step={0.1} />
+            </Row>
+          )}
+          {isLog && (
+            <Row label="Values ≤ 0" hint="A log axis cannot show zero or negative values">
+              <Select
+                value={a.logNonPositive ?? "omit"}
+                onChange={(v) => set({ logNonPositive: v })}
+                options={[
+                  { value: "omit", label: "Leave out" },
+                  { value: "clip", label: "Draw at the axis bottom" },
+                ]}
+                width={150}
+              />
+            </Row>
+          )}
           <Toggle label="Automatically determine range" checked={a.auto} onChange={(v) => set({ auto: v })} />
           {!a.auto && (
             <div className="flex gap-2">
@@ -486,10 +552,12 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
         </Row>
         {!isCategory && (
           <>
-            <Row label={a.scale === "linear" ? "Major tick interval" : "Decades per major tick"}>
+            {a.scale !== "symlog" && (
+            <Row label={a.scale === "linear" ? (a.numberFormat === "date" ? "Major tick interval (days)" : "Major tick interval") : "Decades per major tick"}>
               <input type="checkbox" checked={a.major !== null} onChange={(e) => set({ major: e.target.checked ? (a.scale === "linear" ? 10 : 1) : null })} title="Set a fixed interval" />
               {a.major !== null ? <NumberInput value={a.major} onChange={(v) => v > 0 && set({ major: v })} width={64} step={0.5} /> : <span className="w-16 text-[11px] text-[#8a97a6]">automatic</span>}
             </Row>
+            )}
             <Row label="Minor ticks">
               <Select
                 value={a.minorCount}
@@ -515,11 +583,30 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
                 onChange={(v) => set({ numberFormat: v })}
                 options={[
                   ...NUMBER_FORMATS,
+                  ...(which === "x" ? [{ value: "date" as NumberFormat, label: "Date / time" }] : []),
                 ]}
                 width={150}
               />
             </Row>
-            {a.numberFormat !== "auto" && (
+            {a.numberFormat === "date" && (
+              <>
+                <Row label="Date style">
+                  <Select value={a.dateFormat ?? "auto"} onChange={(v) => set({ dateFormat: v })} options={DATE_FORMATS} width={150} />
+                </Row>
+                <Row label="Numbers are" hint="How dates are stored as numbers in the data table">
+                  <Select
+                    value={a.dateBase ?? "spreadsheet"}
+                    onChange={(v) => set({ dateBase: v })}
+                    options={[
+                      { value: "spreadsheet", label: "Spreadsheet day numbers" },
+                      { value: "unix", label: "Seconds since 1970" },
+                    ]}
+                    width={150}
+                  />
+                </Row>
+              </>
+            )}
+            {a.numberFormat !== "auto" && a.numberFormat !== "date" && (
               <Row label="Decimal places">
                 <input type="checkbox" checked={a.decimals !== null} onChange={(e) => set({ decimals: e.target.checked ? 1 : null })} />
                 {a.decimals !== null ? <NumberInput value={a.decimals} onChange={(v) => set({ decimals: Math.max(0, Math.min(10, Math.round(v))) })} width={50} /> : <span className="text-[11px] text-[#8a97a6]">auto</span>}
@@ -708,7 +795,7 @@ export function TitlePanel({ graph, autoFocus }: { graph: GraphSpec; autoFocus?:
   return (
     <div className="px-3 py-2">
       <Row label="Graph title">
-        <input ref={ref} className="insp-input w-[160px]" value={f.title} onFocus={(e) => e.target.select()} onChange={(e) => ed.setF({ title: e.target.value })} placeholder="(none)" />
+        <input ref={ref} className="insp-input w-[160px]" title={RICH_TEXT_HELP} value={f.title} onFocus={(e) => e.target.select()} onChange={(e) => ed.setF({ title: e.target.value })} placeholder="(none)" />
       </Row>
       <Row label="Font size (pt)">
         <NumberInput value={f.titleFontSize ?? Math.round(f.fontSize * 1.25 * 10) / 10} onChange={(v) => ed.setF({ titleFontSize: Math.max(4, Math.min(72, v)) })} width={56} step={0.5} />
@@ -944,6 +1031,20 @@ export function SurvivalPanel({ graph }: { graph: GraphSpec }) {
     <div className="px-3 py-2">
       <Toggle label="Y axis as percent (0–100)" checked={f.kmPercent} onChange={(v) => setKmPercent(graph.id, v)} />
       <Toggle label="Tick marks for censored subjects" checked={f.showCensorTicks} onChange={(v) => ed.setF({ showCensorTicks: v })} />
+      {f.showCensorTicks && (
+        <Row label="Censored marks">
+          <Select
+            value={f.kmCensorStyle ?? "auto"}
+            onChange={(v) => ed.setF({ kmCensorStyle: v })}
+            options={[
+              { value: "auto", label: "Automatic (from the symbol)" },
+              { value: "tick", label: "Vertical ticks" },
+              { value: "symbol", label: "Data set symbols" },
+            ]}
+            width={150}
+          />
+        </Row>
+      )}
       <Toggle label="Shade 95% confidence bands" checked={f.kmShowBand} onChange={(v) => ed.setF({ kmShowBand: v })} />
       <Toggle label="Number-at-risk table below graph" checked={f.kmAtRisk} onChange={(v) => ed.setF({ kmAtRisk: v })} />
     </div>
