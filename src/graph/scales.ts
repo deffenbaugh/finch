@@ -168,6 +168,16 @@ function autoDecimals(ticks: number[]): number {
   return Math.max(0, Math.min(8, -Math.floor(Math.log10(step) + 1e-9)));
 }
 
+const SI = ["p", "n", "µ", "m", "", "k", "M", "G", "T"];
+/** 1500 → "1.5k", 0.002 → "2m", using SI prefixes from pico to tera. */
+export function siFormat(v: number, decimals: number | null): string {
+  if (v === 0) return "0";
+  const e3 = Math.max(-4, Math.min(4, Math.floor(Math.log10(Math.abs(v)) / 3 + 1e-12)));
+  const m = v / Math.pow(1000, e3);
+  const s = decimals !== null ? m.toFixed(decimals) : String(Number(m.toPrecision(3)));
+  return s + SI[e3 + 4];
+}
+
 /** Format a tick label (rich text: may contain ^{…} superscripts). */
 export function formatTick(v: number, fmt: AxisFormat, ticks: number[]): string {
   let body: string;
@@ -193,10 +203,12 @@ export function formatTick(v: number, fmt: AxisFormat, ticks: number[]): string 
   } else if (nf === "percent") {
     const d = fmt.decimals ?? Math.max(0, autoDecimals(ticks.map((t) => t * 100)));
     body = `${(v * 100).toFixed(d)}%`;
-  } else if (nf === "scientific") {
+  } else if (nf === "scientific" || nf === "exponential") {
     const d = fmt.decimals ?? 1;
     const [m, e] = v.toExponential(d).split("e");
-    body = v === 0 ? "0" : `${m}E${Number(e)}`;
+    body = v === 0 ? "0" : nf === "scientific" ? `${m}E${Number(e)}` : `${m}e${Number(e) >= 0 ? "+" : ""}${Number(e)}`;
+  } else if (nf === "si") {
+    body = siFormat(v, fmt.decimals);
   } else {
     // power of ten
     if (v === 0) body = "0";

@@ -166,6 +166,23 @@ export function kindAxisTitles(t: DataTable, kind: GraphKind): { x: string; y: s
 }
 
 export function defaultFormat(t: DataTable, kind: GraphKind): GraphFormat {
+  return withGraphPrefs(automaticFormat(t, kind));
+}
+
+/** Apply the user's Graph preferences on top of Finch's automatic formatting. */
+export function withGraphPrefs(f: GraphFormat): GraphFormat {
+  const gp = getSettings().graph;
+  return {
+    ...f,
+    ...gp.format,
+    bracketStyle: { ...f.bracketStyle, ...gp.bracket },
+    xAxis: { ...f.xAxis, ...gp.axis },
+    yAxis: { ...f.yAxis, ...gp.axis },
+    ...(Object.keys(gp.dataset).length ? { datasetDefaults: { ...gp.dataset } } : {}),
+  };
+}
+
+function automaticFormat(t: DataTable, kind: GraphKind): GraphFormat {
   const yTitle = t.kind === "survival" ? "Percent survival" : t.kind === "contingency" ? "Count" : "Response";
   const kt = kindAxisTitles(t, kind);
   const square = kind === "corrmatrix" || kind === "qq" || kind === "volcano" || kind === "pie" || kind === "donut" || kind === "roc";

@@ -160,7 +160,7 @@ export type AxisScale = "linear" | "log10" | "log2";
 export type SymbolShape = "circle" | "square" | "triangle" | "triangleDown" | "diamond" | "plus" | "cross" | "star" | "hexagon" | "none";
 export type LineDash = "solid" | "dash" | "longdash" | "dot" | "dashdot";
 export type FillPattern = "none" | "hatch" | "backhatch" | "crosshatch" | "horizontal" | "vertical" | "dots";
-export type NumberFormat = "auto" | "decimal" | "scientific" | "power10" | "percent";
+export type NumberFormat = "auto" | "decimal" | "scientific" | "exponential" | "power10" | "si" | "percent";
 
 export interface ReferenceLine {
   id: string;
@@ -369,6 +369,8 @@ export interface GraphFormat {
   volcanoDiff?: number;
   /** Fixed color-scale range for heat maps (e.g. [-1, 1] for correlations). */
   heatRange?: [number, number];
+  /** Default look for every data set (from Graph preferences); per-data-set overrides win. */
+  datasetDefaults?: Partial<DatasetStyle>;
 }
 
 export interface Bracket {

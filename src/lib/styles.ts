@@ -174,7 +174,7 @@ export interface ResolvedStyle {
 export function resolveStyle(graph: GraphSpec, ds: number, grouped = false): ResolvedStyle {
   const kind: GraphKind = graph.kind;
   const f = graph.format;
-  const o: DatasetStyle = graph.datasetStyles?.[ds] ?? {};
+  const o: DatasetStyle = { ...(f.datasetDefaults ?? {}), ...(graph.datasetStyles?.[ds] ?? {}) };
   const color = o.color ?? paletteColor(f.palette, ds);
   const aw = Math.max(0.75, f.axisThickness);
   const isBarLike = kind === "bar" || kind === "contingencyBar" || kind === "box" || kind === "violin" || kind === "stacked" || kind === "stacked100" || kind === "histogram" || kind === "pie" || kind === "donut" || kind === "heatmap";

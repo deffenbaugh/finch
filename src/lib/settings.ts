@@ -1,5 +1,17 @@
 /** App preferences (stored on this Mac, not in project files). */
-import type { GraphFormat, PaletteId } from "../types";
+import type { AxisFormat, BracketStyle, DatasetStyle, GraphFormat, PaletteId } from "../types";
+
+/** Graph preferences: only the options the user has set; anything missing keeps Finch's automatic default. */
+export interface GraphPrefs {
+  format: Partial<GraphFormat>;
+  /** Applied to both the X and Y axis. */
+  axis: Partial<AxisFormat>;
+  bracket: Partial<BracketStyle>;
+  /** Default look of every data set. */
+  dataset: Partial<DatasetStyle>;
+}
+export type GraphPrefSection = keyof GraphPrefs;
+const emptyGraphPrefs = (): GraphPrefs => ({ format: {}, axis: {}, bracket: {}, dataset: {} });
 
 export interface Settings {
   theme: "light" | "dark" | "system";
@@ -12,6 +24,7 @@ export interface Settings {
   errorBar: GraphFormat["errorBar"] | "auto";
   autosave: boolean;
   showWelcome: boolean;
+  graph: GraphPrefs;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -24,6 +37,7 @@ export const DEFAULT_SETTINGS: Settings = {
   errorBar: "auto",
   autosave: true,
   showWelcome: true,
+  graph: emptyGraphPrefs(),
 };
 
 const KEY = "finch.settings";
@@ -33,6 +47,7 @@ export function getSettings(): Settings {
   if (cache) return cache;
   try {
     cache = { ...DEFAULT_SETTINGS, ...(typeof localStorage !== "undefined" ? JSON.parse(localStorage.getItem(KEY) ?? "{}") : {}) };
+    cache!.graph = { ...emptyGraphPrefs(), ...(cache!.graph ?? {}) };
   } catch {
     cache = { ...DEFAULT_SETTINGS };
   }
@@ -50,8 +65,21 @@ export function setSettings(patch: Partial<Settings>) {
   window.dispatchEvent(new CustomEvent("sp-settings"));
 }
 
+/** Set (or, with undefined, clear) one graph preference. */
+export function setGraphPref(section: GraphPrefSection, key: string, value: unknown) {
+  const g = getSettings().graph;
+  const next = { ...g[section] } as Record<string, unknown>;
+  if (value === undefined) delete next[key];
+  else next[key] = value;
+  setSettings({ graph: { ...g, [section]: next } });
+}
+
+export function resetGraphPrefs() {
+  setSettings({ graph: emptyGraphPrefs(), graphFont: DEFAULT_SETTINGS.graphFont, graphFontSize: DEFAULT_SETTINGS.graphFontSize, palette: DEFAULT_SETTINGS.palette, pLabelStyle: DEFAULT_SETTINGS.pLabelStyle, errorBar: DEFAULT_SETTINGS.errorBar });
+}
+
 export function resetSettings() {
-  cache = { ...DEFAULT_SETTINGS };
+  cache = { ...DEFAULT_SETTINGS, graph: emptyGraphPrefs() };
   try {
     localStorage.removeItem(KEY);
   } catch {

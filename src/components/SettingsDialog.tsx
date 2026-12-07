@@ -1,10 +1,9 @@
 import React from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useStore } from "../store/project";
-import { Modal, NumberInput, Select } from "./common";
+import { Modal, Select } from "./common";
 import { getSettings, resetSettings, setSettings, type Settings } from "../lib/settings";
-import { PALETTES } from "../lib/palettes";
-import type { PaletteId } from "../types";
+import { GraphPrefsPanel } from "./GraphPrefs";
 
 function useSettings(): Settings {
   const [, force] = React.useReducer((x: number) => x + 1, 0);
@@ -29,7 +28,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
 
 const TABS = [
   ["appearance", "Appearance"],
-  ["graphs", "New graphs"],
+  ["graphs", "Graph preferences"],
   ["general", "General"],
 ] as const;
 
@@ -41,7 +40,7 @@ export function SettingsDialog() {
     <Modal
       title="Settings"
       onClose={close}
-      width={640}
+      width={tab === "graphs" ? 760 : 640}
       footer={
         <>
           <button className="btn mr-auto" onClick={() => resetSettings()}>
@@ -89,49 +88,7 @@ export function SettingsDialog() {
               </Row>
             </>
           )}
-          {tab === "graphs" && (
-            <>
-              <div className="py-2 text-[11.5px] text-[#607d8b]">Used for graphs you create from now on. Existing graphs are not changed (use Make uniform for those).</div>
-              <Row label="Font">
-                <Select value={s.graphFont} onChange={(v) => setSettings({ graphFont: v })} options={["Arial", "Helvetica", "Times New Roman", "Calibri", "Verdana", "Georgia"].map((x) => ({ value: x, label: x }))} width={170} />
-              </Row>
-              <Row label="Base font size (pt)">
-                <NumberInput value={s.graphFontSize} onChange={(v) => setSettings({ graphFontSize: Math.max(6, Math.min(36, v)) })} step={0.5} width={70} />
-              </Row>
-              <Row label="Color scheme">
-                <Select value={s.palette} onChange={(v) => setSettings({ palette: v as PaletteId })} options={(Object.keys(PALETTES) as PaletteId[]).map((k) => ({ value: k, label: PALETTES[k].name }))} width={210} />
-              </Row>
-              <div className="flex gap-1 pb-2">
-                {PALETTES[s.palette].colors.map((c) => (
-                  <span key={c} className="h-3.5 w-6 rounded-sm" style={{ background: c }} />
-                ))}
-              </div>
-              <Row label="Error bars">
-                <Select
-                  value={s.errorBar}
-                  onChange={(v) => setSettings({ errorBar: v })}
-                  options={[
-                    { value: "auto", label: "Automatic (SD; SEM on dot plots)" },
-                    { value: "sd", label: "Mean ± SD" },
-                    { value: "sem", label: "Mean ± SEM" },
-                    { value: "ci", label: "Mean with 95% CI" },
-                  ]}
-                  width={230}
-                />
-              </Row>
-              <Row label="P values on brackets">
-                <Select
-                  value={s.pLabelStyle}
-                  onChange={(v) => setSettings({ pLabelStyle: v })}
-                  options={[
-                    { value: "stars", label: "Asterisks (*, **, ns)" },
-                    { value: "exact", label: "Exact (p = 0.0032)" },
-                  ]}
-                  width={190}
-                />
-              </Row>
-            </>
-          )}
+          {tab === "graphs" && <GraphPrefsPanel />}
           {tab === "general" && (
             <>
               <Row label="Show the welcome window at launch">

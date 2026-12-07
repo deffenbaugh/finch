@@ -81,6 +81,10 @@ html.dark .hover\:text-sp-blue:hover:not(.keep-light) { color: hsl(212.0 62.0% 6
 html.dark .hover\:bg-\[\#dbe6f3\]:hover:not(.keep-light) { background-color: hsl(212.5 37.5% 19.0%); }
 html.dark .border-\[\#e1e7ee\]:not(.keep-light) { border-color: hsl(212.3 20.7% 25.5%); }
 html.dark .hover\:bg-\[\#dbe9fb\]:hover:not(.keep-light) { background-color: hsl(213.8 60.0% 17.8%); }
+html.dark .text-\[\#22303f\]:not(.keep-light) { color: hsl(211.0 26.9% 78.8%); }
+html.dark .hover\:text-\[\#22303f\]:hover:not(.keep-light) { color: hsl(211.0 26.9% 78.8%); }
+html.dark .border-\[\#e6ebf1\]:not(.keep-light) { border-color: hsl(212.7 21.2% 24.6%); }
+html.dark .text-\[\#1f5fa8\]:not(.keep-light) { color: hsl(212.0 62.0% 62.8%); }
 html.dark .bg-\[\#c9d3df\]:not(.keep-light) { background-color: hsl(212.7 19.2% 25.0%); }
 html.dark .bg-\[\#cfd6df\]:not(.keep-light) { background-color: hsl(213.8 15.0% 24.0%); }
 html.dark .outline-\[\#2f6fbd\]:not(.keep-light) { outline-color: hsl(213.0 45.1% 52.2%); }
@@ -91,7 +95,6 @@ html.dark .hover\:border-sp-border:hover:not(.keep-light) { border-color: hsl(21
 html.dark .hover\:bg-white:hover:not(.keep-light) { background-color: hsl(0.0 0.0% 11.5%); }
 html.dark .bg-\[\#f4f7fa\]:not(.keep-light) { background-color: hsl(210.0 28.1% 14.0%); }
 html.dark .text-\[\#b26a00\]:not(.keep-light) { color: hsl(35.7 90.0% 66.1%); }
-html.dark .text-\[\#1f5fa8\]:not(.keep-light) { color: hsl(212.0 62.0% 62.8%); }
 html.dark .text-\[\#6a1b9a\]:not(.keep-light) { color: hsl(277.3 63.1% 65.6%); }
 html.dark .bg-\[\#e8f0fb\]:not(.keep-light) { background-color: hsl(214.7 52.8% 15.7%); }
 html.dark .border-amber-300:not(.keep-light) { border-color: hsl(45.9 72.5% 41.3%); }
@@ -102,7 +105,6 @@ html.dark .bg-\[\#f2f7fd\]:not(.keep-light) { background-color: hsl(212.7 55.0% 
 html.dark .hover\:bg-\[\#e8eef5\]:hover:not(.keep-light) { background-color: hsl(212.3 29.5% 16.7%); }
 html.dark .disabled\:text-\[\#a9b4c0\]:disabled:not(.keep-light) { color: hsl(211.3 13.9% 37.4%); }
 html.dark .bg-\[\#f7f8fa\]:not(.keep-light) { background-color: hsl(220.0 17.3% 13.5%); }
-html.dark .text-\[\#22303f\]:not(.keep-light) { color: hsl(211.0 26.9% 78.8%); }
 html.dark .divide-\[\#e6ebf1\] > :not([hidden]) ~ :not([hidden]) { border-color: hsl(212.7 21.2% 24.6%); }
 html.dark .hover\:bg-\[\#eef2f7\]:hover:not(.keep-light) { background-color: hsl(213.3 27.0% 15.4%); }
 html.dark .text-\[\#546e7a\]:not(.keep-light) { color: hsl(198.9 16.6% 61.7%); }

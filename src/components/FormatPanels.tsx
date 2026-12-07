@@ -12,6 +12,17 @@ import { bracketLabel } from "../lib/analyses";
 import { addPValueBrackets, bracketP, relabelBrackets } from "../lib/actions";
 import type { DatasetPart } from "../graph/GraphView";
 
+/** Axis number formats, shown in the axis panel, the toolbar and Graph preferences. */
+export const NUMBER_FORMATS: Array<{ value: NumberFormat; label: string }> = [
+  { value: "auto", label: "Automatic" },
+  { value: "decimal", label: "Decimal (1,234.5)" },
+  { value: "power10", label: "Scientific (1.2×10³)" },
+  { value: "scientific", label: "E notation (1.2E3)" },
+  { value: "exponential", label: "Exponential (1.2e+3)" },
+  { value: "si", label: "SI prefix (1.2k, 5µ)" },
+  { value: "percent", label: "Percent (×100 %)" },
+];
+
 // ------------------------------------------------------------------ layout helpers
 
 export function Row({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
@@ -503,13 +514,9 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
                 value={a.numberFormat}
                 onChange={(v) => set({ numberFormat: v })}
                 options={[
-                  { value: "auto", label: "Automatic" },
-                  { value: "decimal", label: "Decimal (1,234.5)" },
-                  { value: "scientific", label: "Scientific (1.2E3)" },
-                  { value: "power10", label: "Power of 10 (10³)" },
-                  { value: "percent", label: "Percent (×100 %)" },
+                  ...NUMBER_FORMATS,
                 ]}
-                width={130}
+                width={150}
               />
             </Row>
             {a.numberFormat !== "auto" && (
@@ -747,6 +754,35 @@ export function LegendPanel({ graph }: { graph: GraphSpec }) {
   );
 }
 
+/** Small two-or-more-way toggle (like a segmented control). */
+export function Segmented<T extends string>({ value, options, onChange }: { value: T; options: Array<{ value: T; label: string; title?: string }>; onChange: (v: T) => void }) {
+  return (
+    <div className="flex overflow-hidden rounded border border-sp-border text-[11px]">
+      {options.map((o) => (
+        <button key={o.value} title={o.title} className={`px-2 py-0.5 ${value === o.value ? "bg-[#2f6fbd] text-white" : "bg-white hover:bg-[#e3eaf3]"}`} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** End-tick length: a "None" choice (straight line) next to a custom length. */
+export function TickLength({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const last = React.useRef(value > 0 ? value : 5);
+  if (value > 0) last.current = value;
+  return (
+    <span className="flex items-center gap-1">
+      <button className={`btn h-[22px] px-1.5 text-[11px] ${value === 0 ? "!border-[#2f6fbd] !bg-[#e3eefb]" : ""}`} onClick={() => onChange(value === 0 ? last.current : 0)} title="No end ticks: a straight line">
+        None
+      </button>
+      <span className={value === 0 ? "opacity-50" : ""}>
+        <NumberInput value={value} onChange={(v) => onChange(Math.max(0, Math.min(30, v)))} width={56} step={0.5} />
+      </span>
+    </span>
+  );
+}
+
 export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; bracketId?: string }) {
   const ed = useGraphEdit(graph.id);
   const b = bracketId ? graph.brackets.find((x) => x.id === bracketId) : undefined;
@@ -760,21 +796,17 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
       {b && (
         <>
           <Row label="Show P values as">
-            <div className="flex overflow-hidden rounded border border-sp-border text-[11px]">
-              {([["stars", "* asterisks"], ["exact", "p = exact"]] as const).map(([v, l]) => (
-                <button
-                  key={v}
-                  className={`px-2 py-0.5 ${graph.format.pLabelStyle === v ? "bg-[#2f6fbd] text-white" : "bg-white hover:bg-[#e3eaf3]"}`}
-                  onClick={() => {
-                    ed.setF({ pLabelStyle: v });
-                    setTimeout(() => relabelBrackets(graph.id), 0);
-                  }}
-                  title="Applies to all brackets on this graph"
-                >
-                  {l}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              value={graph.format.pLabelStyle}
+              options={[
+                { value: "stars", label: "* asterisks", title: "Applies to all brackets on this graph" },
+                { value: "exact", label: "p = exact", title: "Applies to all brackets on this graph" },
+              ]}
+              onChange={(v) => {
+                ed.setF({ pLabelStyle: v });
+                setTimeout(() => relabelBrackets(graph.id), 0);
+              }}
+            />
           </Row>
           <Row label="This bracket's label">
             <TextInput value={b.label} onChange={(v) => ed.setBracket(b.id, { label: v })} width={110} />
@@ -799,8 +831,18 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
       <Row label="Line style">
         <DashSelect value={s.dash} onChange={(v) => set({ dash: v })} />
       </Row>
+      <Row label="Shape">
+        <Segmented
+          value={s.tipLength > 0 ? "bracket" : "line"}
+          options={[
+            { value: "bracket", label: "⊓ Bracket" },
+            { value: "line", label: "— Line" },
+          ]}
+          onChange={(v) => set({ tipLength: v === "line" ? 0 : DEFAULT_BRACKET_STYLE.tipLength || 5 })}
+        />
+      </Row>
       <Row label="End tick length (pt)">
-        <NumberInput value={s.tipLength} onChange={(v) => set({ tipLength: Math.max(0, Math.min(30, v)) })} width={56} step={0.5} />
+        <TickLength value={s.tipLength} onChange={(v) => set({ tipLength: v })} />
       </Row>
       <Row label="Label size (pt)">
         <input type="checkbox" checked={s.fontSize !== null} onChange={(e) => set({ fontSize: e.target.checked ? graph.format.fontSize : null })} title="Set a fixed size" />

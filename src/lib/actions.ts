@@ -3,6 +3,7 @@ import { useStore, findTable, findGraph, findLayout } from "../store/project";
 import type { AnalysisSpec, DataTable, GraphKind, Project } from "../types";
 import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout } from "./factory";
 import { uid } from "./ids";
+import { getSettings, setSettings } from "./settings";
 import { remapFormulaKeys } from "./formulas";
 import * as S from "../stats";
 import { openFile, parseDelimited, parseProject, pickDirectory, readTextFromPath, rowsToCsv, rowsToXlsx, saveFile, serializeProject, tableToRows, writeTextToPath, writeToPath, xlsxToRows } from "./io";
@@ -715,4 +716,62 @@ export function moveDataset(tableId: string, from: number, to: number) {
       if (o.control !== undefined) o.control = m(o.control);
     }
   });
+}
+
+// ------------------------------------------------------------------ graph preferences
+
+/** Graph-format options that make sense as defaults (not titles, ranges or positions). */
+const PREF_FORMAT_KEYS = [
+  "titleFontSize", "titleBold", "axisThickness", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers",
+  "centerLine", "connectLine", "showFit", "showBand", "showCensorTicks", "frame", "axisOffset", "xAxisAt", "plotBackground",
+  "pageBackground", "legendPosition", "legendFontSize", "legendFrame", "kmShowBand", "kmAtRisk", "kmPercent",
+] as const;
+const PREF_DATASET_KEYS = ["symbolBorderWidth", "symbolHollow", "errorWidth", "errorCapWidth", "errorDirection", "lineWidth", "barBorderWidth", "fitWidth", "centerWidth", "bandOpacity"] as const;
+
+/** Make the formatting of one graph the default for new graphs. */
+export function graphPrefsFromGraph(graphId: string) {
+  const g = findGraph(st().project, graphId);
+  if (!g) return notify("Select a graph first.");
+  const f = g.format;
+  const format: Record<string, unknown> = {};
+  for (const k of PREF_FORMAT_KEYS) if (f[k] !== undefined) format[k] = f[k];
+  const axis: Record<string, unknown> = {};
+  for (const k of [...AXIS_STYLE_KEYS, ...AXIS_FONT_KEYS]) if (k !== "prefix" && k !== "suffix" && k !== "labelAngle") axis[k] = f.yAxis[k];
+  // data-set looks shared by every data set of the graph
+  const dataset: Record<string, unknown> = { ...(f.datasetDefaults ?? {}) };
+  const styles = Object.values(g.datasetStyles ?? {});
+  for (const k of PREF_DATASET_KEYS) {
+    const vals = styles.map((s) => s[k]).filter((v) => v !== undefined);
+    if (vals.length && vals.length === styles.length && vals.every((v) => v === vals[0])) dataset[k] = vals[0];
+  }
+  setSettings({
+    graphFont: f.fontFamily,
+    graphFontSize: f.fontSize,
+    palette: f.palette,
+    pLabelStyle: f.pLabelStyle,
+    errorBar: f.errorBar,
+    graph: { format, axis, bracket: { ...f.bracketStyle }, dataset },
+  });
+  notify(`Graph preferences now match “${g.name}”`);
+}
+
+/** Restyle every graph in the project with the Graph preferences (titles, ranges, sizes and brackets are kept). */
+export function applyGraphPrefsToProject() {
+  const s = getSettings();
+  const gp = s.graph;
+  const n = st().project.graphs.length;
+  if (!n) return notify("This project has no graphs yet.");
+  st().apply((d) => {
+    for (const g of d.graphs) {
+      const f = g.format;
+      Object.assign(f, gp.format, { fontFamily: s.graphFont, fontSize: s.graphFontSize, palette: s.palette, pLabelStyle: s.pLabelStyle });
+      if (s.errorBar !== "auto") f.errorBar = s.errorBar;
+      f.bracketStyle = { ...f.bracketStyle, ...gp.bracket };
+      Object.assign(f.xAxis, gp.axis);
+      Object.assign(f.yAxis, gp.axis);
+      f.datasetDefaults = Object.keys(gp.dataset).length ? { ...gp.dataset } : undefined;
+    }
+  });
+  for (const g of st().project.graphs) relabelBrackets(g.id);
+  notify(`Applied graph preferences to ${n} graph${n === 1 ? "" : "s"}`);
 }

@@ -58,13 +58,13 @@ import {
 } from "lucide-react";
 import { useStore, findGraph, findTable } from "../store/project";
 import { PALETTES } from "../lib/palettes";
-import type { ErrorBarMode, GraphFormat, GraphKind, PaletteId, ShapeKind } from "../types";
+import type { ErrorBarMode, GraphFormat, GraphKind, NumberFormat, PaletteId, ShapeKind } from "../types";
 import { activeGraphId, addGraphFor, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
 import { allowedGraphKinds } from "../lib/factory";
 import { ANALYSES } from "../lib/analyses";
 import { runCommand, broadcast } from "../lib/commands";
 import { useGraphSelection } from "./GraphEditor";
-import { useGraphEdit } from "./FormatPanels";
+import { NUMBER_FORMATS, useGraphEdit } from "./FormatPanels";
 import { ColorButton } from "./ColorPicker";
 import { uid } from "../lib/ids";
 
@@ -241,6 +241,7 @@ export function Ribbon() {
   const ed = useGraphEdit(gid ?? "");
   const setFmt = (patch: Partial<GraphFormat>, key: string) => gid && apply((d) => void Object.assign(d.graphs.find((g) => g.id === gid)!.format, patch), `${key}-${gid}`);
   const canExport = !!graph || onLayout;
+  const setAxisNF = (which: "xAxis" | "yAxis", v: NumberFormat) => gid && apply((d) => void (d.graphs.find((g) => g.id === gid)!.format[which].numberFormat = v), `nf-${which}-${gid}`);
   const isCategory = !!graph && !["xy", "km"].includes(graph.kind);
 
   /** Show the graph (if a table is selected) before graph-editing tools act. */
@@ -578,6 +579,16 @@ export function Ribbon() {
               { label: "Y axis…", onClick: () => runCommand("format_axes") },
               { label: "X axis…", onClick: () => runCommand("format_xaxis") },
               { label: "Legend…", onClick: () => runCommand("format_legend") },
+              { sep: true },
+              { label: "Y axis numbers", disabled: true },
+              ...NUMBER_FORMATS.map((n) => ({ label: `   ${n.label}`, checked: graph?.format.yAxis.numberFormat === n.value, onClick: () => setAxisNF("yAxis", n.value) })),
+              ...(isCategory
+                ? []
+                : [
+                    { sep: true as const },
+                    { label: "X axis numbers", disabled: true },
+                    ...NUMBER_FORMATS.map((n) => ({ label: `   ${n.label}`, checked: graph?.format.xAxis.numberFormat === n.value, onClick: () => setAxisNF("xAxis", n.value) })),
+                  ]),
             ]}
           />
           <Tool
