@@ -1,4 +1,4 @@
-# Finch – Statistics in a Pinch
+# Finch
 
 A lightweight, native macOS (Apple Silicon) desktop app for biostatistics and publication-quality scientific graphs, built around a simple workflow:
 data tables → results → graphs → multi-panel layouts.
