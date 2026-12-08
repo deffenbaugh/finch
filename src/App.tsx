@@ -99,7 +99,7 @@ export default function App() {
   const toolbarOpen = useStore((s) => s.toolbarOpen);
   const dirty = useStore((s) => s.dirty);
   const filePath = useStore((s) => s.filePath);
-  const [panel, setPanel] = React.useState<string | null>(null);
+  const [panels, setPanels] = React.useState<string[]>([]);
 
   // Global keyboard shortcuts
   React.useEffect(() => {
@@ -237,8 +237,8 @@ export default function App() {
   } else if (selection?.type === "layout") {
     const l = findLayout(project, selection.id);
     if (l) {
-      main = <LayoutView layout={l} selectedPanel={panel} onSelectPanel={setPanel} />;
-      inspector = <LayoutInspector layout={l} selectedPanel={panel} onSelectPanel={setPanel} />;
+      main = <LayoutView layout={l} selected={panels} onSelect={setPanels} />;
+      inspector = <LayoutInspector layout={l} selected={panels} onSelect={setPanels} />;
     }
   }
 

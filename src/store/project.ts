@@ -93,7 +93,8 @@ export const useStore = create<State>((set, get) => ({
     recipe(draft);
     recalcProject(draft);
     const now = Date.now();
-    const coalesce = !!coalesceKey && lastCoalesce?.key === coalesceKey && now - lastCoalesce.time < COALESCE_MS;
+    // "gesture:" keys are unique to one drag, so the whole drag is one undo step however long it pauses
+    const coalesce = !!coalesceKey && lastCoalesce?.key === coalesceKey && (coalesceKey.startsWith("gesture:") || now - lastCoalesce.time < COALESCE_MS);
     set({
       project: draft,
       past: coalesce ? past : [...past.slice(-HISTORY_LIMIT + 1), project],

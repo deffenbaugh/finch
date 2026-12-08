@@ -1,8 +1,10 @@
 import React from "react";
 import { Asterisk, GripVertical, Trash2, Type } from "lucide-react";
 import { useStore, findTable } from "../store/project";
-import type { GraphKind, GraphSpec, LayoutPanel, LayoutSpec, Project, ShapeKind } from "../types";
-import { pageCount, panelLetters } from "./LayoutPage";
+import type { GraphKind, GraphSpec, LayoutPanel, LayoutSpec, Project } from "../types";
+import { SHAPE_LABEL } from "../lib/layoutGeometry";
+import { LayoutItemPanel } from "./LayoutItemPanel";
+import { panelLetters } from "./LayoutPage";
 import { Check, NumberInput, Select, TextInput } from "./common";
 import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
 import { useGraphSelection } from "./GraphEditor";
@@ -326,7 +328,6 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
   );
 }
 
-const SHAPE_NAME: Record<ShapeKind, string> = { line: "Line", arrow: "Arrow", doubleArrow: "Double arrow", rect: "Rectangle", ellipse: "Ellipse" };
 
 /** Heading of the layout inspector's "selected" box: "Selected graph (B)", "Selected text box"… */
 export function panelHeading(layout: LayoutSpec, panel: LayoutPanel): string {
@@ -335,7 +336,7 @@ export function panelHeading(layout: LayoutSpec, panel: LayoutPanel): string {
   if (c.kind === "table") return "Selected data table";
   if (c.kind === "results") return "Selected results";
   if (c.kind === "text") return "Selected text box";
-  return `Selected ${SHAPE_NAME[c.shape].toLowerCase()}`;
+  return `Selected ${SHAPE_LABEL[c.shape].toLowerCase()}`;
 }
 
 /** One line saying what a layout panel shows (graph name, table name, analysis and section, text…). */
@@ -355,16 +356,32 @@ export function panelDescription(project: Project, panel: LayoutPanel): string {
     const one = c.text.replace(/\s+/g, " ").trim();
     return one ? `Text: “${one.length > 40 ? one.slice(0, 39) + "…" : one}”` : "Text box (empty)";
   }
-  return `${SHAPE_NAME[c.shape]}, ${c.width} pt${c.dash !== "solid" ? `, ${c.dash}` : ""}`;
+  return `${SHAPE_LABEL[c.shape]}, ${c.width} pt${c.dash !== "solid" ? `, ${c.dash}` : ""}`;
 }
 
-export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layout: LayoutSpec; selectedPanel: string | null; onSelectPanel: (id: string | null) => void }) {
+export function LayoutInspector({ layout, selected, onSelect }: { layout: LayoutSpec; selected: string[]; onSelect: (ids: string[]) => void }) {
   const apply = useStore((s) => s.apply);
   const project = useStore((s) => s.project);
   const set = (patch: Partial<LayoutSpec>) => apply((d) => Object.assign(d.layouts.find((l) => l.id === layout.id)!, patch), `lay-${layout.id}-${Object.keys(patch).join()}`);
-  const panel = layout.panels.find((p) => p.id === selectedPanel);
+  const items = selected.map((id) => layout.panels.find((p) => p.id === id)).filter((p): p is LayoutPanel => !!p);
+  const heading = items.length === 1 ? panelHeading(layout, items[0]) : `${items.length} items selected`;
+  const description =
+    items.length === 1
+      ? panelDescription(project, items[0])
+      : (() => {
+          const g = items.filter((p) => !p.content).length;
+          const parts = [g && `${g} graph${g === 1 ? "" : "s"}`, items.length - g && `${items.length - g} other item${items.length - g === 1 ? "" : "s"}`].filter(Boolean);
+          return parts.join(", ");
+        })();
   return (
     <div className="h-full overflow-y-auto">
+      {items.length > 0 ? (
+        <LayoutItemPanel layout={layout} selected={items.map((p) => p.id)} onSelect={onSelect} heading={heading} description={description} />
+      ) : (
+        <div className="insp-section text-[11px] leading-snug text-[#7a8796]">
+          Nothing selected. Click an item to select it, ⇧-click to add more, or drag across an empty part of the page to select everything the box touches.
+        </div>
+      )}
       <div className="insp-section">
         <div className="insp-title">Page</div>
         <Row label="Size">
@@ -409,37 +426,9 @@ export function LayoutInspector({ layout, selectedPanel, onSelectPanel }: { layo
           Auto-arrange in grid
         </button>
       </div>
-      {panel && (
-        <div className="insp-section">
-          <div className="insp-title">{panelHeading(layout, panel)}</div>
-          <div className="mb-1 truncate text-[11.5px]" title={panelDescription(project, panel)}>
-            {panelDescription(project, panel)}
-          </div>
-          {pageCount(layout) > 1 && <div className="mb-1 text-[10.5px] text-[#7a8796]">On page {(panel.page ?? 0) + 1} of {pageCount(layout)}</div>}
-          {(["x", "y", "w", "h"] as const).map((k) => (
-            <Row key={k} label={{ x: "Left (pt)", y: "Top (pt)", w: "Width (pt)", h: "Height (pt)" }[k]}>
-              <NumberInput
-                value={Math.round(panel[k] * 10) / 10}
-                onChange={(v) => apply((d) => void (d.layouts.find((l) => l.id === layout.id)!.panels.find((p) => p.id === panel.id)![k] = v), `pn-${panel.id}-${k}`)}
-                width={70}
-              />
-            </Row>
-          ))}
-          <button
-            className="btn mt-1 w-full"
-            onClick={() => {
-              apply((d) => {
-                const l = d.layouts.find((x) => x.id === layout.id)!;
-                l.panels = l.panels.filter((p) => p.id !== panel.id);
-              });
-              onSelectPanel(null);
-            }}
-          >
-            Remove {panel.content ? "item" : "panel"} from page
-          </button>
-        </div>
-      )}
-      <div className="px-3 py-2 text-[10.5px] text-[#7a8796]">Drag panels to move them; drag the corner handle to resize. Panels snap to page margins, centre and other panels’ edges.</div>
+      <div className="px-3 py-2 text-[10.5px] leading-snug text-[#7a8796]">
+        Drag items to move them and drag the handles to resize (⇧ keeps the proportions). Items snap to the page margins, the page centre and other items; hold ⌥ to place freely. Arrow keys nudge the selection (⇧ for bigger steps).
+      </div>
     </div>
   );
 }

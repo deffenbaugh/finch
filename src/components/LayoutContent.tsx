@@ -1,11 +1,12 @@
 /**
  * SVG drawing of layout panels that are not graphs: data tables, analysis result tables, text boxes,
- * lines, arrows, rectangles and ellipses. Everything is plain SVG (text stays text in PDF / SVG exports).
+ * lines, arrows and other shapes. Everything is plain SVG (text stays text in PDF / SVG exports).
  */
 import type React from "react";
 import type { DataTable, LayoutContent, LayoutPanel, Project } from "../types";
 import { runAnalysis, type ResultSheet } from "../lib/analyses";
 import { tableCsvRows } from "../lib/templates";
+import { CLOSED_SHAPES, lineEnds, polygonPoints } from "../lib/layoutGeometry";
 
 type TextTable = { title?: string; blocks: Array<{ title?: string; rows: string[][]; head: boolean; note?: string }> };
 
@@ -104,9 +105,37 @@ function TableSvg({ data, pn, c }: { data: TextTable; pn: LayoutPanel; c: Extrac
 
 function ShapeSvg({ pn, c }: { pn: LayoutPanel; c: Extract<LayoutContent, { kind: "shape" }> }) {
   const dash = DASH[c.dash];
-  if (c.shape === "rect") return <rect x={pn.x} y={pn.y} width={pn.w} height={pn.h} fill={c.fill === "none" ? "none" : c.fill} stroke={c.color} strokeWidth={c.width} strokeDasharray={dash} />;
-  if (c.shape === "ellipse") return <ellipse cx={pn.x + pn.w / 2} cy={pn.y + pn.h / 2} rx={pn.w / 2} ry={pn.h / 2} fill={c.fill === "none" ? "none" : c.fill} stroke={c.color} strokeWidth={c.width} strokeDasharray={dash} />;
-  const [x1, y1, x2, y2] = c.flip ? [pn.x, pn.y + pn.h, pn.x + pn.w, pn.y] : [pn.x, pn.y, pn.x + pn.w, pn.y + pn.h];
+  const fill = c.fill === "none" || !CLOSED_SHAPES.includes(c.shape) ? "none" : c.fill;
+  const fillOpacity = fill !== "none" && c.fillOpacity != null && c.fillOpacity < 1 ? Math.max(0, c.fillOpacity) : undefined;
+  const common = { fill, fillOpacity, stroke: c.color, strokeWidth: c.width, strokeDasharray: dash, strokeLinejoin: "round" as const };
+  if (c.shape === "rect") return <rect x={pn.x} y={pn.y} width={pn.w} height={pn.h} {...common} />;
+  if (c.shape === "roundRect") {
+    const r = Math.max(0, Math.min(c.radius ?? Math.min(pn.w, pn.h) * 0.15, pn.w / 2, pn.h / 2));
+    return <rect x={pn.x} y={pn.y} width={pn.w} height={pn.h} rx={r} ry={r} {...common} />;
+  }
+  if (c.shape === "ellipse") return <ellipse cx={pn.x + pn.w / 2} cy={pn.y + pn.h / 2} rx={pn.w / 2} ry={pn.h / 2} {...common} />;
+  if (c.shape === "triangle" || c.shape === "diamond" || c.shape === "star" || c.shape === "hexagon") {
+    const pts = polygonPoints(c.shape, pn.w, pn.h, c.flip)
+      .map((p) => `${Math.round((pn.x + p.x) * 100) / 100},${Math.round((pn.y + p.y) * 100) / 100}`)
+      .join(" ");
+    return <polygon points={pts} {...common} />;
+  }
+  if (c.shape === "bracket" || c.shape === "brace") {
+    // open shapes spanning the panel's width; the arms point down (up when flipped)
+    const top = c.flip ? pn.y + pn.h : pn.y;
+    const bot = c.flip ? pn.y : pn.y + pn.h;
+    const { x, w } = pn;
+    let d: string;
+    if (c.shape === "bracket") d = `M${x},${bot} L${x},${top} L${x + w},${top} L${x + w},${bot}`;
+    else {
+      // a horizontal curly brace: ends at the arms' level, the middle tip on the other side
+      const mid = (top + bot) / 2;
+      const q = Math.min(w / 4, Math.abs(bot - top) * 2);
+      d = `M${x},${bot} Q${x},${mid} ${x + q},${mid} L${x + w / 2 - q},${mid} Q${x + w / 2},${mid} ${x + w / 2},${top} Q${x + w / 2},${mid} ${x + w / 2 + q},${mid} L${x + w - q},${mid} Q${x + w},${mid} ${x + w},${bot}`;
+    }
+    return <path d={d} {...common} fill="none" />;
+  }
+  const [{ x: x1, y: y1 }, { x: x2, y: y2 }] = lineEnds(pn, c);
   // arrowheads are drawn as triangles (not SVG markers), so every program shows them the same way
   const head = (fx: number, fy: number, tx: number, ty: number) => {
     const L = Math.max(6, c.width * 4);

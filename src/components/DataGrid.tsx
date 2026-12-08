@@ -802,12 +802,13 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   return (
     <div className="flex h-full flex-col">
       {/* Sheet toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap border-b border-sp-border bg-[#f5f8fb] px-3 py-1.5 text-[12px] [&>*]:shrink-0">
+      <div className="flex h-[38px] shrink-0 items-center gap-x-2 overflow-hidden whitespace-nowrap border-b border-sp-border bg-[#f5f8fb] px-3 text-[12px] [&>*]:shrink-0">
         <TableIcon kind={t.kind} size={16} />
-        <span className="max-w-[220px] truncate font-semibold text-[#1d3557]" title={t.name}>
+        <span className="min-w-[40px] max-w-[220px] !shrink truncate font-semibold text-[#1d3557]" title={t.name}>
           {t.name}
         </span>
-        <span className="text-[#7a8796]">
+        {/* in a narrow window this description is cut short instead of pushing the buttons onto a second row */}
+        <span className="min-w-0 !shrink truncate text-[#7a8796]">
           {TABLE_KIND_LABEL[t.kind]} table{t.entryMode !== "replicates" ? ` · ${t.entryMode === "meanSdN" ? "Mean, SD, N" : "Mean, SEM, N"}` : ""}
         </span>
         <div className="mx-2 h-4 w-px bg-sp-border" />

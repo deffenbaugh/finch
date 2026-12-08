@@ -588,14 +588,26 @@ export type LayoutContent =
   | ({ kind: "text"; text: string; align: "start" | "middle" | "end"; box: boolean } & LayoutFont)
   | {
       kind: "shape";
-      shape: ShapeKind;
+      shape: LayoutShapeKind;
       color: string;
       width: number;
       dash: LineDash;
       fill: string;
-      /** Lines and arrows run from the bottom-left to the top-right corner of the panel instead of top-left to bottom-right. */
+      /**
+       * Lines and arrows run from the bottom-left to the top-right corner of the panel instead of top-left to bottom-right.
+       * Triangles, brackets and braces are drawn upside down.
+       */
       flip?: boolean;
+      /** Lines and arrows run right-to-left (the arrowhead sits at the left end). */
+      reverse?: boolean;
+      /** Opacity of the fill, 0–1 (missing = 1). */
+      fillOpacity?: number;
+      /** Corner radius (points) of rounded rectangles. */
+      radius?: number;
     };
+
+/** Shapes that can be put on a layout page: the graph shapes plus a few more. */
+export type LayoutShapeKind = ShapeKind | "roundRect" | "triangle" | "diamond" | "star" | "hexagon" | "bracket" | "brace";
 
 export interface LayoutSpec {
   id: string;

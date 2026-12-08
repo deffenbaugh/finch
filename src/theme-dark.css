@@ -97,13 +97,13 @@ html.dark .border-\[\#e6ebf1\]:not(.keep-light) { border-color: hsl(212.7 21.2% 
 html.dark .text-\[\#1f5fa8\]:not(.keep-light) { color: hsl(212.0 62.0% 62.8%); }
 html.dark .bg-\[\#fdecea\]:not(.keep-light) { background-color: hsl(6.3 62.0% 15.1%); }
 html.dark .text-\[\#b71c1c\]:not(.keep-light) { color: hsl(0.0 66.1% 60.9%); }
+html.dark .border-\[\#bcc7d4\]:not(.keep-light) { border-color: hsl(212.5 16.4% 32.9%); }
+html.dark .text-\[\#26384d\]:not(.keep-light) { color: hsl(212.3 30.5% 76.0%); }
+html.dark .hover\:bg-\[\#e8f0fa\]:hover:not(.keep-light) { background-color: hsl(213.3 48.2% 15.9%); }
+html.dark .text-\[\#2f6fbd\]:not(.keep-light) { color: hsl(213.0 54.2% 57.0%); }
 html.dark .bg-\[\#c9d3df\]:not(.keep-light) { background-color: hsl(212.7 19.2% 25.0%); }
-html.dark .bg-\[\#fffdf5\]:not(.keep-light) { background-color: hsl(48.0 75.0% 13.1%); }
 html.dark .bg-\[\#cfd6df\]:not(.keep-light) { background-color: hsl(213.8 15.0% 24.0%); }
-html.dark .outline-\[\#2f6fbd\]:not(.keep-light) { outline-color: hsl(213.0 45.1% 52.2%); }
-html.dark .hover\:outline-\[\#8fb0d8\]:hover:not(.keep-light) { outline-color: hsl(212.9 36.3% 37.8%); }
 html.dark .bg-white\/95:not(.keep-light) { background-color: hsl(0.0 0.0% 11.5% / 0.95); }
-html.dark .bg-\[\#e5398c\]:not(.keep-light) { background-color: hsl(331.0 57.6% 46.6%); }
 html.dark .text-sp-blue:not(.keep-light) { color: hsl(212.0 62.0% 62.8%); }
 html.dark .hover\:border-sp-border:hover:not(.keep-light) { border-color: hsl(212.7 19.2% 30.1%); }
 html.dark .hover\:bg-white:hover:not(.keep-light) { background-color: hsl(0.0 0.0% 11.5%); }

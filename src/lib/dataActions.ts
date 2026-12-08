@@ -6,7 +6,8 @@
 import React from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useStore, findGraph, findLayout, findTable } from "../store/project";
-import type { LayoutContent, LayoutSpec, Project } from "../types";
+import type { LayoutContent, LayoutShapeKind, LayoutSpec, Project } from "../types";
+import { LINEAR_SHAPES } from "./layoutGeometry";
 import { notify, openPaths, resultsForTable } from "./actions";
 import { openFile, pickDirectory, saveFile, writeToPath } from "./io";
 import { elementToSvgString, pdfFonts, resizeSvg, svgSize, svgToCanvas, svgToPngBytes, MM_PER_PT } from "./export";
@@ -382,23 +383,47 @@ export function movePanelsToPage(layoutId: string, panelIds: string[], page: num
   });
 }
 
-/** Default content for a new text box, line, arrow, table or results panel. */
-export function newContent(kind: "text" | "line" | "arrow" | "rect" | "table" | "results", ref = ""): LayoutContent {
+/** Default content for a new text box, shape, table or results panel. */
+export function newContent(kind: "text" | "table" | "results" | LayoutShapeKind, ref = ""): LayoutContent {
   const font = { fontSize: 9, fontFamily: "Arial", color: "#000000" };
   if (kind === "text") return { kind: "text", text: "Text", align: "start", box: false, ...font, fontSize: 12 };
   if (kind === "table") return { kind: "table", tableId: ref, ...font };
   if (kind === "results") return { kind: "results", analysisId: ref, ...font };
-  return { kind: "shape", shape: kind === "line" ? "line" : kind === "arrow" ? "arrow" : "rect", color: "#000000", width: 1.25, dash: "solid", fill: "none" };
+  return { kind: "shape", shape: kind, color: "#000000", width: 1.25, dash: "solid", fill: "none" };
 }
 
-/** Put a text box, line, arrow, rectangle, data table or result table on a page. Returns the panel id. */
-export function addLayoutContent(layoutId: string, page: number, content: LayoutContent): string {
+/** Size of a new item placed with a click (not drawn by dragging). */
+export function defaultContentSize(content: LayoutContent, page: { w: number; h: number }): { w: number; h: number } {
+  if (content.kind === "shape") {
+    if (LINEAR_SHAPES.includes(content.shape)) return { w: 100, h: 0.01 };
+    if (content.shape === "bracket" || content.shape === "brace") return { w: 120, h: 14 };
+    if (content.shape === "rect" || content.shape === "roundRect") return { w: 120, h: 80 };
+    return { w: 80, h: 80 };
+  }
+  if (content.kind === "text") return { w: 180, h: 40 };
+  return { w: Math.min(360, page.w - 96), h: 220 };
+}
+
+/**
+ * Put a text box, shape, data table or result table on a page. Returns the panel id.
+ * `at` gives its box; without it the item gets a default size near the top third of the page.
+ */
+export function addLayoutContent(layoutId: string, page: number, content: LayoutContent, at?: { x: number; y: number; w: number; h: number; flip?: boolean; reverse?: boolean }): string {
   const id = uid("pn");
   editLayout(layoutId, (l) => {
     const { w: pw, h: ph } = pageSize(l);
-    const size = content.kind === "shape" ? (content.shape === "rect" ? { w: 120, h: 80 } : { w: 100, h: 0.01 }) : content.kind === "text" ? { w: 180, h: 40 } : { w: Math.min(360, pw - 96), h: 220 };
-    const n = l.panels.filter((p) => (p.page ?? 0) === page && p.content).length;
-    l.panels.push({ id, graphId: "", x: Math.round(pw / 2 - size.w / 2 + n * 12), y: Math.round(ph / 3 + n * 12), w: size.w, h: size.h, page, content });
+    const r = (v: number) => Math.round(v * 10) / 10;
+    let c = content;
+    let box: { x: number; y: number; w: number; h: number };
+    if (at) {
+      box = { x: r(at.x), y: r(at.y), w: Math.max(0.01, r(at.w)), h: Math.max(0.01, r(at.h)) };
+      if (c.kind === "shape" && (at.flip || at.reverse)) c = { ...c, flip: !!at.flip, reverse: !!at.reverse };
+    } else {
+      const size = defaultContentSize(content, { w: pw, h: ph });
+      const n = l.panels.filter((p) => (p.page ?? 0) === page && p.content).length;
+      box = { x: Math.round(pw / 2 - size.w / 2 + n * 12), y: Math.round(ph / 3 + n * 12), w: size.w, h: size.h };
+    }
+    l.panels.push({ id, graphId: "", ...box, page, content: c });
     l.pages = Math.max(pageCount(l), page + 1);
   });
   return id;
