@@ -348,7 +348,7 @@ describe("equation library = R nls on simulated data (automatic initial values)"
   it("competitive binding Ki (radioligand 2 nM, Kd 1 nM) and Cheng-Prusoff", () => {
     // nls(y ~ Bottom + (Top-Bottom)/(1+10^(x-(LogKi+log10(3)))))
     const r = nref.ki;
-    const fit = fitCurve("competitive_ki", r.x, r.y, { fixed: { RadioligandNM: 2, HotKdNM: 1 } });
+    const fit = fitCurve("competitive_ki", r.x, r.y, { fixed: { LigandConc: 2, LigandKd: 1 } });
     r.coef.forEach((c, j) => relClose(fit.params[j].value, c, 1e-4));
     const ic50 = fitCurve("log_inhibitor_3pl", r.x, r.y).params[2].value;
     relClose(Math.log10(chengPrusoff(10 ** ic50, 2, 1)), r.coef[2], 1e-4);
@@ -402,7 +402,7 @@ describe("curve-fitting options", () => {
   it("bounds, initial values by name, dependency and the ambiguous flag", () => {
     const r = nref.profile;
     const free = fitCurve("log_agonist_4pl", r.x, r.y);
-    const b = fitCurve("log_agonist_4pl", r.x, r.y, { bounds: { Top: [-Infinity, 90] }, initial: { HillSlope: 2 } });
+    const b = fitCurve("log_agonist_4pl", r.x, r.y, { bounds: { Top: [-Infinity, 90] }, initial: { nH: 2 } });
     expect(b.params[1].value).toBeLessThanOrEqual(90);
     if (free.params[1].value > 90) expect(b.params[1].atBound).toBe(true);
     expect(free.ambiguous).toBe(false);

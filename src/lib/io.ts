@@ -10,6 +10,7 @@ import { newTable, subcolumnCount } from "./factory";
 import { normalizeShape } from "./tableData";
 import { migrateGraph } from "./styles";
 import { uid } from "./ids";
+import { migrateCurveParamNames } from "../stats/nonlinear";
 import { applyTableContent, cellNumber, parseNumberLoose, parseTableCsv, rowsDelimiter, splitExcludedMark, tableCsvRows, type TableContent } from "./templates";
 
 export { parseNumberLoose };
@@ -138,8 +139,9 @@ export function decodeText(bytes: Uint8Array): string {
 /**
  * Version 2 (Finch 1.2): violins draw what the Error bars setting says.
  * Version 3: layouts have pages, and panels can hold data tables, result tables, text boxes, lines and arrows.
+ * Version 4: some curve-fit parameters were renamed (HillSlope → nH, YIntercept → Intercept, RadioligandNM / HotKdNM → LigandConc / LigandKd).
  */
-export const FILE_VERSION = 3;
+export const FILE_VERSION = 4;
 
 export function serializeProject(p: Project): string {
   return JSON.stringify({ format: "finch", fileVersion: FILE_VERSION, ...p }, null, 1);
@@ -218,6 +220,7 @@ export function parseProjectWithWarnings(text: string): { project: Project; warn
   if (lost) warnings.push(`${lost} analys${lost === 1 ? "is or graph was" : "es or graphs were"} left out because the data table ${lost === 1 ? "it uses is" : "they use is"} missing.`);
   for (const g of p.graphs) g.brackets = Array.isArray(g.brackets) ? g.brackets.filter(isObj) : [];
   for (const a of p.analyses) a.options = isObj(a.options) ? a.options : {};
+  if (version < 4) for (const a of p.analyses) if (a.type === "nonlin") migrateCurveParamNames(a.options);
   const graphIds = new Set(p.graphs.map((g) => g.id));
   const analysisIds = new Set(p.analyses.map((a) => a.id));
   // a panel shows a graph, or (version 3) a data table, a result table, a text box or a line / arrow

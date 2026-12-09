@@ -172,6 +172,31 @@ describe("project files are repaired", () => {
   });
 });
 
+describe("curve-fit parameters renamed in file version 4", () => {
+  it("older files keep their fixed values, initial values, shared and compared parameters", () => {
+    const t = newTable("xy", { datasets: 1, rows: 2 });
+    const text = JSON.stringify({
+      format: "finch", fileVersion: 3, name: "p", tables: [t], graphs: [], layouts: [],
+      analyses: [
+        { id: "a1", tableId: t.id, type: "nonlin", options: { model: "log_inhibitor_4pl", constraints: { HillSlope: { mode: "fixed", value: -1 } }, initialValues: { HillSlope: -2 }, shared: ["HillSlope", "Top"], compareParam: "HillSlope" } },
+        { id: "a2", tableId: t.id, type: "nonlin", options: { model: "competitive_ki", constraints: { RadioligandNM: { mode: "fixed", value: 2 }, HotKdNM: { mode: "fixed", value: 1 } } } },
+        { id: "a3", tableId: t.id, type: "nonlin", options: { model: "straight_line", compareParam: "YIntercept" } },
+        { id: "a4", tableId: t.id, type: "nonlin", options: { useEquation: true, equation: "Y = A*X^HillSlope", initialValues: { HillSlope: 1 } } },
+        { id: "a5", tableId: t.id, type: "nonlin", options: { initialValues: { HillSlope: 1 } } },
+      ],
+    });
+    const o = parseProject(text).analyses.map((a) => a.options);
+    expect(o[0].constraints).toEqual({ nH: { mode: "fixed", value: -1 } });
+    expect(o[0].initialValues).toEqual({ nH: -2 });
+    expect(o[0].shared).toEqual(["nH", "Top"]);
+    expect(o[0].compareParam).toBe("nH");
+    expect(Object.keys(o[1].constraints!)).toEqual(["LigandConc", "LigandKd"]);
+    expect(o[2].compareParam).toBe("Intercept");
+    expect(o[3].initialValues).toEqual({ HillSlope: 1 }); // a typed equation keeps its own names
+    expect(o[4].initialValues).toEqual({ nH: 1 }); // no model saved = the default four-parameter model
+  });
+});
+
 describe("deleting a compared data set", () => {
   it("is flagged instead of quietly comparing other data sets", () => {
     const t = newTable("column", { datasets: 3 });

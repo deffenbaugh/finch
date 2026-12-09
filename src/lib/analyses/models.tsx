@@ -508,7 +508,13 @@ export function LinregOptions({ opts, set }: AnalysisOptionsProps) {
 // ---------------------------------------------------------------- nonlinear regression
 
 /** Parameters that a model can't estimate from the data: their values must be entered (fixed). */
-export const REQUIRED_FIXED: Partial<Record<ModelId, string[]>> = { operational_agonist: ["Emax"], competitive_ki: ["RadioligandNM", "HotKdNM"] };
+/** A model's name as it reads inside a sentence: trailing details dropped, common words in lower case (names of people stay capitalized). */
+export function sentenceModelName(name: string): string {
+  const base = name.replace(/\s*\([^()]*\)\s*$/, "");
+  return /^(Four|Three|Two|Five|Single|Double|Monomolecular|Saturation|Competition|Quadratic|Cubic|Quartic|Straight|Sine|Power|Exponential|Logistic|Substrate|Sum|Biphasic|Bell|Specific)\b/.test(base) ? base[0].toLowerCase() + base.slice(1) : base;
+}
+
+export const REQUIRED_FIXED: Partial<Record<ModelId, string[]>> = { operational_agonist: ["Emax"], competitive_ki: ["LigandConc", "LigandKd"] };
 
 /** The curve model chosen in the options: a built-in model or the user's typed equation (may throw EquationError). */
 export function nonlinModel(o: AnalysisOptions): { model: CurveModel; id: ModelId | null } {
@@ -665,7 +671,7 @@ export function runNonlin(spec: AnalysisSpec, t: DataTable, res: ResultSheet, ds
     const parts = fit.params
       .filter((p) => !p.fixed)
       .map((p) => `${p.name} = ${fmt(p.value)}${Number.isFinite(p.ci[0]) ? ` [${pct(conf)} CI ${fmtCI(p.ci[0], p.ci[1])}]` : ""}`);
-    main.reportSentence = `${dsTitle(t, f0.i)} was fit to the ${model.name.replace(/\s*\([^()]*\)\s*$/, "")} model by ${fit.robust ? "robust regression" : weighting === "none" ? "least-squares nonlinear regression" : `weighted (${weighting}) nonlinear regression`} (n = ${fit.n}${fit.outliers.length ? `, ${fit.outliers.length} outlier${fit.outliers.length === 1 ? "" : "s"} removed` : ""}): ${parts.join(", ")}; R² = ${fmt(fit.r2, 3)}.`;
+    main.reportSentence = `${dsTitle(t, f0.i)} was fit to the ${sentenceModelName(model.name)} model by ${fit.robust ? "robust regression" : weighting === "none" ? "least-squares nonlinear regression" : `weighted (${weighting}) nonlinear regression`} (n = ${fit.n}${fit.outliers.length ? `, ${fit.outliers.length} outlier${fit.outliers.length === 1 ? "" : "s"} removed` : ""}): ${parts.join(", ")}; R² = ${fmt(fit.r2, 3)}.`;
   }
   res.sections.push(main);
   const amb = ok.filter((f) => f.fit!.ambiguous);

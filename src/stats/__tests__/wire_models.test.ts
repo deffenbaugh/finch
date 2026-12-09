@@ -175,7 +175,7 @@ describe("nonlinear regression", () => {
     expect(row(g, "Replicates test: lack of fit F (DFn, DFd)")[0]).toBe("1.123 (7, 11)");
     close(num(row(g, "Replicates test: P")[0]), 0.414311086);
     expect(r.curves[0].predBand).toBeTypeOf("function");
-    expect(s.reportSentence).toMatch(/^A was fit to the log\(inhibitor\) vs\. response -- Variable slope model by least-squares nonlinear regression \(n = 22\): Bottom = 8\.181/);
+    expect(s.reportSentence).toMatch(/^A was fit to the four-parameter logistic model by least-squares nonlinear regression \(n = 22\): Bottom = 8\.181/);
     expect(r.assumptions!.some((a) => a.name === "Replicates test: A")).toBe(true);
   });
   it("profile-likelihood 95% CIs match confint(nls)", () => {
@@ -192,7 +192,7 @@ describe("nonlinear regression", () => {
     const rows = sec(fixed, "Curve fit results").table!.rows;
     expect(rows.find((x) => x[0] === "Bottom")![1]).toBe("5 (fixed)");
     close(num(rows.find((x) => x[0] === "LogIC50")![1]), -6.6054512958); // nls(Y ~ 5 + (T-5)/(1+10^((C-X)*H)), ...)
-    close(num(rows.find((x) => x[0] === "HillSlope")![1]), -0.8600323266);
+    close(num(rows.find((x) => x[0] === "nH")![1]), -0.8600323266);
     const w = run("nonlin", doseResp(), { model: "log_inhibitor_4pl", weighting: "1/Y^2" });
     // nls(..., weights = 1/Y^2): C = -6.603647752, H = -1.027819328
     close(num(sec(w, "Curve fit results").table!.rows.find((x) => x[0] === "LogIC50")![1]), -6.603647752);
@@ -208,9 +208,9 @@ describe("nonlinear regression", () => {
   });
   it("models that need fixed values ask for them; competitive Ki matches nls", () => {
     const miss = run("nonlin", doseResp(), { model: "competitive_ki" });
-    expect(miss.error).toMatch(/needs fixed values for RadioligandNM and HotKdNM/);
+    expect(miss.error).toMatch(/needs fixed values for LigandConc and LigandKd/);
     expect(run("nonlin", doseResp(), { model: "operational_agonist" }).error).toMatch(/Emax/);
-    const r = run("nonlin", doseResp(), { model: "competitive_ki", constraints: { RadioligandNM: { mode: "fixed", value: 2 }, HotKdNM: { mode: "fixed", value: 1 } } });
+    const r = run("nonlin", doseResp(), { model: "competitive_ki", constraints: { LigandConc: { mode: "fixed", value: 2 }, LigandKd: { mode: "fixed", value: 1 } } });
     // nls(Y ~ B + (T-B)/(1+10^(X-(K+log10(1+2/1)))), start = list(B=5, T=100, K=-7)): K = -7.109329394, 10^K = 7.774466664e-08
     const rows = sec(r, "Curve fit results").table!.rows;
     close(num(rows.find((x) => x[0] === "LogKi")![1]), -7.109329394);

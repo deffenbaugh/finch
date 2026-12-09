@@ -118,10 +118,10 @@ function sigmoidDerived(p: number[], ci: Array<[number, number]>, label: string)
 export const MODELS: Record<ModelId, ModelDef> = {
   log_agonist_4pl: {
     id: "log_agonist_4pl",
-    name: "log(agonist) vs. response -- Variable slope (four parameters)",
-    group: "Dose-response - Stimulation",
-    equation: "Y = Bottom + (Top-Bottom)/(1+10^((LogEC50-X)*HillSlope))",
-    params: ["Bottom", "Top", "LogEC50", "HillSlope"],
+    name: "Four-parameter logistic (increasing, log dose)",
+    group: "Dose–response, increasing",
+    equation: "Y = Bottom + (Top-Bottom)/(1+10^((LogEC50-X)*nH))",
+    params: ["Bottom", "Top", "LogEC50", "nH"],
     f: (x, [b, t, c, h]) => b + (t - b) / (1 + Math.pow(10, (c - x) * h)),
     grad: (x, [b, t, c, h]) => {
       const e = Math.pow(10, (c - x) * h);
@@ -135,10 +135,10 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   log_inhibitor_4pl: {
     id: "log_inhibitor_4pl",
-    name: "log(inhibitor) vs. response -- Variable slope (four parameters)",
-    group: "Dose-response - Inhibition",
-    equation: "Y = Bottom + (Top-Bottom)/(1+10^((LogIC50-X)*HillSlope))",
-    params: ["Bottom", "Top", "LogIC50", "HillSlope"],
+    name: "Four-parameter logistic (decreasing, log dose)",
+    group: "Dose–response, decreasing",
+    equation: "Y = Bottom + (Top-Bottom)/(1+10^((LogIC50-X)*nH))",
+    params: ["Bottom", "Top", "LogIC50", "nH"],
     f: (x, [b, t, c, h]) => b + (t - b) / (1 + Math.pow(10, (c - x) * h)),
     grad: (x, [b, t, c, h]) => {
       const e = Math.pow(10, (c - x) * h);
@@ -155,8 +155,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   log_agonist_3pl: {
     id: "log_agonist_3pl",
-    name: "log(agonist) vs. response (three parameters, HillSlope = 1)",
-    group: "Dose-response - Stimulation",
+    name: "Three-parameter logistic (increasing, log dose, nH = 1)",
+    group: "Dose–response, increasing",
     equation: "Y = Bottom + (Top-Bottom)/(1+10^(LogEC50-X))",
     params: ["Bottom", "Top", "LogEC50"],
     f: (x, [b, t, c]) => b + (t - b) / (1 + Math.pow(10, c - x)),
@@ -171,8 +171,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   log_inhibitor_3pl: {
     id: "log_inhibitor_3pl",
-    name: "log(inhibitor) vs. response (three parameters, HillSlope = -1)",
-    group: "Dose-response - Inhibition",
+    name: "Three-parameter logistic (decreasing, log dose, nH = −1)",
+    group: "Dose–response, decreasing",
     equation: "Y = Bottom + (Top-Bottom)/(1+10^(X-LogIC50))",
     params: ["Bottom", "Top", "LogIC50"],
     f: (x, [b, t, c]) => b + (t - b) / (1 + Math.pow(10, x - c)),
@@ -187,7 +187,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   michaelis_menten: {
     id: "michaelis_menten",
-    name: "Michaelis-Menten",
+    name: "Michaelis–Menten",
     group: "Enzyme kinetics",
     equation: "Y = Vmax*X/(Km + X)",
     params: ["Vmax", "Km"],
@@ -211,7 +211,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   one_phase_decay: {
     id: "one_phase_decay",
-    name: "One phase decay",
+    name: "Single exponential decay",
     group: "Exponential",
     equation: "Y = (Y0 - Plateau)*exp(-K*X) + Plateau",
     params: ["Y0", "Plateau", "K"],
@@ -235,7 +235,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   one_phase_association: {
     id: "one_phase_association",
-    name: "One phase association",
+    name: "Single exponential rise to a plateau",
     group: "Exponential",
     equation: "Y = Y0 + (Plateau - Y0)*(1 - exp(-K*X))",
     params: ["Y0", "Plateau", "K"],
@@ -261,8 +261,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
     id: "straight_line",
     name: "Straight line",
     group: "Lines",
-    equation: "Y = YIntercept + Slope*X",
-    params: ["YIntercept", "Slope"],
+    equation: "Y = Intercept + Slope*X",
+    params: ["Intercept", "Slope"],
     f: (x, [a, b]) => a + b * x,
     grad: (x) => [1, x],
     init: (x, y) => {
@@ -278,10 +278,10 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   log_agonist_norm: {
     id: "log_agonist_norm",
-    name: "log(agonist) vs. normalized response -- Variable slope",
-    group: "Dose-response - Stimulation",
-    equation: "Y = 100/(1+10^((LogEC50-X)*HillSlope))",
-    params: ["LogEC50", "HillSlope"],
+    name: "Two-parameter logistic (increasing 0 to 100%, log dose)",
+    group: "Dose–response, increasing",
+    equation: "Y = 100/(1+10^((LogEC50-X)*nH))",
+    params: ["LogEC50", "nH"],
     f: (x, [c, h]) => 100 / (1 + Math.pow(10, (c - x) * h)),
     grad: numGrad((x, [c, h]) => 100 / (1 + Math.pow(10, (c - x) * h))),
     init: (x, y) => {
@@ -293,10 +293,10 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   log_inhibitor_norm: {
     id: "log_inhibitor_norm",
-    name: "log(inhibitor) vs. normalized response -- Variable slope",
-    group: "Dose-response - Inhibition",
-    equation: "Y = 100/(1+10^((X-LogIC50)*HillSlope))",
-    params: ["LogIC50", "HillSlope"],
+    name: "Two-parameter logistic (decreasing 100 to 0%, log dose)",
+    group: "Dose–response, decreasing",
+    equation: "Y = 100/(1+10^((X-LogIC50)*nH))",
+    params: ["LogIC50", "nH"],
     f: (x, [c, h]) => 100 / (1 + Math.pow(10, (x - c) * h)),
     grad: numGrad((x, [c, h]) => 100 / (1 + Math.pow(10, (x - c) * h))),
     init: (x, y) => {
@@ -308,8 +308,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   one_site_binding: {
     id: "one_site_binding",
-    name: "One site -- Specific binding",
-    group: "Binding - Saturation",
+    name: "Saturation binding, one site (specific)",
+    group: "Receptor binding: saturation",
     equation: "Y = Bmax*X/(Kd + X)",
     params: ["Bmax", "Kd"],
     f: (x, [b, k]) => (b * x) / (k + x),
@@ -319,8 +319,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   specific_binding_hill: {
     id: "specific_binding_hill",
-    name: "Specific binding with Hill slope",
-    group: "Binding - Saturation",
+    name: "Saturation binding with Hill coefficient (specific)",
+    group: "Receptor binding: saturation",
     equation: "Y = Bmax*X^h/(Kd^h + X^h)",
     params: ["Bmax", "Kd", "h"],
     f: (x, [b, k, h]) => (b * Math.pow(x, h)) / (Math.pow(k, h) + Math.pow(x, h)),
@@ -358,7 +358,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   two_phase_decay: {
     id: "two_phase_decay",
-    name: "Two phase decay",
+    name: "Double exponential decay",
     group: "Exponential",
     equation: "Y = Plateau + SpanFast*exp(-KFast*X) + SpanSlow*exp(-KSlow*X)",
     params: ["Plateau", "SpanFast", "KFast", "SpanSlow", "KSlow"],
@@ -411,7 +411,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   polynomial2: {
     id: "polynomial2",
-    name: "Second order polynomial (quadratic)",
+    name: "Quadratic polynomial",
     group: "Lines",
     equation: "Y = B0 + B1*X + B2*X^2",
     params: ["B0", "B1", "B2"],
@@ -421,7 +421,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   exponential_plateau: {
     id: "exponential_plateau",
-    name: "Exponential growth to a plateau",
+    name: "Monomolecular growth (exponential approach to a maximum)",
     group: "Exponential",
     equation: "Y = YM - (YM-Y0)*exp(-K*X)",
     params: ["Y0", "YM", "K"],
@@ -438,7 +438,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   two_phase_association: {
     id: "two_phase_association",
-    name: "Two phase association",
+    name: "Double exponential rise to a plateau",
     group: "Exponential",
     equation: "Y = Y0 + (Plateau-Y0)*PercentFast/100*(1-exp(-KFast*X)) + (Plateau-Y0)*(1-PercentFast/100)*(1-exp(-KSlow*X))",
     params: ["Y0", "Plateau", "PercentFast", "KFast", "KSlow"],
@@ -542,10 +542,10 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   asymmetric_5pl: {
     id: "asymmetric_5pl",
-    name: "Asymmetric sigmoidal, five parameters (log X)",
-    group: "Dose-response - Special",
-    equation: "Y = Bottom + (Top-Bottom)/(1+10^((LogXb-X)*HillSlope))^S",
-    params: ["Bottom", "Top", "LogXb", "HillSlope", "S"],
+    name: "Five-parameter logistic (asymmetric, log dose)",
+    group: "Dose–response, other shapes",
+    equation: "Y = Bottom + (Top-Bottom)/(1+10^((LogXb-X)*nH))^S",
+    params: ["Bottom", "Top", "LogXb", "nH", "S"],
     f: (x, [b, t, c, h, s]) => b + (t - b) / Math.pow(1 + Math.pow(10, (c - x) * h), s),
     grad: numGrad((x, [b, t, c, h, s]) => b + (t - b) / Math.pow(1 + Math.pow(10, (c - x) * h), s)),
     init: (x, y) => [...initSigmoid(x, y, 0), 1],
@@ -560,7 +560,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   biphasic: {
     id: "biphasic",
     name: "Biphasic dose-response (log X)",
-    group: "Dose-response - Special",
+    group: "Dose–response, other shapes",
     equation: "Y = Bottom + (Top-Bottom)*Frac/(1+10^((LogEC50_1-X)*nH1)) + (Top-Bottom)*(1-Frac)/(1+10^((LogEC50_2-X)*nH2))",
     params: ["Bottom", "Top", "Frac", "LogEC50_1", "nH1", "LogEC50_2", "nH2"],
     f: (x, [b, t, fr, c1, h1, c2, h2]) => b + ((t - b) * fr) / (1 + Math.pow(10, (c1 - x) * h1)) + ((t - b) * (1 - fr)) / (1 + Math.pow(10, (c2 - x) * h2)),
@@ -574,7 +574,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   bell_shaped: {
     id: "bell_shaped",
     name: "Bell-shaped dose-response (log X)",
-    group: "Dose-response - Special",
+    group: "Dose–response, other shapes",
     equation: "Y = Dip + (Plateau1-Dip)/(1+10^((X-LogEC50_1)*nH1)) + (Plateau2-Dip)/(1+10^((LogEC50_2-X)*nH2))",
     params: ["Dip", "Plateau1", "Plateau2", "LogEC50_1", "nH1", "LogEC50_2", "nH2"],
     f: (x, [d, p1, p2, c1, h1, c2, h2]) => d + (p1 - d) / (1 + Math.pow(10, (x - c1) * h1)) + (p2 - d) / (1 + Math.pow(10, (c2 - x) * h2)),
@@ -591,8 +591,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   operational_agonist: {
     id: "operational_agonist",
-    name: "Operational model of agonism (log X; fix Emax)",
-    group: "Dose-response - Special",
+    name: "Black–Leff operational model (log dose; fix Emax)",
+    group: "Dose–response, other shapes",
     equation: "Y = Basal + (Emax-Basal)/(1+((10^LogKA+10^X)/(10^(LogTau+X)))^n)",
     params: ["LogKA", "LogTau", "Basal", "Emax", "n"],
     f: (x, [ka, tau, basal, emax, n]) => basal + (emax - basal) / (1 + Math.pow((Math.pow(10, ka) + Math.pow(10, x)) / Math.pow(10, tau + x), n)),
@@ -608,10 +608,10 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   competitive_ki: {
     id: "competitive_ki",
-    name: "Competitive binding, one site: Ki (fix RadioligandNM and HotKdNM)",
-    group: "Binding - Competitive",
-    equation: "Y = Bottom + (Top-Bottom)/(1+10^(X-log10(10^LogKi*(1+RadioligandNM/HotKdNM))))",
-    params: ["Bottom", "Top", "LogKi", "RadioligandNM", "HotKdNM"],
+    name: "Competition binding, one site (Ki by Cheng–Prusoff; fix LigandConc and LigandKd)",
+    group: "Receptor binding: competition",
+    equation: "Y = Bottom + (Top-Bottom)/(1+10^(X-log10(10^LogKi*(1+LigandConc/LigandKd))))",
+    params: ["Bottom", "Top", "LogKi", "LigandConc", "LigandKd"],
     f: (x, [b, t, ki, l, kd]) => b + (t - b) / (1 + Math.pow(10, x - (ki + Math.log10(1 + l / kd)))),
     grad: numGrad((x, [b, t, ki, l, kd]) => b + (t - b) / (1 + Math.pow(10, x - (ki + Math.log10(1 + l / kd))))),
     init: (x, y, fixed) => {
@@ -624,8 +624,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   one_site_total: {
     id: "one_site_total",
-    name: "One-site total binding (specific + nonspecific)",
-    group: "Binding - Saturation",
+    name: "Saturation binding, one site (total = specific + nonspecific)",
+    group: "Receptor binding: saturation",
     equation: "Y = Bmax*X/(Kd+X) + NS*X + Background",
     params: ["Bmax", "Kd", "NS", "Background"],
     f: (x, [bm, kd, ns, bg]) => (bm * x) / (kd + x) + ns * x + bg,
@@ -643,8 +643,8 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   two_site_binding: {
     id: "two_site_binding",
-    name: "Two-site specific binding",
-    group: "Binding - Saturation",
+    name: "Saturation binding, two sites (specific)",
+    group: "Receptor binding: saturation",
     equation: "Y = BmaxHi*X/(KdHi+X) + BmaxLo*X/(KdLo+X)",
     params: ["BmaxHi", "KdHi", "BmaxLo", "KdLo"],
     f: (x, [b1, k1, b2, k2]) => (b1 * x) / (k1 + x) + (b2 * x) / (k2 + x),
@@ -658,7 +658,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   allosteric_sigmoidal: {
     id: "allosteric_sigmoidal",
-    name: "Allosteric sigmoidal",
+    name: "Hill equation (cooperative enzyme)",
     group: "Enzyme kinetics",
     equation: "Y = Vmax*X^h/(Khalf^h + X^h)",
     params: ["Vmax", "Khalf", "h"],
@@ -730,7 +730,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   polynomial3: {
     id: "polynomial3",
-    name: "Third order polynomial (cubic)",
+    name: "Cubic polynomial",
     group: "Lines",
     equation: "Y = B0 + B1*X + B2*X^2 + B3*X^3",
     params: ["B0", "B1", "B2", "B3"],
@@ -740,7 +740,7 @@ export const MODELS: Record<ModelId, ModelDef> = {
   },
   polynomial4: {
     id: "polynomial4",
-    name: "Fourth order polynomial (quartic)",
+    name: "Quartic polynomial",
     group: "Lines",
     equation: "Y = B0 + B1*X + B2*X^2 + B3*X^3 + B4*X^4",
     params: ["B0", "B1", "B2", "B3", "B4"],
@@ -1491,4 +1491,45 @@ export function aiccCompare(a1: number, a2: number) {
   const d = a2 - a1;
   const p2 = 1 / (1 + Math.exp(0.5 * d)); // same as e^(-d/2) / (1 + e^(-d/2)) without overflow
   return { delta: d, prob2: p2, prob1: 1 - p2 };
+}
+
+/**
+ * Parameter names before file version 4, by model. Older project files store
+ * constraints, initial values, shared and compared parameters under these names.
+ */
+const OLD_PARAM_NAMES: Partial<Record<ModelId, Record<string, string>>> = {
+  log_agonist_4pl: { HillSlope: "nH" },
+  log_inhibitor_4pl: { HillSlope: "nH" },
+  log_agonist_norm: { HillSlope: "nH" },
+  log_inhibitor_norm: { HillSlope: "nH" },
+  asymmetric_5pl: { HillSlope: "nH" },
+  straight_line: { YIntercept: "Intercept" },
+  competitive_ki: { RadioligandNM: "LigandConc", HotKdNM: "LigandKd" },
+};
+
+/** Rename old parameter names in a curve fit's saved options (custom equations keep their own names). */
+export function migrateCurveParamNames(o: {
+  model?: ModelId;
+  useEquation?: boolean;
+  compareParam?: string;
+  shared?: string[];
+  constraints?: Record<string, unknown>;
+  initialValues?: Record<string, number>;
+}): void {
+  if (o.useEquation) return;
+  const map = OLD_PARAM_NAMES[o.model ?? "log_agonist_4pl"];
+  if (!map) return;
+  const rename = (k: string) => map[k] ?? k;
+  if (typeof o.compareParam === "string") o.compareParam = rename(o.compareParam);
+  if (Array.isArray(o.shared)) o.shared = o.shared.map((k) => (typeof k === "string" ? rename(k) : k));
+  for (const key of ["constraints", "initialValues"] as const) {
+    const rec = o[key] as Record<string, unknown> | undefined;
+    if (!rec || typeof rec !== "object") continue;
+    for (const [oldName, newName] of Object.entries(map)) {
+      if (oldName in rec && !(newName in rec)) {
+        rec[newName] = rec[oldName];
+        delete rec[oldName];
+      }
+    }
+  }
 }
