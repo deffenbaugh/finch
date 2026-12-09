@@ -45,7 +45,7 @@ const SECTIONS: Array<{ title: string; hint?: string; fields: Field[] }> = [
       { sec: "format", key: "width", label: "Graph width (pt)", type: "num", def: 260, auto: true, step: 10, min: 60, max: 1200 },
       { sec: "format", key: "height", label: "Graph height (pt)", type: "num", def: 220, auto: true, step: 10, min: 60, max: 1200 },
       { sec: "format", key: "titleFontSize", label: "Title size (pt)", type: "num", def: 15, auto: true, step: 0.5, min: 4, max: 72 },
-      { sec: "format", key: "titleBold", label: "Bold title", type: "bool", def: true },
+      { sec: "format", key: "titleBold", label: "Bold title", type: "bool", def: false },
       { sec: "axis", key: "titleBold", label: "Bold axis titles", type: "bool", def: AX.titleBold },
       { sec: "axis", key: "titleItalic", label: "Italic axis titles", type: "bool", def: AX.titleItalic },
       { sec: "axis", key: "labelBold", label: "Bold axis numbers / labels", type: "bool", def: AX.labelBold },

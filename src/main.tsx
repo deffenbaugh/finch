@@ -38,8 +38,8 @@ import { createLayoutWith } from "./lib/actions";
 const q = new URLSearchParams(window.location.search);
 // automated click-through tests (scripts/ui-tests.mjs) reach the store and catalogs through this hook
 if (q.get("uitest")) {
-  void Promise.all([import("./lib/analyses"), import("./lib/samples"), import("./lib/commands"), import("./lib/factory"), import("./components/ToolsHost"), import("./lib/changeLog")]).then(([an, sm, cmd, fac, tools, log]) => {
-    (window as unknown as { __finch: unknown }).__finch = { useStore, ANALYSES: an.ANALYSES, runAnalysis: an.runAnalysis, SAMPLES: sm.SAMPLES, buildSample: sm.buildSample, runCommand: cmd.runCommand, allowedGraphKinds: fac.allowedGraphKinds, openTool: tools.openTool, changeLog: log.changeLog, flushChanges: log.flushChanges };
+  void Promise.all([import("./lib/analyses"), import("./lib/samples"), import("./lib/commands"), import("./lib/factory"), import("./components/ToolsHost"), import("./lib/changeLog"), import("./lib/actions")]).then(([an, sm, cmd, fac, tools, log, act]) => {
+    (window as unknown as { __finch: unknown }).__finch = { useStore, ANALYSES: an.ANALYSES, runAnalysis: an.runAnalysis, SAMPLES: sm.SAMPLES, buildSample: sm.buildSample, runCommand: cmd.runCommand, allowedGraphKinds: fac.allowedGraphKinds, openTool: tools.openTool, changeLog: log.changeLog, flushChanges: log.flushChanges, addPValueBrackets: act.addPValueBrackets };
   });
 }
 const sample = q.get("sample") as SampleId | null;

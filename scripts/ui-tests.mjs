@@ -346,6 +346,22 @@ const scenarios = {
     return "checks list opened";
   },
 
+  /** Two analyses compare the same groups: adding brackets asks which results sheet to use. */
+  async pSource(page) {
+    await page.goto("sample=groups&view=graph");
+    await page.eval(`${st}.apply((d) => void d.analyses.push({ id: "tt", name: "t test of Vehicle and Low dose", tableId: d.tables[0].id, type: "ttest", options: { a: 0, b: 1, paired: false, welch: false, tails: "two" } }))`);
+    await page.eval(`${F}.addPValueBrackets(${st}.selection.id)`);
+    await page.until(modalOpen);
+    await page.healthy("results chooser");
+    await page.click('[aria-modal="true"] label', "t test of Vehicle");
+    await page.click('[aria-modal="true"] button', "Add brackets");
+    await page.until(`!${modalOpen}`);
+    const g = `${st}.project.graphs.find((x) => x.id === ${st}.selection.id)`;
+    await page.until(`${g}.brackets.length === 1 && ${g}.brackets[0].sourceId === "tt" && ${g}.pSourceId === "tt"`);
+    await page.healthy("brackets from the t test");
+    return "chooser shown, brackets from the chosen sheet";
+  },
+
   /** A long table: only nearby rows are drawn, scrolling and jumping to the end still work. */
   async bigTable(page) {
     await page.goto("sample=groups");
@@ -370,6 +386,63 @@ const scenarios = {
     await page.until(`!!document.querySelector('[data-cell="0-1"]')`);
     await page.healthy("big table");
     return `3000 rows, ${drawn} cells drawn`;
+  },
+
+  /**
+   * Responsiveness: time from a graph edit (or a sheet switch) until the next frame is drawn,
+   * for every sample graph. Fails above 250 ms; FINCH_PROFILE=1 also prints where the time goes
+   * for the slowest graph (build with `npx vite build --minify false --outDir dist-prof` and run
+   * with FINCH_DIST=dist-prof for readable names).
+   */
+  async perf(page) {
+    const frame = `new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))`;
+    const timeIt = (expr) => page.eval(`(async () => { await ${frame}; const t0 = performance.now(); ${expr}; await ${frame}; return performance.now() - t0; })()`);
+    const gsel = `${st}.project.graphs.find((x) => x.id === ${st}.selection?.id)`;
+    const edit = (body) => `${st}.apply((d) => { const g = d.graphs.find((x) => x.id === ${st}.selection.id); ${body} })`;
+    const ids = await (await page.goto("sample=groups"), page.eval(`${F}.SAMPLES.map((s) => s.id)`));
+    const rows = [];
+    for (const id of ids) {
+      await page.goto(`sample=${id}&view=graph`);
+      if (!(await page.eval(`!!${gsel}`))) continue;
+      const kind = await page.eval(`${gsel}.kind`);
+      const times = { reverse: [], pointSize: [], toTable: [], toGraph: [] };
+      for (let k = 0; k < 3; k++) {
+        times.reverse.push(await timeIt(edit("g.format.yAxis.reverse = !g.format.yAxis.reverse;")));
+        times.pointSize.push(await timeIt(edit("g.format.pointSize = (g.format.pointSize ?? 5) + 0.5;")));
+      }
+      const gid = await page.eval(`${st}.selection.id`);
+      const tid = await page.eval(`${gsel}.tableId`);
+      for (let k = 0; k < 2; k++) {
+        times.toTable.push(await timeIt(`${st}.select({ type: "table", id: ${JSON.stringify(tid)} })`));
+        times.toGraph.push(await timeIt(`${st}.select({ type: "graph", id: ${JSON.stringify(gid)} })`));
+      }
+      const med = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
+      rows.push({ id, kind, ...Object.fromEntries(Object.entries(times).map(([k, v]) => [k, Math.round(med(v))])) });
+    }
+    rows.sort((a, b) => b.reverse + b.pointSize - (a.reverse + a.pointSize));
+    console.log("      graph edit / sheet switch, ms (median):");
+    for (const r of rows) console.log(`      ${r.id.padEnd(14)} ${r.kind.padEnd(14)} reverse ${String(r.reverse).padStart(4)}  point size ${String(r.pointSize).padStart(4)}  → table ${String(r.toTable).padStart(4)}  → graph ${String(r.toGraph).padStart(4)}`);
+    if (process.env.FINCH_PROFILE) {
+      await page.goto(`sample=${rows[0].id}&view=graph`);
+      await page.send("Profiler.enable");
+      await page.send("Profiler.setSamplingInterval", { interval: 200 });
+      await page.send("Profiler.start");
+      for (let k = 0; k < 6; k++) await timeIt(edit("g.format.yAxis.reverse = !g.format.yAxis.reverse;"));
+      const { profile } = await page.send("Profiler.stop");
+      const self = new Map();
+      const dt = new Map();
+      profile.samples.forEach((s, i) => dt.set(s, (dt.get(s) ?? 0) + (profile.timeDeltas[i] ?? 0)));
+      for (const n of profile.nodes) {
+        const cf = n.callFrame;
+        const key = `${cf.functionName || "(anonymous)"} ${cf.url.split("/").pop()}:${cf.lineNumber + 1}`;
+        self.set(key, (self.get(key) ?? 0) + (dt.get(n.id) ?? 0) / 1000);
+      }
+      console.log(`      profile of 6 edits on ${rows[0].id} (self time, ms):`);
+      for (const [k, v] of [...self].sort((a, b) => b[1] - a[1]).slice(0, 30)) console.log(`        ${v.toFixed(1).padStart(8)}  ${k}`);
+    }
+    const slow = rows.filter((r) => Math.max(r.reverse, r.pointSize, r.toTable, r.toGraph) > 250);
+    if (slow.length) throw new Error(`slow (> 250 ms): ${slow.map((r) => r.id).join(", ")}`);
+    return `${rows.length} graphs`;
   },
 
   /** Every visible control has a name a screen reader can announce. */
@@ -442,7 +515,7 @@ const scenarios = {
 // ---------------------------------------------------------------- run
 
 async function main() {
-  start(join(root, "node_modules", ".bin", "vite"), ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"], { cwd: root });
+  start(join(root, "node_modules", ".bin", "vite"), ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1", ...(process.env.FINCH_DIST ? ["--outDir", process.env.FINCH_DIST] : [])], { cwd: root });
   await waitFor(BASE);
   const profile = mkdtempSync(join(tmpdir(), "finch-ui-"));
   start(CHROME, ["--headless=new", "--disable-gpu", `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`, "--window-size=1400,900", "--no-first-run", "--no-default-browser-check", "about:blank"]);

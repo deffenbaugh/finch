@@ -24,6 +24,7 @@ export type Dialog =
   | { kind: "layoutGraphs"; layoutId?: string; preselect: string[] }
   | { kind: "uniform"; graphIds: string[]; sourceId: string }
   | { kind: "settings" }
+  | { kind: "pSource"; graphId: string; onlySignificant: boolean }
   | null;
 
 interface State {

@@ -11,7 +11,7 @@ import { useGraphSelection } from "./GraphEditor";
 import { useReorder } from "./reorder";
 import { resolveStyle } from "../lib/styles";
 import { allowedGraphKinds, hasCategoryAxis, letter } from "../lib/factory";
-import { addPValueBrackets, autoArrangeLayout, changeGraphKind, moveDataset, relabelBrackets } from "../lib/actions";
+import { addPValueBrackets, autoArrangeLayout, bracketSources, changeGraphKind, moveDataset, relabelBrackets, setGraphPSource } from "../lib/actions";
 import { uid } from "../lib/ids";
 import { graphLinked, groupKey, linkGraph, unlinkGraph, takesPart } from "../lib/groupColors";
 
@@ -314,6 +314,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                 <div className="text-[11.5px] text-[#607d8b]">Brackets are available for column, grouped and contingency graphs.</div>
               ) : (
                 <>
+                  <PSourceRow graph={graph} />
                   <Row label="Label style">
                     <Select
                       value={f.pLabelStyle}
@@ -323,8 +324,8 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                       }}
                       options={[
                         { value: "stars", label: "Asterisks (*, **, ns)" },
-                        { value: "exact", label: "Exact P (P = 0.0032)" },
-                        { value: "exact4", label: "Exact P, 4 decimals (P = 0.0032)" },
+                        { value: "exact", label: "P value, 2 significant digits (P = 0.89)" },
+                        { value: "exact4", label: "P value, 4 decimals (P = 0.8896)" },
                       ]}
                       width={150}
                     />
@@ -774,4 +775,25 @@ function KindOptions({ graph }: { graph: GraphSpec }) {
     default:
       return null;
   }
+}
+
+/** "P values from": shown when more than one analysis of the table compares the groups. */
+function PSourceRow({ graph }: { graph: GraphSpec }) {
+  const project = useStore((s) => s.project);
+  const sources = React.useMemo(() => bracketSources(project, graph.tableId), [project, graph.tableId]);
+  if (sources.length < 2) return null;
+  const current = sources.find((s) => s.analysis.id === graph.pSourceId)?.analysis.id;
+  return (
+    <>
+      <Row label="P values from">
+        <Select
+          value={current ?? ""}
+          onChange={(v: string) => v && setGraphPSource(graph.id, v)}
+          options={[...(current ? [] : [{ value: "", label: "Choose a results sheet…" }]), ...sources.map((s) => ({ value: s.analysis.id, label: s.analysis.name }))]}
+          width={150}
+        />
+      </Row>
+      {!current && <div className="mb-1 text-[10.5px] text-[#a15c00]">{sources.length} results sheets compare these groups; choose which one the brackets show.</div>}
+    </>
+  );
 }

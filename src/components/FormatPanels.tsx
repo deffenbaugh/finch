@@ -893,7 +893,7 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
   const base = { ...DEFAULT_BRACKET_STYLE, ...graph.format.bracketStyle };
   const s: BracketStyle = { ...base, ...(b?.style ?? {}) };
   const set = (p: Partial<BracketStyle>) => (b && onlyThis ? ed.setBracket(b.id, { style: p }) : (ed.setBracketStyle(p), b?.style && ed.setBracket(b.id, { style: undefined })));
-  const pVal = b ? bracketP(graph.id, b.keyA, b.keyB) : undefined;
+  const pVal = b ? bracketP(graph.id, b.keyA, b.keyB, b.sourceId) : undefined;
   return (
     <div className="px-3 py-2">
       {b && (
@@ -903,8 +903,8 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
               value={graph.format.pLabelStyle}
               options={[
                 { value: "stars", label: "* asterisks", title: "Applies to all brackets on this graph" },
-                { value: "exact", label: "P = exact", title: "2 significant figures; applies to all brackets on this graph" },
-                { value: "exact4", label: "4 decimals", title: "P = 0.8896; applies to all brackets on this graph" },
+                { value: "exact", label: "P = 0.89", title: "P value rounded to 2 significant digits (0.8896 → 0.89, 0.0032 → 0.0032); applies to all brackets on this graph" },
+                { value: "exact4", label: "P = 0.8896", title: "P value to 4 decimal places; applies to all brackets on this graph" },
               ]}
               onChange={(v) => {
                 ed.setF({ pLabelStyle: v });

@@ -15,7 +15,7 @@ import { ToolsHost } from "./components/ToolsHost";
 import { newProject, openProject, pollLinkedTables, saveProject } from "./lib/actions";
 import { installNativeHandlers, runCommand } from "./lib/commands";
 import { installAutosave } from "./lib/autosave";
-import { LayoutGraphsDialog, UniformDialog } from "./components/GraphDialogs";
+import { LayoutGraphsDialog, PSourceDialog, UniformDialog } from "./components/GraphDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { getSettings, installSettings } from "./lib/settings";
 import { PromptDialog, RecentDialog, SeriesDialog, ShortcutsDialog } from "./components/MoreDialogs";
@@ -294,6 +294,7 @@ export default function App() {
       {dialog?.kind === "layoutGraphs" && <LayoutGraphsDialog layoutId={dialog.layoutId} preselect={dialog.preselect} />}
       {dialog?.kind === "settings" && <SettingsDialog />}
       {dialog?.kind === "uniform" && <UniformDialog graphIds={dialog.graphIds} sourceId={dialog.sourceId} />}
+      {dialog?.kind === "pSource" && <PSourceDialog graphId={dialog.graphId} onlySignificant={dialog.onlySignificant} />}
       {dialog?.kind === "prompt" && <PromptDialog title={dialog.title} label={dialog.label} value={dialog.value} onOk={dialog.onOk} />}
       <DataIoHost />
       <ToolsHost />

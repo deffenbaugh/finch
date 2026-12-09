@@ -614,6 +614,8 @@ export interface Bracket {
   dy: number;
   /** Optional per-bracket style overrides. */
   style?: Partial<BracketStyle>;
+  /** The analysis (results sheet) the P value came from. */
+  sourceId?: string;
 }
 
 export interface GraphSpec {
@@ -626,6 +628,8 @@ export interface GraphSpec {
   datasetStyles?: Record<number, DatasetStyle>;
   annotations?: Annotation[];
   shapes?: GraphShape[];
+  /** The analysis whose results the significance brackets use, when several analyses compare the same groups. */
+  pSourceId?: string;
 }
 
 export interface LayoutPanel {

@@ -276,3 +276,54 @@ describe("layouts and graph preferences", () => {
     expect(g.format.width).toBe(321);
   });
 });
+
+describe("significance brackets when several analyses compare the same groups", () => {
+  // A t test and a one-way ANOVA on one table used to put both sets of brackets on the graph
+  // (two "A vs B" brackets with different P values), and relabeling took whichever came first.
+  const setup = () => {
+    const p = buildSample("groups");
+    const t = p.tables[0];
+    const g = p.graphs.find((x) => x.tableId === t.id && x.kind !== "qq")!;
+    p.analyses.push({ id: "tt", name: "t test of A and B", tableId: t.id, type: "ttest", options: { a: 0, b: 1, paired: false, welch: false, tails: "two" } });
+    useStore.getState().load(p);
+    return { t, g };
+  };
+  const st = () => useStore.getState();
+  it("asks which results sheet to use, then takes every bracket from that one", async () => {
+    const { addPValueBrackets, bracketSources, relabelBrackets } = await import("../../lib/actions");
+    const { g } = setup();
+    expect(bracketSources(st().project, g.tableId).length).toBeGreaterThan(1);
+    addPValueBrackets(g.id);
+    expect(st().dialog).toEqual({ kind: "pSource", graphId: g.id, onlySignificant: false });
+    expect(st().project.graphs.find((x) => x.id === g.id)!.brackets).toEqual([]);
+    st().setDialog(null);
+    addPValueBrackets(g.id, false, "tt");
+    const gg = st().project.graphs.find((x) => x.id === g.id)!;
+    expect(gg.pSourceId).toBe("tt");
+    expect(gg.brackets.length).toBe(1);
+    expect(gg.brackets[0].sourceId).toBe("tt");
+    const tP = runAnalysis(st().project.analyses.find((a) => a.id === "tt")!, st().project.tables[0]).brackets[0].p;
+    // switching the label style relabels from the t test, not the ANOVA
+    st().apply((d) => void (d.graphs.find((x) => x.id === g.id)!.format.pLabelStyle = "exact4"));
+    relabelBrackets(g.id);
+    const { bracketLabel } = await import("../../lib/analyses");
+    expect(st().project.graphs.find((x) => x.id === g.id)!.brackets[0].label).toBe(bracketLabel(tP, "exact4"));
+    // the next click uses the remembered sheet without asking
+    addPValueBrackets(g.id);
+    expect(st().dialog).toBeNull();
+  });
+  it("switching the sheet redraws the brackets and keeps a moved bracket where it was", async () => {
+    const { addPValueBrackets, setGraphPSource } = await import("../../lib/actions");
+    const { g } = setup();
+    addPValueBrackets(g.id, false, "tt");
+    st().apply((d) => void (d.graphs.find((x) => x.id === g.id)!.brackets[0].dy = -12));
+    const anova = st().project.analyses.find((a) => a.type === "oneway")!;
+    setGraphPSource(g.id, anova.id);
+    const gg = st().project.graphs.find((x) => x.id === g.id)!;
+    expect(gg.pSourceId).toBe(anova.id);
+    expect(gg.brackets.length).toBe(runAnalysis(anova, st().project.tables[0]).brackets.length);
+    expect(gg.brackets.every((b) => b.sourceId === anova.id)).toBe(true);
+    const ab = gg.brackets.find((b) => [b.keyA, b.keyB].sort().join() === "0,1")!;
+    expect(ab.dy).toBe(-12);
+  });
+});

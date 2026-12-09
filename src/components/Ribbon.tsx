@@ -60,7 +60,7 @@ import {
 import { useStore, findGraph, findTable } from "../store/project";
 import { PALETTES } from "../lib/palettes";
 import type { ErrorBarMode, GraphFormat, GraphKind, NumberFormat, PaletteId, ShapeKind } from "../types";
-import { activeGraphId, addGraphFor, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
+import { activeGraphId, addGraphFor, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, relabelBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
 import { allowedGraphKinds, formatCompatible, hasCategoryAxis } from "../lib/factory";
 import { ANALYSES } from "../lib/analyses";
 import { runCommand, broadcast } from "../lib/commands";
@@ -733,9 +733,9 @@ export function Ribbon() {
               { label: "Add P values from results", onClick: () => gid && addPValueBrackets(gid) },
               { label: "Significant comparisons only", onClick: () => gid && addPValueBrackets(gid, true) },
               { sep: true },
-              { label: "Asterisks (*, **, ns)", checked: fmt?.pLabelStyle === "stars", onClick: () => setFmt({ pLabelStyle: "stars" }, "pls") },
-              { label: "Exact P values", checked: fmt?.pLabelStyle === "exact", onClick: () => setFmt({ pLabelStyle: "exact" }, "pls") },
-              { label: "Exact P values, 4 decimals", checked: fmt?.pLabelStyle === "exact4", onClick: () => setFmt({ pLabelStyle: "exact4" }, "pls") },
+              { label: "Asterisks (*, **, ns)", checked: fmt?.pLabelStyle === "stars", onClick: () => (setFmt({ pLabelStyle: "stars" }, "pls"), gid && relabelBrackets(gid)) },
+              { label: "P values, 2 significant digits (P = 0.89)", checked: fmt?.pLabelStyle === "exact", onClick: () => (setFmt({ pLabelStyle: "exact" }, "pls"), gid && relabelBrackets(gid)) },
+              { label: "P values, 4 decimals (P = 0.8896)", checked: fmt?.pLabelStyle === "exact4", onClick: () => (setFmt({ pLabelStyle: "exact4" }, "pls"), gid && relabelBrackets(gid)) },
               { sep: true },
               { label: "Bracket line style…", disabled: !graph?.brackets.length, onClick: () => graph?.brackets[0] && toGraph(() => gsel.set(gid!, { type: "bracket", id: graph.brackets[0].id })) },
             ]}

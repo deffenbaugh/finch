@@ -292,7 +292,7 @@ describe("canvas size", () => {
     expect(lines.length).toBeGreaterThan(1);
     expect(lines.map((l) => l[2]).join(" ")).toBe(g.format.title);
     for (const l of lines) {
-      const half = (plainLength(l[2]) * fs * 0.62) / 2;
+      const half = (plainLength(l[2]) * fs * (g.format.titleBold ? 0.62 : 0.57)) / 2; // the layout's width estimate for this weight
       expect(Number(l[1]) - half).toBeGreaterThanOrEqual(0);
       expect(Number(l[1]) + half).toBeLessThanOrEqual(W);
     }

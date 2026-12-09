@@ -121,7 +121,7 @@ export function formatDefaults(): Omit<GraphFormat, "xAxis" | "yAxis"> {
     height: 220,
     title: "",
     titleFontSize: null,
-    titleBold: true,
+    titleBold: false,
     fontFamily: pref.graphFont,
     fontSize: pref.graphFontSize,
     axisThickness: 1,

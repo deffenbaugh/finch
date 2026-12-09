@@ -2,7 +2,8 @@ import React from "react";
 import { changeLog, flushChanges } from "./changeLog";
 import { useStore, findTable, findGraph, findLayout, emptyProject, linkSeen } from "../store/project";
 import { commitPendingEdits } from "./editing";
-import type { AnalysisSpec, AxisFormat, DataTable, EntryMode, GraphFormat, GraphKind, LayoutPanel, LayoutSpec, Project, TableKind } from "../types";
+import type { AnalysisSpec, AxisFormat, Bracket, DataTable, EntryMode, GraphFormat, GraphKind, GraphSpec, LayoutPanel, LayoutSpec, Project, TableKind } from "../types";
+import type { ResultSheet } from "./analysisKit";
 import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout, newTable } from "./factory";
 import { uid } from "./ids";
 import { getSettings, setSettings } from "./settings";
@@ -650,30 +651,78 @@ export function defaultAnalysisName(type: AnalysisSpec["type"], t: DataTable) {
 }
 
 /** Pull adjusted P values from the linked results and draw brackets. */
-export function addPValueBrackets(graphId: string, onlySignificant = false) {
+/** The analyses of a table whose results offer comparisons for significance brackets, with those results. */
+export function bracketSources(p: Project, tableId: string): Array<{ analysis: AnalysisSpec; result: ResultSheet }> {
+  const t = findTable(p, tableId);
+  return p.analyses
+    .filter((a) => a.tableId === tableId)
+    .map((analysis) => ({ analysis, result: runAnalysis(analysis, t) }))
+    .filter((x) => x.result.brackets.length > 0);
+}
+
+/**
+ * The results sheet a graph takes its P values from: the one chosen for the graph, or the only
+ * one with comparisons. Undefined when several sheets compare the groups and none was chosen.
+ */
+export function graphPSource(p: Project, g: GraphSpec) {
+  const src = bracketSources(p, g.tableId);
+  return src.find((x) => x.analysis.id === g.pSourceId) ?? (src.length === 1 ? src[0] : undefined);
+}
+
+/**
+ * Add significance brackets from one results sheet (sourceId, the graph's chosen sheet, or the
+ * only one). When several analyses of the table compare the groups (e.g. a t test and an ANOVA),
+ * asks which one to use instead of mixing their P values. Brackets already on the graph for the
+ * same pair keep their position and style.
+ */
+export function addPValueBrackets(graphId: string, onlySignificant = false, sourceId?: string) {
   const p = st().project;
   const g = findGraph(p, graphId);
   if (!g) return notify("Select a graph first.");
-  const results = resultsForTable(p, g.tableId);
-  const sources = results.flatMap((r) => r.brackets);
-  if (!sources.length) return notify("No comparisons found. Run a t test or ANOVA on this data table first (Analyze).");
+  const src = bracketSources(p, g.tableId);
+  if (!src.length) return notify("No comparisons found. Run a t test or ANOVA on this data table first (Analyze).");
+  const chosen = sourceId ? src.find((x) => x.analysis.id === sourceId) : graphPSource(p, g);
+  if (!chosen) return st().setDialog({ kind: "pSource", graphId, onlySignificant });
+  const sources = chosen.result.brackets;
   const picked = onlySignificant ? sources.filter((s) => s.p < 0.05) : sources;
-  if (!picked.length) return notify("No significant comparisons to label.");
+  if (!picked.length) return notify(`No significant comparisons in “${chosen.analysis.name}”.`);
   st().apply((d) => {
     const gg = d.graphs.find((x) => x.id === graphId)!;
-    gg.brackets = picked.map((s) => ({ id: uid("br"), keyA: s.keyA, keyB: s.keyB, label: bracketLabel(s.p, gg.format.pLabelStyle), dy: 0 }));
+    const same = (b: Bracket, s: { keyA: string; keyB: string }) => (b.keyA === s.keyA && b.keyB === s.keyB) || (b.keyA === s.keyB && b.keyB === s.keyA);
+    gg.pSourceId = chosen.analysis.id;
+    gg.brackets = picked.map((s) => {
+      const old = gg.brackets.find((b) => same(b, s));
+      return { id: old?.id ?? uid("br"), keyA: s.keyA, keyB: s.keyB, label: bracketLabel(s.p, gg.format.pLabelStyle), dy: old?.dy ?? 0, ...(old?.style ? { style: old.style } : {}), sourceId: chosen.analysis.id };
+    });
   });
-  notify(`Added ${picked.length} significance bracket${picked.length === 1 ? "" : "s"}`);
+  notify(`Added ${picked.length} significance bracket${picked.length === 1 ? "" : "s"} from “${chosen.analysis.name}”`);
+}
+
+/** Use another results sheet for a graph's P values; brackets already on the graph are redrawn from it. */
+export function setGraphPSource(graphId: string, analysisId: string) {
+  const g = findGraph(st().project, graphId);
+  if (!g) return;
+  if (g.brackets.length) addPValueBrackets(graphId, false, analysisId);
+  else st().apply((d) => void (d.graphs.find((x) => x.id === graphId)!.pSourceId = analysisId));
+}
+
+/** The source comparison behind a bracket: from the sheet it was made from, else the graph's chosen sheet, else any. */
+function bracketSource(p: Project, g: GraphSpec, b: { keyA: string; keyB: string; sourceId?: string }) {
+  const src = bracketSources(p, g.tableId);
+  const match = (x: { keyA: string; keyB: string }) => (x.keyA === b.keyA && x.keyB === b.keyB) || (x.keyA === b.keyB && x.keyB === b.keyA);
+  for (const id of [b.sourceId, g.pSourceId]) {
+    const s = id ? src.find((x) => x.analysis.id === id)?.result.brackets.find(match) : undefined;
+    if (s) return s;
+  }
+  return src.flatMap((x) => x.result.brackets).find(match);
 }
 
 /** The P value behind a bracket, from the linked results (undefined for hand-made brackets). */
-export function bracketP(graphId: string, keyA: string, keyB: string): number | undefined {
+export function bracketP(graphId: string, keyA: string, keyB: string, sourceId?: string): number | undefined {
   const p = st().project;
   const g = findGraph(p, graphId);
   if (!g) return undefined;
-  return resultsForTable(p, g.tableId)
-    .flatMap((r) => r.brackets)
-    .find((x) => (x.keyA === keyA && x.keyB === keyB) || (x.keyA === keyB && x.keyB === keyA))?.p;
+  return bracketSource(p, g, { keyA, keyB, sourceId })?.p;
 }
 
 /** Re-label existing brackets after switching between stars and exact P values. */
@@ -687,9 +736,8 @@ export function relabelBrackets(graphId: string) {
 /** Rewrite a graph's bracket labels (inside an apply) from the analyses of project `p`. */
 function relabelInDraft(p: Project, gg: Project["graphs"][number]) {
   if (!gg.brackets.length) return;
-  const sources = resultsForTable(p, gg.tableId).flatMap((r) => r.brackets);
   gg.brackets.forEach((b) => {
-    const s = sources.find((x) => (x.keyA === b.keyA && x.keyB === b.keyB) || (x.keyA === b.keyB && x.keyB === b.keyA));
+    const s = bracketSource(p, gg, b);
     if (s) b.label = bracketLabel(s.p, gg.format.pLabelStyle);
   });
 }

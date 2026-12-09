@@ -3,7 +3,8 @@ import { useStore } from "../store/project";
 import type { GraphSpec } from "../types";
 import { GraphView } from "../graph/GraphView";
 import { Modal, Select } from "./common";
-import { createLayoutWith, makeUniform, resultsForTable, UNIFORM_PARTS, type UniformPart } from "../lib/actions";
+import { addPValueBrackets, bracketSources, createLayoutWith, makeUniform, resultsForTable, UNIFORM_PARTS, type UniformPart } from "../lib/actions";
+import { analysisInfo } from "../lib/analyses";
 import { formatCompatible } from "../lib/factory";
 
 function GraphTile({ graph, checked, onToggle, badge, note }: { graph: GraphSpec; checked: boolean; onToggle: () => void; badge?: string; note?: string }) {
@@ -180,6 +181,65 @@ export function UniformDialog({ graphIds, sourceId }: { graphIds: string[]; sour
               <GraphTile key={g.id} graph={g} checked={targets.includes(g.id)} onToggle={() => toggleT(g.id)} note={compatible(g) ? undefined : "Different type: some settings may not fit"} />
             ))}
           </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Several analyses of the graph's table compare the same groups (say a t test and a one-way ANOVA):
+ * choose which results sheet the significance brackets show, rather than mixing their P values.
+ */
+export function PSourceDialog({ graphId, onlySignificant }: { graphId: string; onlySignificant: boolean }) {
+  const project = useStore((s) => s.project);
+  const close = () => useStore.getState().setDialog(null);
+  const g = project.graphs.find((x) => x.id === graphId);
+  const sources = React.useMemo(() => (g ? bracketSources(project, g.tableId) : []), [project, g]);
+  const [pick, setPick] = React.useState(() => sources.find((s) => s.analysis.id === g?.pSourceId)?.analysis.id ?? sources[0]?.analysis.id ?? "");
+  if (!g) return null;
+  return (
+    <Modal
+      title="Which results should the brackets show?"
+      onClose={close}
+      width={520}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={!pick}
+            onClick={() => {
+              close();
+              addPValueBrackets(graphId, onlySignificant, pick);
+            }}
+          >
+            Add brackets
+          </button>
+        </>
+      }
+    >
+      <div className="p-4 text-[12px]">
+        <p className="mb-3 text-[#3b4a5c]">
+          {sources.length} results sheets compare the groups in this graph, and their P values differ because each test asks a different question. Choose the one the brackets should show. You can change it later under Annotate ▸ Significance brackets.
+        </p>
+        <div role="radiogroup" aria-label="Results sheet" className="divide-y divide-[#eef1f5] rounded border border-sp-border">
+          {sources.map(({ analysis, result }) => {
+            const sig = result.brackets.filter((b) => b.p < 0.05).length;
+            return (
+              <label key={analysis.id} className="flex cursor-default items-start gap-2 px-3 py-2 hover:bg-[#f5f8fb]">
+                <input type="radio" name="psource" className="mt-0.5" checked={pick === analysis.id} onChange={() => setPick(analysis.id)} />
+                <span>
+                  <span className="font-medium text-[#22303f]">{analysis.name}</span>
+                  <span className="block text-[11px] text-[#7a8796]">
+                    {analysisInfo(analysis.type)?.label ?? analysis.type} · {result.brackets.length} comparison{result.brackets.length === 1 ? "" : "s"}, {sig} with P &lt; 0.05
+                  </span>
+                </span>
+              </label>
+            );
+          })}
         </div>
       </div>
     </Modal>

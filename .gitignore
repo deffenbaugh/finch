@@ -8,3 +8,4 @@ src-tauri/gen/
 *.log
 .env*
 ui-test-results/
+dist-prof/

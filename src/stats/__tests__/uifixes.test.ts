@@ -179,7 +179,7 @@ describe("results sheet, status bar and default names", () => {
 describe("graph parts and defaults", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { buildSample } = await import("../../lib/samples");
+  const { buildSample, SAMPLES } = await import("../../lib/samples");
   const { runAnalysis } = await import("../../lib/analyses");
   const { GraphView } = await import("../../graph/GraphView");
   const { axisDefaults } = await import("../../lib/styles");
@@ -196,6 +196,9 @@ describe("graph parts and defaults", async () => {
 
   it("axis titles are not bold by default", () => {
     expect(axisDefaults("").titleBold).toBe(false);
+  });
+  it("graph titles are not bold by default either (new graphs and every sample)", () => {
+    for (const s of SAMPLES) for (const g of buildSample(s.id).graphs) expect(g.format.titleBold, `${s.id}/${g.name}`).toBe(false);
   });
   it("volcano: the non-significant points can be clicked and recolored", () => {
     const plain = draw("cytokines", "volcano", () => {}, true);
@@ -254,5 +257,16 @@ describe("accessibility: icon-only buttons have a name", () => {
       }
     }
     expect(bad).toEqual([]);
+  });
+});
+
+describe("P value label names say what they show", () => {
+  // "Exact" sounded like full precision, but it rounds to 2 significant digits (0.8896 → 0.89).
+  it("2 significant digits vs 4 decimals", async () => {
+    const { bracketLabel } = await import("../../lib/analyses");
+    expect(bracketLabel(0.8896, "exact")).toBe("P = 0.89");
+    expect(bracketLabel(0.8896, "exact4")).toBe("P = 0.8896");
+    const sources = import.meta.glob(["../../components/FormatInspector.tsx", "../../components/FormatPanels.tsx", "../../components/Ribbon.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    for (const [file, s] of Object.entries(sources)) expect(s, file).not.toMatch(/"Exact P|"P = exact"/);
   });
 });
