@@ -14,12 +14,12 @@ describe("mixed models vs lmerTest", () => {
     close(r.fit.sigma2, d.sigma2, 1e-4);
     close(r.fit.tau2, d.tau2, 1e-3);
     close(r.test.f, d.F, 1e-4);
-    close(r.test.dfd, d.dfd, 2e-3);
-    close(r.test.p, d.p, 1e-3);
+    close(r.test.dfd, d.dfd, 1e-6);
+    close(r.test.p, d.p, 1e-6);
     const c = r.fit.contrast([0, 1, -1]);
     close(c.estimate, d.est, 1e-5);
     close(c.se, d.se, 1e-4);
-    close(c.df, d.df, 2e-3);
+    close(c.df, d.df, 1e-6);
   });
   it("two-way repeated measures with missing values", () => {
     const d = R.rm;
@@ -29,11 +29,11 @@ describe("mixed models vs lmerTest", () => {
     const get = (name: string) => r.rows.find((x) => x.source === name)!;
     // R order: gf, tf, gf:tf
     close(get("Row factor").f, d.F[0], 1e-4);
-    close(get("Row factor").dfd, d.dfd[0], 3e-3);
+    close(get("Row factor").dfd, d.dfd[0], 1e-6);
     close(get("Column factor").f, d.F[1], 1e-4);
-    close(get("Column factor").dfd, d.dfd[1], 3e-3);
+    close(get("Column factor").dfd, d.dfd[1], 1e-6);
     close(get("Interaction").f, d.F[2], 1e-4);
-    close(get("Interaction").p, d.p[2], 1e-3);
+    close(get("Interaction").p, d.p[2], 1e-6);
   });
 });
 
@@ -71,9 +71,9 @@ describe("complete-data repeated measures", () => {
     const r = mixedTwoFactor(d.y, d.g, d.t, d.s, 2, 4);
     const get = (n: string) => r.rows.find((x) => x.source === n)!;
     close(get("Row factor").f, d.Fg, 1e-5);
-    close(get("Row factor").dfd, d.dfg, 1e-3);
+    close(get("Row factor").dfd, d.dfg, 1e-7);
     close(get("Column factor").f, d.Ft, 1e-5);
-    close(get("Column factor").dfd, d.dfw, 1e-3);
+    close(get("Column factor").dfd, d.dfw, 1e-7);
     close(get("Interaction").f, d.Fi, 1e-5);
   });
 });

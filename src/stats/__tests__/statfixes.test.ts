@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import * as S from "../index";
-import { mixedOneFactor } from "../mixed";
+import { mixedOneFactor, mixedTwoFactor } from "../mixed";
 import { coxRegression, rocCurve } from "../coxroc";
 import { fitCurve, reciprocalCI } from "../nonlinear";
 import { invert } from "../linalg";
@@ -293,5 +293,56 @@ describe("quantile caps", () => {
     close(S.tInv(1e-12, 0.5), -1.02849115631636e23, 1e-9);
     close(S.tInv(1e-8, 0.3), -1.39581200706829e25, 1e-9);
     close(S.tInv(0.975, 0.3), 6582.0356994008, 1e-9);
+  });
+});
+
+describe("mixed-model F tests use the same hypotheses as R (lmerTest anova) and exact derivatives", () => {
+  // R 4.6.0, lmerTest 3.2.1, options(contrasts = c("contr.sum", "contr.poly")),
+  // lmer(..., control = lmerControl(optimizer = "bobyqa", optCtrl = list(rhoend = 1e-14))).
+  // Before this fix the denominator df of multi-df F tests matched R only to ~4 digits.
+  it("two factors with missing values: anova(lmer(y ~ factor(a) * factor(b) + (1 | s)))", () => {
+    const y = [15.712, 14.927, 9.673, 9.111, 8.498, 13.847, 11.898, 10.087, 11.488, 7.594, 10.817, 10.528, 11.671, 11.496, 10.403, 10.251, 10.833, 10.746, 11.204, 9.862, 13.726, 12.187, 13.6, 15.304, 12.186, 11.024, 10.744, 16.174, 16.766];
+    const a = [0, 0, 1, 1, 1, 2, 2, 0, 0, 0, 1, 1, 2, 2, 2, 0, 0, 1, 1, 1, 2, 2, 0, 0, 0, 1, 1, 2, 2];
+    const b = [0, 2, 0, 1, 2, 1, 2, 0, 1, 2, 0, 1, 0, 1, 2, 0, 2, 0, 1, 2, 0, 2, 0, 1, 2, 1, 2, 0, 2];
+    const s = [1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 6, 7, 7, 8, 8, 8, 9, 9, 10, 10, 10, 11, 11, 12, 12];
+    const r = mixedTwoFactor(y, a, b, s, 3, 3);
+    const get = (n: string) => r.rows.find((x) => x.source === n)!;
+    const F = [2.42331007881417, 13.2172195648059, 2.54214904257495];
+    const dfd = [9.0198695966516, 11.1789496967884, 11.1643619007205];
+    const p = [0.143779269105526, 0.00113415902725238, 0.0985761868657153];
+    (["Row factor", "Column factor", "Interaction"] as const).forEach((n, i) => {
+      close(get(n).f, F[i], 1e-6);
+      close(get(n).dfd, dfd[i], 1e-6);
+      close(get(n).p, p[i], 1e-6);
+    });
+  });
+  it("one factor, unequal cluster sizes: anova() and contest1D(c(0, 1, -1, 0))", () => {
+    const y = [3.778, 4.475, 4.89, 5.557, 4.669, 3.242, 3.226, 3.626, 3.37, 4.685, 4.518, 4.478, 6.648, 6.301, 4.727, 4.269, 4.197, 4.296, 5.266, 5.945, 6.369, 7.182, 6.551, 7.59, 5.692, 5.85, 5.077, 6.071, 5.731, 4.673, 5.73, 5.148, 4.042, 4.715, 4.621, 4.318, 3.589, 2.978, 2.624, 3.415, 4.366, 4.596];
+    const g = [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3];
+    const s = [1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 6, 6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 9, 10, 10, 10, 11, 11, 12, 12, 12, 13, 13, 13, 13, 14, 14];
+    const r = mixedOneFactor(y, g, s, 4);
+    close(r.test.f, 2.65310689399698, 1e-7);
+    close(r.test.dfd, 9.93690961505642, 1e-6);
+    close(r.test.p, 0.106176003056973, 1e-7);
+    const c = r.fit.contrast([0, 1, -1, 0]);
+    close(c.se, 0.744326485919136, 1e-7);
+    close(c.df, 9.88756500971223, 1e-6);
+  });
+  it("complete balanced repeated measures: Satterthwaite df are the exact classical df", () => {
+    // 3 subjects × 2 groups, 4 times, no missing values: df = 4 (between) and 12 (within)
+    const y: number[] = [], a: number[] = [], b: number[] = [], s: number[] = [];
+    const base = [3.1, 4.7, 2.2, 5.0, 3.9, 4.4];
+    for (let subj = 0; subj < 6; subj++)
+      for (let t = 0; t < 4; t++) {
+        y.push(base[subj] + t * 0.8 + ((subj * 7 + t * 3) % 5) * 0.37);
+        a.push(subj < 3 ? 0 : 1);
+        b.push(t);
+        s.push(subj);
+      }
+    const r = mixedTwoFactor(y, a, b, s, 2, 4);
+    const get = (n: string) => r.rows.find((x) => x.source === n)!;
+    close(get("Row factor").dfd, 4, 1e-7);
+    close(get("Column factor").dfd, 12, 1e-7);
+    close(get("Interaction").dfd, 12, 1e-7);
   });
 });
