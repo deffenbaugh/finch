@@ -30,7 +30,7 @@ export const DEFAULT_BRACKET_STYLE: BracketStyle = {
   lineWidth: 1,
   color: "#000000",
   dash: "solid",
-  tipLength: 5,
+  tipLength: 0, // plain lines; the inspector's "Bracket" shape gives them end ticks
   fontSize: null,
   labelColor: "#000000",
   bold: false,
@@ -163,7 +163,8 @@ export function migrateGraph(g: GraphSpec): GraphSpec {
   g.format = {
     ...formatDefaults(),
     ...f,
-    bracketStyle: { ...DEFAULT_BRACKET_STYLE, ...(f.bracketStyle ?? {}) },
+    // files from before lines became the default (1.4.3) drew brackets with 5 pt end ticks
+    bracketStyle: { ...DEFAULT_BRACKET_STYLE, tipLength: 5, ...(f.bracketStyle ?? {}) },
     ...Object.fromEntries(Object.entries(FORMAT_EXTRA_DEFAULTS).filter(([k]) => (f as Record<string, unknown>)[k] === undefined)),
     xAxis: { ...axisDefaults(""), ...AXIS_EXTRA_DEFAULTS, ...(f.xAxis ?? {}) },
     yAxis: { ...axisDefaults(""), ...AXIS_EXTRA_DEFAULTS, ...(f.yAxis ?? {}) },

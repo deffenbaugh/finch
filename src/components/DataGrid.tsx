@@ -200,6 +200,8 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   const containerRef = React.useRef<HTMLDivElement>(null);
   /** Hidden, selected textarea that owns keyboard focus so native ⌘C / ⌘V / Edit-menu clipboard always works. */
   const clipRef = React.useRef<HTMLTextAreaElement>(null);
+  /** A click in a text box (a column title being renamed) must leave the focus there, so it can place the cursor. */
+  const isTextField = (el: EventTarget) => el instanceof HTMLElement && !!el.closest("input, textarea, select");
   const focusGrid = () => {
     const ta = clipRef.current;
     if (!ta) return;
@@ -941,7 +943,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           onChange={() => undefined}
           tabIndex={-1}
         />
-        <div ref={scrollRef} className="h-full overflow-auto bg-white" onScroll={windowed ? onGridScroll : undefined} onMouseDown={() => !editing && setTimeout(focusGrid, 0)}>
+        <div ref={scrollRef} className="h-full overflow-auto bg-white" onScroll={windowed ? onGridScroll : undefined} onMouseDown={(e) => !editing && !isTextField(e.target) && setTimeout(() => !headerRef.current && focusGrid(), 0)}>
           <table className="border-separate border-spacing-0" style={{ width: sumW, tableLayout: "fixed" }}>
             <colgroup>
               <col style={{ width: 44 }} />

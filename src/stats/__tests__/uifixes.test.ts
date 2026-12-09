@@ -298,3 +298,42 @@ describe("layout panel labels", () => {
     expect(graphBox(l, pn)).toEqual({ x: pn.x, y: pn.y, width: pn.w, height: pn.h });
   });
 });
+
+describe("new graph defaults", () => {
+  it("titles new graphs 'Y axis' and 'X axis' instead of 'Response' and nothing", async () => {
+    const { newGraph } = await import("../../lib/factory");
+    const g = newGraph(newTable("column", { datasets: 3, rows: 4 }));
+    expect(g.format.yAxis.title).toBe("Y axis");
+    expect(g.format.xAxis.title).toBe("X axis");
+    const grouped = newGraph(newTable("grouped", { datasets: 2, rows: 3 }));
+    expect([grouped.format.xAxis.title, grouped.format.yAxis.title]).toEqual(["X axis", "Y axis"]);
+  });
+  it("keeps titles that come from the data", async () => {
+    const { newGraph } = await import("../../lib/factory");
+    const xy = newTable("xy", { datasets: 1, rows: 4 });
+    expect(newGraph(xy).format.xAxis.title).toBe("X axis"); // the table's X column is still called "X"
+    xy.xTitle = "Time (min)";
+    expect(newGraph(xy).format.xAxis.title).toBe("Time (min)");
+    const km = newGraph(newTable("survival", { datasets: 1, rows: 4 }));
+    expect([km.format.xAxis.title, km.format.yAxis.title]).toEqual(["Days elapsed", "Percent survival"]);
+  });
+  it("draws significance marks as plain lines on new graphs, but keeps the brackets of older files", async () => {
+    const { newGraph } = await import("../../lib/factory");
+    const { parseProject, serializeProject } = await import("../../lib/io");
+    const { buildSample } = await import("../../lib/samples");
+    expect(newGraph(newTable("column", { datasets: 2, rows: 4 })).format.bracketStyle.tipLength).toBe(0);
+    const p = buildSample("groups");
+    // a file saved before bracket styles were stored drew brackets with 5 pt end ticks
+    const old = JSON.parse(serializeProject(p));
+    for (const g of old.graphs) delete g.format.bracketStyle;
+    for (const g of parseProject(JSON.stringify(old)).graphs) expect(g.format.bracketStyle.tipLength).toBe(5);
+    // a stored style is kept as it is
+    const lines = JSON.parse(serializeProject(p));
+    for (const g of lines.graphs) g.format.bracketStyle.tipLength = 0;
+    for (const g of parseProject(JSON.stringify(lines)).graphs) expect(g.format.bracketStyle.tipLength).toBe(0);
+  });
+  it("leaves the tutorials' category graphs without an X axis title", async () => {
+    const { buildSample } = await import("../../lib/samples");
+    for (const g of buildSample("groups").graphs) expect(g.format.xAxis.title).not.toBe("X axis");
+  });
+});

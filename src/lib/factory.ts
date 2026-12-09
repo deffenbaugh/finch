@@ -253,7 +253,7 @@ export function withGraphPrefs(f: GraphFormat): GraphFormat {
 }
 
 function automaticFormat(t: DataTable, kind: GraphKind): GraphFormat {
-  const yTitle = t.kind === "survival" ? "Percent survival" : t.kind === "contingency" ? "Count" : "Response";
+  const yTitle = t.kind === "survival" ? "Percent survival" : t.kind === "contingency" ? "Count" : "Y axis";
   const kt = kindAxisTitles(t, kind);
   const square = kind === "corrmatrix" || kind === "qq" || kind === "volcano" || kind === "pie" || kind === "donut" || kind === "roc" || kind === "bubble" || kind === "blandAltman";
   return {
@@ -267,7 +267,7 @@ function automaticFormat(t: DataTable, kind: GraphKind): GraphFormat {
     centerLine: kind === "scatter" ? "mean" : "median",
     showLegend: ((t.kind !== "column" && t.kind !== "nested" && t.kind !== "multivar") || kind === "histogram" || kind === "qq" || kind === "pie" || kind === "donut" || kind === "ecdf") && kind !== "bubble" && kind !== "forest" && kind !== "blandAltman" && kind !== "estimation",
     ...(kind === "pie" || kind === "donut" ? { legendPosition: "right" as const } : {}),
-    xAxis: defaultAxis(kt ? kt.x : t.kind === "xy" || t.kind === "survival" ? t.xTitle : ""),
+    xAxis: defaultAxis(kt ? kt.x : (t.kind === "xy" || t.kind === "survival") && t.xTitle && t.xTitle !== "X" ? t.xTitle : "X axis"),
     yAxis: defaultAxis(kt ? kt.y : yTitle, t.kind === "survival" ? { auto: false, min: 0, max: 100, major: 25 } : kind === "stacked100" ? { auto: false, min: 0, max: 100, major: 25 } : {}),
     y2Axis: defaultAxis(""),
   };

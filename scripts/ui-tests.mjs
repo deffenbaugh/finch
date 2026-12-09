@@ -275,6 +275,49 @@ const scenarios = {
     return "typed, undone, recorded";
   },
 
+  /** Renaming a column: the first click selects the whole title, a second click places the cursor. */
+  async rename(page) {
+    await page.goto("sample=groups");
+    const title = await page.eval(`${st}.project.tables[0].datasets[0].title`);
+    await page.click("th span", title);
+    const field = `document.querySelector('input[aria-label="Column title"]')`;
+    await page.until(`${field} && document.activeElement === ${field} && ${field}.selectionStart === 0 && ${field}.selectionEnd === ${title.length}`);
+    // a second click just after the first letter: the field stays open, with the cursor there
+    const at = await page.eval(`(() => { const r = ${field}.getBoundingClientRect(); return { x: r.left + 3 + parseFloat(getComputedStyle(${field}).paddingLeft) + 4, y: r.top + r.height / 2 }; })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+    await sleep(300);
+    const s = await page.eval(`${field} && document.activeElement === ${field} ? [${field}.selectionStart, ${field}.selectionEnd] : null`);
+    if (!s) throw new Error("the second click closed the title field");
+    if (s[0] !== s[1] || s[0] >= title.length) throw new Error(`second click left the selection at ${s}`);
+    await page.type("Q");
+    await page.key("Enter");
+    const want = title.slice(0, s[0]) + "Q" + title.slice(s[0]);
+    await page.until(`${st}.project.tables[0].datasets[0].title === ${JSON.stringify(want)}`);
+    await page.healthy("rename");
+    return `"${title}" → "${want}"`;
+  },
+
+  /** A trackpad pinch (a wheel event with Ctrl held) zooms the graph in and out. */
+  async graphZoom(page) {
+    await page.goto("sample=groups&view=graph");
+    const pct = `+[...document.querySelectorAll('button[title="Actual size (⌘0)"]')].find((b) => b.offsetParent)?.textContent.replace("%", "")`;
+    await page.until(`${pct} > 0`);
+    const before = await page.eval(pct);
+    const at = await page.locate(".keep-light svg");
+    const pinch = async (deltaY) => {
+      for (let i = 0; i < 4; i++) await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY, modifiers: 2 });
+      await sleep(200);
+    };
+    await pinch(-15);
+    const zoomedIn = await page.eval(pct);
+    if (!(zoomedIn > before)) throw new Error(`pinching out left the zoom at ${zoomedIn}% (was ${before}%)`);
+    await pinch(15);
+    const zoomedOut = await page.eval(pct);
+    if (!(zoomedOut < zoomedIn)) throw new Error(`pinching in left the zoom at ${zoomedOut}% (was ${zoomedIn}%)`);
+    await page.healthy("graphZoom");
+    return `${before}% → ${zoomedIn}% → ${zoomedOut}%`;
+  },
+
   /** The toolbar's Analyze button, every tool window, Escape to close. */
   async dialogs(page) {
     await page.goto("sample=groups");

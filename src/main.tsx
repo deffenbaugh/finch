@@ -23,6 +23,16 @@ import { createLayoutWith } from "./lib/actions";
     justFocused = el;
     requestAnimationFrame(() => document.activeElement === el && el.select());
   });
+  // A press on a field that already has the focus is a second click: it places the cursor as usual.
+  // (A field opened by a click gains focus after that click's release, so the next release would
+  // otherwise be taken for the focusing one and lose the cursor.)
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.target === document.activeElement) justFocused = null;
+    },
+    true,
+  );
   // Keep the selection made on focus when the focusing click is released.
   document.addEventListener(
     "mouseup",

@@ -141,6 +141,31 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
   const apply = useStore((s) => s.apply);
   const t = findTable(project, graph.tableId);
   const [zoom, setZoom] = React.useState(1.5);
+  // pinch on a trackpad (or ⌘/Ctrl + scroll wheel) zooms the graph, as on layouts; plain scrolling pans
+  const canvasRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    let factor = 1;
+    let frame = 0;
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      factor *= Math.exp(-e.deltaY * 0.01);
+      // one redraw per frame, however many events a pinch sends
+      frame ||= requestAnimationFrame(() => {
+        const f = factor;
+        factor = 1;
+        frame = 0;
+        setZoom((z) => Math.max(0.5, Math.min(4, Math.round(z * f * 100) / 100)));
+      });
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      cancelAnimationFrame(frame);
+    };
+  }, [!!t]); // the canvas is missing while the graph's table is
   const [ctx, setCtx] = React.useState<{ cx: number; cy: number; px: number; py: number } | null>(null);
   const results = React.useMemo(() => (t ? resultsForTable(project, t.id) : []), [project, t]);
   const selState = useGraphSelection();
@@ -218,7 +243,7 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
   return (
     <div className="flex h-full flex-col">
       <div className="relative min-h-0 flex-1">
-        <div className="absolute inset-0 overflow-auto bg-[#d9dfe7] p-10" onPointerDown={() => setSel(null)}>
+        <div ref={canvasRef} className="absolute inset-0 overflow-auto bg-[#d9dfe7] p-10" onPointerDown={() => setSel(null)}>
           <div className="keep-light inline-block bg-white shadow-[0_2px_12px_rgba(0,0,0,0.18)]" onPointerDown={(e) => e.stopPropagation()}>
             <GraphView
               graph={graph}

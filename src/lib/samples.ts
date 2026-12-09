@@ -596,5 +596,7 @@ export function buildSample(id: SampleId): Project {
       break;
     }
   }
+  // the tutorials' category graphs name their groups along the X axis and need no "X axis" placeholder
+  for (const g of p.graphs) if (g.format.xAxis.title === "X axis") g.format.xAxis.title = "";
   return p;
 }

@@ -942,7 +942,7 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
             { value: "bracket", label: "⊓ Bracket" },
             { value: "line", label: "— Line" },
           ]}
-          onChange={(v) => set({ tipLength: v === "line" ? 0 : DEFAULT_BRACKET_STYLE.tipLength || 5 })}
+          onChange={(v) => set({ tipLength: v === "line" ? 0 : 5 })}
         />
       </Row>
       <Row label="End tick length (pt)">
