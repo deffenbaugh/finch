@@ -481,7 +481,7 @@ describe("layouts with pages, tables, text and arrows", () => {
     l.panels.push({ id: "ar", graphId: "", x: 1, y: 2, w: 30, h: 0.01, content: { kind: "shape", shape: "arrow", color: "#000", width: 1, dash: "solid", fill: "none" } });
     const text = serializeProject(p);
     expect(JSON.parse(text).fileVersion).toBe(FILE_VERSION);
-    expect(FILE_VERSION).toBe(4);
+    expect(FILE_VERSION).toBe(5);
     const back = parseProjectWithWarnings(text).project.layouts[0];
     expect(back.panels.map((x) => x.id)).toEqual([l.panels[0].id, l.panels[1].id, "tb", "ar"]);
     expect(back.pages).toBe(3);

@@ -13,6 +13,7 @@
 import React from "react";
 import type { AnalysisOptions, AnalysisSpec, AnalysisType, DataTable } from "../../types";
 import * as S from "../../stats";
+import * as MM from "../../stats/mixedModels";
 import { MODELS, type CurveModel, type FitOptions, type FitResult, type ModelId } from "../../stats/nonlinear";
 import { EquationError } from "../../stats/expr";
 import { stars } from "../../stats/descriptive";
@@ -1560,6 +1561,195 @@ function PoissonOptions({ t, opts, set }: AnalysisOptionsProps) {
   );
 }
 
+// (c2) mixed-effects models
+const SUBJECT_TITLE = /subject|^id\b|\bid$|mouse|mice|rat|animal|patient|participant|litter|donor|cluster|plate|batch|site|herd|individual/i;
+const FAMILY_LABEL = { gaussian: "Continuous (linear mixed model)", binomial: "0 / 1 outcome (logistic mixed model)", poisson: "Counts (Poisson mixed model)" } as const;
+
+function mixedDefaults(t: DataTable): AnalysisOptions {
+  const titles = t.datasets.map((d) => d.title);
+  let subj = titles.findIndex((x) => SUBJECT_TITLE.test(x));
+  if (subj < 0) subj = 0;
+  let y = t.datasets.length - 1;
+  if (y === subj) y = Math.max(0, y - 1);
+  const xVars = all(t).filter((i) => i !== y && i !== subj);
+  const factorVars = xVars.filter((i) => /\(\d+=/.test(titles[i]));
+  return { yVar: y, subjectVar: subj, xVars, factorVars, slopeVar: null, mixedFamily: "gaussian" };
+}
+
+/** Level names of a coded category column: "Sex (0=F, 1=M)" → {0: "F", 1: "M"}. */
+function codeNames(title: string): Record<number, string> {
+  const m = /\(((?:-?\d+=[^,)]+,?\s*)+)\)\s*$/.exec(title);
+  const out: Record<number, string> = {};
+  if (m) for (const part of m[1].split(",")) {
+    const [k, v] = part.split("=");
+    if (v !== undefined) out[Number(k.trim())] = v.trim();
+  }
+  return out;
+}
+const baseTitle = (title: string) => title.replace(/\s*\((?:-?\d+=[^)]*)\)\s*$/, "");
+
+function runMixed(spec: AnalysisSpec, t: DataTable): ResultSheet {
+  const o = spec.options;
+  const conf = levelOf(o);
+  const family = o.mixedFamily ?? "gaussian";
+  const res = header(family === "gaussian" ? "Linear mixed-effects model" : family === "binomial" ? "Logistic mixed-effects model" : "Poisson mixed-effects model", t);
+  if (isSummaryMode(t)) return empty(res.title, res.subtitle, "Mixed models need raw values.");
+  const yv = o.yVar ?? t.datasets.length - 1;
+  const sv = o.subjectVar ?? 0;
+  if (sv === yv) return empty(res.title, res.subtitle, "Choose different variables for the outcome and the subject.");
+  const xs = (o.xVars ?? []).filter((i) => i !== yv && i !== sv && i < t.datasets.length);
+  const factors = new Set((o.factorVars ?? []).filter((i) => xs.includes(i)));
+  const slope = o.slopeVar != null && xs.includes(o.slopeVar) && !factors.has(o.slopeVar) ? o.slopeVar : null;
+  const { y, X: raw, extra: subj, dropped } = mvRows(t, yv, xs, sv);
+  res.subtitle = `Y = ${dsTitle(t, yv)} · fixed: ${xs.length ? xs.map((i) => baseTitle(dsTitle(t, i))).join(", ") + (o.mixedInteractions && xs.length > 1 ? " and their interactions" : "") : "intercept only"} · random: intercept${slope != null ? ` + ${baseTitle(dsTitle(t, slope))} slope` : ""} per ${baseTitle(dsTitle(t, sv))}`;
+  // design: intercept, then numeric X or dummy-coded categories (first level = reference)
+  const names = ["Intercept"];
+  const cols: number[][] = [];
+  const terms: { name: string; cols: number[] }[] = [];
+  xs.forEach((v, j) => {
+    const title = baseTitle(dsTitle(t, v));
+    if (factors.has(v)) {
+      const lv = [...new Set(raw.map((r) => r[j]))].sort((a, b) => a - b);
+      const nm = codeNames(dsTitle(t, v));
+      const label = (x: number) => nm[x] ?? String(x);
+      const idx: number[] = [];
+      lv.slice(1).forEach((l) => {
+        idx.push(names.length);
+        names.push(`${title}: ${label(l)} vs ${label(lv[0])}`);
+        cols.push(raw.map((r) => (r[j] === l ? 1 : 0)));
+      });
+      if (idx.length) terms.push({ name: title, cols: idx });
+    } else {
+      terms.push({ name: title, cols: [names.length] });
+      names.push(title);
+      cols.push(raw.map((r) => r[j]));
+    }
+  });
+  // two-way interactions between the fixed effects (every pair), as R's (a + b + …)^2
+  if (o.mixedInteractions) {
+    const main = terms.slice();
+    for (let a = 0; a < main.length; a++)
+      for (let b = a + 1; b < main.length; b++) {
+        const idx: number[] = [];
+        for (const ca of main[a].cols)
+          for (const cb of main[b].cols) {
+            idx.push(names.length);
+            // "Week", or "Diet (High fat vs Chow)" for one level of a category
+            const part = (term: { name: string }, c: number) => (names[c] === term.name ? term.name : `${term.name} (${names[c].slice(term.name.length + 2)})`);
+            names.push(`${part(main[a], ca)} × ${part(main[b], cb)}`);
+            cols.push(cols[ca - 1].map((v, i) => v * cols[cb - 1][i]));
+          }
+        terms.push({ name: `${main[a].name} × ${main[b].name}`, cols: idx });
+      }
+  }
+  const n = y.length;
+  const nSubj = new Set(subj).size;
+  if (nSubj < 3) return empty(res.title, res.subtitle, `Only ${nSubj} subject${nSubj === 1 ? "" : "s"} with complete rows: a mixed model needs several subjects (ideally 5 or more).`);
+  if (n <= names.length + 1) return empty(res.title, res.subtitle, `Too few complete rows (${n}) for ${names.length} fixed effects.`);
+  const slopeCol = slope != null ? raw.map((r) => r[xs.indexOf(slope)]) : null;
+  const data: MM.MixedData = { y, X: y.map((_, i) => [1, ...cols.map((c) => c[i])]), Z: y.map((_, i) => (slopeCol ? [1, slopeCol[i]] : [1])), cluster: subj, names };
+  let f: MM.MixedFit;
+  try {
+    f = MM.fitMixed(family, data, { confidence: conf });
+  } catch (e) {
+    return empty(res.title, res.subtitle, (e as Error).message);
+  }
+  const lmm = family === "gaussian";
+  const statName = lmm ? "t" : "z";
+  res.sections.push({
+    title: "Fixed effects",
+    table: {
+      headers: ["Term", "Estimate", "SE", ...(lmm ? ["df"] : []), `${pct(conf)} CI`, `|${statName}|`, "P value", "Summary"],
+      rows: f.fixed.map((c) => [c.name, fmt(c.estimate), fmt(c.se), ...(lmm ? [fmt(c.df)] : []), fmtCI(c.ci[0], c.ci[1]), fmt(Math.abs(c.stat)), formatP(c.p), stars(c.p)]),
+    },
+    note: lmm ? "REML fit; t tests with Satterthwaite degrees of freedom." : "Laplace approximation; Wald z tests.",
+    reportSentence: `A ${lmm ? "linear" : family === "binomial" ? "logistic" : "Poisson"} mixed-effects model of ${baseTitle(dsTitle(t, yv))} with a random intercept${slope != null ? ` and a random ${baseTitle(dsTitle(t, slope))} slope` : ""} for each ${baseTitle(dsTitle(t, sv)).toLowerCase()} (${n} observations from ${nSubj} subjects) gave ${f.fixed
+      .slice(1)
+      .map((c) => `${c.name}: ${lmm ? "β" : family === "binomial" ? "odds ratio" : "rate ratio"} = ${lmm ? fmt(c.estimate, 3) : fmt(Math.exp(c.estimate), 3)} [${pct(conf)} CI ${lmm ? fmtCI(c.ci[0], c.ci[1]) : fmtCI(Math.exp(c.ci[0]), Math.exp(c.ci[1]))}], ${lmm ? `t(${fmt(c.df, 3)})` : "z"} = ${fmt(c.stat, 3)}, ${pText(c.p)}`)
+      .join("; ")}.`,
+  });
+  if (!lmm) {
+    const what = family === "binomial" ? "Odds ratio" : "Rate ratio";
+    res.sections.push({
+      title: `${what}s`,
+      table: { headers: ["Term", what, `${pct(conf)} CI (Wald)`], rows: f.fixed.slice(1).map((c) => [c.name, fmt(Math.exp(c.estimate)), fmtCI(Math.exp(c.ci[0]), Math.exp(c.ci[1]))]) },
+    });
+  }
+  if (terms.some((x) => x.cols.length > 1) || terms.length > 1) {
+    res.sections.push({
+      title: "Tests of fixed effects",
+      table: {
+        headers: ["Term", lmm ? "F (DFn, DFd)" : "Wald χ² (df)", "P value", "Summary"],
+        rows: terms.map((term) => {
+          const L = term.cols.map((c) => names.map((_, j) => (j === c ? 1 : 0)));
+          const r = f.test(L);
+          return [term.name, lmm ? `F(${r.dfn}, ${fmt(r.dfd)}) = ${fmt(r.stat)}` : `χ²(${r.dfn}) = ${fmt(r.stat)}`, formatP(r.p), stars(r.p)];
+        }),
+      },
+      note: lmm ? "Each term tested with all its coefficients together (Satterthwaite F test)." : "Each term tested with all its coefficients together (Wald χ² test).",
+    });
+  }
+  const sd = (v: number) => fmt(Math.sqrt(Math.max(0, v)));
+  const reRows: [string, string][] = [[`${baseTitle(dsTitle(t, sv))}: intercept SD (variance)`, `${sd(f.G[0][0])} (${fmt(f.G[0][0])})`]];
+  if (slope != null) {
+    reRows.push([`${baseTitle(dsTitle(t, sv))}: ${baseTitle(dsTitle(t, slope))} slope SD (variance)`, `${sd(f.G[1][1])} (${fmt(f.G[1][1])})`]);
+    const corr = f.G[0][1] / Math.sqrt(f.G[0][0] * f.G[1][1]);
+    reRows.push(["Correlation of intercept and slope", Number.isFinite(corr) ? fmt(corr) : "—"]);
+  }
+  if (lmm) reRows.push(["Residual SD (variance)", `${sd(f.sigma2)} (${fmt(f.sigma2)})`]);
+  if (lmm) {
+    const icc = f.G[0][0] / (f.G[0][0] + f.sigma2);
+    if (slope == null) reRows.push(["Intraclass correlation (share of variance between subjects)", fmt(icc)]);
+  }
+  res.sections.push({ title: "Random effects", rows: reRows });
+  res.sections.push({
+    title: "Model",
+    rows: [
+      ["Observations analyzed", String(n)],
+      [`Subjects (${baseTitle(dsTitle(t, sv))})`, String(nSubj)],
+      ["Rows skipped (missing or excluded values)", String(dropped)],
+      [lmm ? "REML criterion" : "−2 log-likelihood (Laplace)", fmt(f.deviance)],
+      ...(lmm ? [] : ([["AIC", fmt(f.aic)]] as [string, string][])),
+      ["Converged", f.converged ? "Yes" : "No (results may be unreliable)"],
+    ],
+  });
+  const checks: AssumptionCheck[] = [{ name: "Variance estimates away from zero", ok: !f.singular, detail: f.singular ? "A random-effect variance is (almost) zero or the intercept and slope are perfectly correlated (a singular fit): the random part is too complex for these data. Consider dropping the random slope." : "The random-effect variances were estimated without hitting a boundary." }];
+  if (nSubj < 5) checks.push({ name: "Enough subjects", ok: false, detail: `Only ${nSubj} subjects: variance estimates between subjects are very uncertain.` });
+  res.assumptions = checks;
+  if (f.singular) res.warning = "Singular fit: a random-effect variance is estimated as zero (or a correlation as ±1). The fixed effects are still usable, but the random part could be simpler.";
+  if (!lmm) res.forest = { rows: f.fixed.slice(1).map((c) => ({ label: c.name, estimate: Math.exp(c.estimate), lower: Math.exp(c.ci[0]), upper: Math.exp(c.ci[1]) })), ratio: true, nullValue: 1, axisTitle: `${family === "binomial" ? "Odds" : "Rate"} ratio (${pct(conf)} CI)`, level: 100 * conf };
+  return res;
+}
+
+function MixedOptions({ t, opts, set }: AnalysisOptionsProps) {
+  const yv = opts.yVar ?? 0;
+  const sv = opts.subjectVar ?? 0;
+  const xs = opts.xVars ?? [];
+  const factors = opts.factorVars ?? [];
+  const numericX = xs.filter((i) => !factors.includes(i));
+  const strip = (v: number[]) => v.filter((i) => i !== yv && i !== sv);
+  return (
+    <>
+      <Field label="Outcome type">
+        <Select value={opts.mixedFamily ?? "gaussian"} onChange={(v) => set({ mixedFamily: v })} options={(["gaussian", "binomial", "poisson"] as const).map((k) => ({ value: k, label: FAMILY_LABEL[k] }))} width={260} />
+      </Field>
+      <Field label="Y: outcome">
+        <Select value={yv} onChange={(v) => set({ yVar: v, xVars: xs.filter((x) => x !== v), factorVars: factors.filter((x) => x !== v), slopeVar: opts.slopeVar === v ? null : opts.slopeVar })} options={varOptions(t)} width={260} />
+      </Field>
+      <Field label="Subject (each has several rows)">
+        <Select value={sv} onChange={(v) => set({ subjectVar: v, xVars: xs.filter((x) => x !== v), factorVars: factors.filter((x) => x !== v), slopeVar: opts.slopeVar === v ? null : opts.slopeVar })} options={varOptions(t)} width={260} />
+      </Field>
+      <VarChecks t={t} label="Fixed effects (X variables)" selected={xs} exclude={[yv, sv]} onChange={(v) => set({ xVars: strip(v), factorVars: factors.filter((x) => v.includes(x)), slopeVar: opts.slopeVar != null && v.includes(opts.slopeVar) ? opts.slopeVar : null })} />
+      {xs.length > 0 && <VarChecks t={t} label="Treat as categories (groups, not numbers)" selected={factors} exclude={t.datasets.map((_, i) => i).filter((i) => !xs.includes(i))} onChange={(v) => set({ factorVars: v, slopeVar: opts.slopeVar != null && v.includes(opts.slopeVar) ? null : opts.slopeVar })} />}
+      {xs.length > 1 && <Check label="Include interactions between the fixed effects (e.g. does the effect of time differ by group?)" checked={!!opts.mixedInteractions} onChange={(v) => set({ mixedInteractions: v })} />}
+      <Field label="Random slope (varies by subject)">
+        <Select value={opts.slopeVar ?? -1} onChange={(v) => set({ slopeVar: v < 0 ? null : v })} options={[{ value: -1, label: "None (random intercept only)" }, ...varOptions(t).filter((o) => numericX.includes(o.value))]} width={260} />
+      </Field>
+      <Hint>One row per measurement. Categories coded as numbers (0, 1, 2…) are compared with the first level. A random slope lets the effect of a numeric X (such as time) differ between subjects.</Hint>
+    </>
+  );
+}
+
 // (d) principal component analysis
 function runPca(spec: AnalysisSpec, t: DataTable): ResultSheet {
   const o = spec.options;
@@ -1842,6 +2032,16 @@ export const MODELS_ANALYSES: AnalysisInfo[] = [
     defaults: poissonDefaults,
     run: runPoisson,
     Options: PoissonOptions,
+  },
+  {
+    type: "mixed",
+    label: "Mixed-effects model (repeated or clustered data)",
+    category: "Multivariable models",
+    kinds: ["multivar"],
+    description: "Several rows per subject, mouse or litter: fixed effects with a random intercept and optionally a random slope per subject. Continuous outcomes (REML, Satterthwaite df), 0/1 outcomes (logistic) or counts (Poisson).",
+    defaults: mixedDefaults,
+    run: runMixed,
+    Options: MixedOptions,
   },
   {
     type: "pca",

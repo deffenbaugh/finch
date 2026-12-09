@@ -227,3 +227,32 @@ describe("graph parts and defaults", async () => {
     expect(partsFor("volcano")).toEqual(["volcanoNS", "volcanoGuides", "pointLabels"]);
   });
 });
+
+describe("accessibility: icon-only buttons have a name", () => {
+  // A button showing only an icon is announced as "button" by screen readers unless it has
+  // a title or aria-label (three delete buttons in the format panels had neither).
+  const sources = import.meta.glob("../../components/*.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+  it("every <button> whose only content is an icon has a title or aria-label", () => {
+    expect(Object.keys(sources).length).toBeGreaterThan(20);
+    const bad: string[] = [];
+    for (const [file, s] of Object.entries(sources)) {
+      const re = /<button\b/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(s))) {
+        let i = m.index + 7;
+        let depth = 0;
+        for (; i < s.length; i++) {
+          const c = s[i];
+          if (c === "{") depth++;
+          else if (c === "}") depth--;
+          else if (c === ">" && depth === 0) break;
+        }
+        const open = s.slice(m.index, i + 1);
+        if (open.endsWith("/>") || /title=|aria-label=|\{\.\.\./.test(open)) continue;
+        const body = s.slice(i + 1, s.indexOf("</button>", i));
+        if (body.replace(/<[A-Z]\w*[^>]*\/>/g, "").trim() === "") bad.push(`${file}:${s.slice(0, m.index).split("\n").length}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+});

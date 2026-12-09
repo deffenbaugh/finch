@@ -104,8 +104,12 @@ export function mannWhitney(
   }
 
   // Hodges–Lehmann: median of all pairwise differences B_j - A_i
-  const diffs: number[] = [];
-  for (const x of A) for (const y of B) diffs.push(y - x);
+  let hl: number;
+  if (nA * nB <= 20000) {
+    const diffs: number[] = [];
+    for (const x of A) for (const y of B) diffs.push(y - x);
+    hl = median(diffs);
+  } else hl = pairDiffMedian(A, B);
   return {
     U,
     rankSumA: rA,
@@ -116,8 +120,47 @@ export function mannWhitney(
     exact: useExact,
     nA,
     nB,
-    hodgesLehmann: median(diffs),
+    hodgesLehmann: hl,
   };
+}
+
+/**
+ * Median of all nA·nB differences B_j − A_i without listing them (large samples):
+ * the k-th smallest difference is found by bisection on its value, counting the
+ * differences ≤ v with one pass over both sorted samples. Exact, O((nA + nB) · 64…1100).
+ */
+export function pairDiffMedian(Ain: readonly number[], Bin: readonly number[]): number {
+  const A = [...Ain].sort((x, y) => x - y);
+  const B = [...Bin].sort((x, y) => x - y);
+  const m = A.length * B.length;
+  if (!m) return NaN;
+  /** Number of differences ≤ v, and the largest such difference. */
+  const count = (v: number): [number, number] => {
+    let j = 0;
+    let n = 0;
+    let best = -Infinity;
+    // as A[i] grows, B[j] − A[i] shrinks, so more B values qualify and the pointer only moves forward
+    for (let i = 0; i < A.length; i++) {
+      while (j < B.length && B[j] - A[i] <= v) j++;
+      n += j;
+      if (j > 0 && B[j - 1] - A[i] > best) best = B[j - 1] - A[i];
+    }
+    return [n, best];
+  };
+  const kth = (k: number): number => {
+    let lo = B[0] - A[A.length - 1]; // smallest difference: count(lo) ≥ 1
+    let hi = B[B.length - 1] - A[0]; // largest: count(hi) = m
+    if (count(lo)[0] >= k) return lo;
+    // invariant: count(lo) < k ≤ count(hi)
+    for (let it = 0; it < 2200; it++) {
+      const mid = lo + (hi - lo) / 2;
+      if (mid <= lo || mid >= hi) break;
+      if (count(mid)[0] >= k) hi = mid;
+      else lo = mid;
+    }
+    return count(hi)[1];
+  };
+  return m % 2 ? kth((m + 1) / 2) : (kth(m / 2) + kth(m / 2 + 1)) / 2;
 }
 
 export interface WilcoxonResult {

@@ -2,7 +2,7 @@ import React from "react";
 import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useStore } from "../store/project";
 import type { Annotation, AxisFormat, BracketStyle, DataTable, DatasetStyle, FillPattern, GraphFormat, GraphShape, GraphSpec, LegendPosition, LineDash, NumberFormat, ShapeKind, SymbolShape } from "../types";
-import { NumberInput, Select, TextInput } from "./common";
+import { NumberInput, Select, TextInput, useRowLabel } from "./common";
 import { ColorButton } from "./ColorPicker";
 import { autoAxisTitleSize, autoGraphTitleSize, axisDefaults, AXIS_EXTRA_DEFAULTS, DEFAULT_BRACKET_STYLE, SYMBOL_SHAPES, resolveStyle, dashArray } from "../lib/styles";
 import { RICH_TEXT_HELP } from "../graph/RichText";
@@ -30,9 +30,10 @@ export const NUMBER_FORMATS: Array<{ value: NumberFormat; label: string }> = [
 // ------------------------------------------------------------------ layout helpers
 
 export function Row({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+  const { ref, labelId } = useRowLabel();
   return (
-    <div className="insp-row" title={hint}>
-      <label>{label}</label>
+    <div className="insp-row" title={hint} ref={ref}>
+      <label id={labelId}>{label}</label>
       <div className="flex items-center gap-1">{children}</div>
     </div>
   );
@@ -675,7 +676,7 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
                   <NumberInput value={r.value} onChange={(v) => upd({ value: v })} width={60} step={0.1} />
                   <ColorButton value={r.color} onChange={(c) => upd({ color: c })} />
                   <NumberInput value={r.width} onChange={(v) => upd({ width: Math.max(0.1, v) })} width={44} step={0.25} />
-                  <button className="ml-auto rounded p-0.5 text-[#8a97a6] hover:text-red-600" onClick={() => set({ refLines: a.refLines.filter((_, j) => j !== i) })}>
+                  <button className="ml-auto rounded p-0.5 text-[#8a97a6] hover:text-red-600" title="Delete this line" aria-label="Delete this line" onClick={() => set({ refLines: a.refLines.filter((_, j) => j !== i) })}>
                     <Trash2 size={12} />
                   </button>
                 </div>
@@ -785,7 +786,7 @@ export function FramePanel({ graph }: { graph: GraphSpec }) {
         </Row>
       </Sec>
       <Sec title="Color scheme">
-        <Select value={f.palette} onChange={(v) => ed.setF({ palette: v })} options={Object.entries(PALETTES).map(([id, p]) => ({ value: id as GraphFormat["palette"], label: p.name }))} width="100%" />
+        <Select label="Color scheme" value={f.palette} onChange={(v) => ed.setF({ palette: v })} options={Object.entries(PALETTES).map(([id, p]) => ({ value: id as GraphFormat["palette"], label: p.name }))} width="100%" />
         <div className="mt-1 flex gap-0.5">
           {PALETTES[f.palette].colors.map((c) => (
             <div key={c} className="h-3 flex-1 rounded-sm" style={{ background: c }} />

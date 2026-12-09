@@ -9,6 +9,7 @@
  * A snapshot is removed once its work has been saved (or undone back to the saved state), when the user
  * chose not to save it when closing, opening or quitting, or when the user declines to restore it.
  */
+import { changeLog } from "./changeLog";
 import { useStore } from "../store/project";
 import { parseProjectWithWarnings, serializeProject } from "./io";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -105,7 +106,7 @@ function hasContent(): boolean {
 export async function writeRecoveryNow(): Promise<void> {
   const { project, dirty, filePath } = useStore.getState();
   if (!dirty || !getSettings().autosave || !hasContent()) return clearRecovery();
-  const snap: Snapshot = { time: Date.now(), path: filePath, name: project.name, project: serializeProject(project) };
+  const snap: Snapshot = { time: Date.now(), path: filePath, name: project.name, project: serializeProject(project, changeLog()) };
   const text = JSON.stringify(snap);
   if (isTauri()) {
     await invoke("recovery_write", { id: ownId, contents: text }).catch(() => {});

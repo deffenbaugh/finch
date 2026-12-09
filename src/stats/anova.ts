@@ -353,39 +353,13 @@ export function twoWayAnova(
       }
     }
   }
-  const N = ys.length;
-  const code = (level: number, nLevels: number): number[] => {
-    const out = new Array(nLevels - 1).fill(0);
-    if (level === nLevels - 1) out.fill(-1);
-    else out[level] = 1;
-    return out;
-  };
-  const rowCols = (i: number) => code(ri[i], R);
-  const colCols = (i: number) => code(ci[i], C);
-  const intCols = (i: number) => {
-    const a = rowCols(i);
-    const b = colCols(i);
-    const out: number[] = [];
-    for (const x of a) for (const y of b) out.push(x * y);
-    return out;
-  };
-  const build = (terms: Array<"row" | "col" | "int">): Matrix =>
-    ys.map((_, i) => {
-      const row = [1];
-      for (const t of terms) row.push(...(t === "row" ? rowCols(i) : t === "col" ? colCols(i) : intCols(i)));
-      return row;
-    });
-  const saturated = leastSquares(build(["row", "col", "int"]), ys);
-  const noInt = leastSquares(build(["row", "col"]), ys);
-  // No replication (one value per cell): the full model has no residual df,
-  // so fit the additive model y ~ Row + Column instead (as R aov(y ~ R + C)).
-  const additive = !!opts.additive || N - saturated.rank === 0;
-  const full = additive ? noInt : saturated;
-  const noRow = leastSquares(build(additive ? ["col"] : ["col", "int"]), ys);
-  const noCol = leastSquares(build(additive ? ["row"] : ["row", "int"]), ys);
-  const ssRes = full.rss;
-  // degrees of freedom from model ranks (correct even when some levels are confounded)
-  const dfRes = N - full.rank;
+  // Every cell has a value: exact closed forms, linear in the number of cells (a regression with
+  // one column per cell would take minutes on tables with hundreds of rows).
+  const fast = R >= 2 && C >= 2 ? twoWayCompleteCells(cellMeans, cellNs, ys, ri, ci, !!opts.additive) : null;
+  let ssRes: number, dfRes: number, additive: boolean;
+  let ssInt: number, dfInt: number, ssRow: number, dfRow: number, ssCol: number, dfCol: number;
+  if (fast) ({ ssRes, dfRes, additive, ssInt, dfInt, ssRow, dfRow, ssCol, dfCol } = fast);
+  else ({ ssRes, dfRes, additive, ssInt, dfInt, ssRow, dfRow, ssCol, dfCol } = twoWayByRegression(ys, ri, ci, R, C, !!opts.additive));
   const mse = ssRes / dfRes;
   const grand = mean(ys);
   const sst = sum(ys.map((y) => (y - grand) ** 2));
@@ -394,14 +368,11 @@ export function twoWayAnova(
     const f = ms / mse;
     return { source, ss, df, ms, f, p: fSf(f, df, dfRes), percentVariation: (100 * ss) / sst };
   };
-  const interaction: AnovaRow = additive
-    ? { source: "Interaction", ss: NaN, df: 0, ms: NaN }
-    : mkRow("Interaction", Math.max(0, noInt.rss - ssRes), full.rank - noInt.rank);
-  const rowFactor = mkRow("Row Factor", Math.max(0, noRow.rss - ssRes), full.rank - noRow.rank);
-  const columnFactor = mkRow("Column Factor", Math.max(0, noCol.rss - ssRes), full.rank - noCol.rank);
+  const interaction: AnovaRow = additive ? { source: "Interaction", ss: NaN, df: 0, ms: NaN } : mkRow("Interaction", Math.max(0, ssInt), dfInt);
+  const rowFactor = mkRow("Row Factor", Math.max(0, ssRow), dfRow);
+  const columnFactor = mkRow("Column Factor", Math.max(0, ssCol), dfCol);
   const residual: AnovaRow = { source: "Residual", ss: ssRes, df: dfRes, ms: mse };
   const balanced = cellNs.flat().every((n) => n === cellNs[0][0]);
-
   const rowLabels = opts.rowLabels ?? Array.from({ length: R }, (_, i) => `Row ${i + 1}`);
   const colLabels = opts.colLabels ?? Array.from({ length: C }, (_, i) => String.fromCharCode(65 + i));
   const method = opts.postHoc ?? "sidak";
@@ -521,6 +492,154 @@ export function twoWayAnova(
     comparisons,
     balanced,
     ...(additive ? { additive: true } : {}),
+  };
+}
+
+interface TwoWaySS {
+  ssRes: number;
+  dfRes: number;
+  additive: boolean;
+  ssInt: number;
+  dfInt: number;
+  ssRow: number;
+  dfRow: number;
+  ssCol: number;
+  dfCol: number;
+}
+
+/**
+ * Type III sums of squares when every cell has at least one value.
+ * Saturated model: the row test is the test of equal unweighted row means, which are independent
+ * with variance σ²·Σc(1/n_rc)/C², so SS = Σ (m_r − m̄)² / v_r with m̄ their inverse-variance mean
+ * (likewise for columns); the interaction SS is RSS(additive) − RSS(saturated).
+ * The additive model y ~ R + C is fit on the cell means with weights n_rc by alternating updates.
+ * Returns null when a cell is empty (then only the regression handles the confounding).
+ */
+function twoWayCompleteCells(
+  m: number[][],
+  n: number[][],
+  ys: number[],
+  ri: number[],
+  ci: number[],
+  forceAdditive: boolean,
+): TwoWaySS | null {
+  const R = m.length;
+  const C = m[0].length;
+  if (n.some((row) => row.some((x) => x < 1))) return null;
+
+  const N = ys.length;
+  let within = 0;
+  for (let i = 0; i < N; i++) within += (ys[i] - m[ri[i]][ci[i]]) ** 2;
+  const nRow = n.map((row) => sum(row));
+  const nCol = Array.from({ length: C }, (_, c) => sum(n.map((row) => row[c])));
+  // additive fit: fitted_rc = a_r + b_c (weighted least squares on the cell means)
+  const a = new Array(R).fill(0);
+  const b = new Array(C).fill(0);
+  const additiveDev = () => {
+    let s = 0;
+    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) s += n[r][c] * (m[r][c] - a[r] - b[c]) ** 2;
+    return s;
+  };
+  let prev = Infinity;
+  for (let it = 0; it < 100000; it++) {
+    for (let r = 0; r < R; r++) {
+      let s = 0;
+      for (let c = 0; c < C; c++) s += n[r][c] * (m[r][c] - b[c]);
+      a[r] = s / nRow[r];
+    }
+    for (let c = 0; c < C; c++) {
+      let s = 0;
+      for (let r = 0; r < R; r++) s += n[r][c] * (m[r][c] - a[r]);
+      b[c] = s / nCol[c];
+    }
+    const d = additiveDev();
+    if (Math.abs(prev - d) <= 1e-14 * Math.max(1, d, within)) {
+      prev = d;
+      break;
+    }
+    prev = d;
+  }
+  const rssAdd = within + prev;
+  const replicated = N > R * C;
+  const additive = forceAdditive || !replicated;
+  if (additive) {
+    // main effects in the additive model: compare with the model that drops the factor
+    let ssColOnly = within;
+    let ssRowOnly = within;
+    const colMean = Array.from({ length: C }, (_, c) => sum(n.map((row, r) => row[c] * m[r][c])) / nCol[c]);
+    const rowMean = m.map((row, r) => sum(row.map((x, c) => n[r][c] * x)) / nRow[r]);
+    for (let r = 0; r < R; r++)
+      for (let c = 0; c < C; c++) {
+        ssColOnly += n[r][c] * (m[r][c] - colMean[c]) ** 2;
+        ssRowOnly += n[r][c] * (m[r][c] - rowMean[r]) ** 2;
+      }
+    return { ssRes: rssAdd, dfRes: N - (R + C - 1), additive: true, ssInt: NaN, dfInt: 0, ssRow: ssColOnly - rssAdd, dfRow: R - 1, ssCol: ssRowOnly - rssAdd, dfCol: C - 1 };
+  }
+  const marginSS = (means: number[], vars: number[]) => {
+    const w = vars.map((v) => 1 / v);
+    const centre = sum(means.map((x, i) => w[i] * x)) / sum(w);
+    return sum(means.map((x, i) => w[i] * (x - centre) ** 2));
+  };
+  const rowM = m.map((row) => sum(row) / C);
+  const rowV = n.map((row) => sum(row.map((x) => 1 / x)) / (C * C));
+  const colM = Array.from({ length: C }, (_, c) => sum(m.map((row) => row[c])) / R);
+  const colV = Array.from({ length: C }, (_, c) => sum(n.map((row) => 1 / row[c])) / (R * R));
+  return {
+    ssRes: within,
+    dfRes: N - R * C,
+    additive: false,
+    ssInt: rssAdd - within,
+    dfInt: (R - 1) * (C - 1),
+    ssRow: marginSS(rowM, rowV),
+    dfRow: R - 1,
+    ssCol: marginSS(colM, colV),
+    dfCol: C - 1,
+  };
+}
+
+/** Type III sums of squares by regression with sum-to-zero effect coding (handles empty cells through the model ranks). */
+function twoWayByRegression(ys: number[], ri: number[], ci: number[], R: number, C: number, forceAdditive: boolean): TwoWaySS {
+  const N = ys.length;
+  const code = (level: number, nLevels: number): number[] => {
+    const out = new Array(nLevels - 1).fill(0);
+    if (level === nLevels - 1) out.fill(-1);
+    else out[level] = 1;
+    return out;
+  };
+  const rowCols = (i: number) => code(ri[i], R);
+  const colCols = (i: number) => code(ci[i], C);
+  const intCols = (i: number) => {
+    const a = rowCols(i);
+    const b = colCols(i);
+    const out: number[] = [];
+    for (const x of a) for (const y of b) out.push(x * y);
+    return out;
+  };
+  const build = (terms: Array<"row" | "col" | "int">): Matrix =>
+    ys.map((_, i) => {
+      const row = [1];
+      for (const t of terms) row.push(...(t === "row" ? rowCols(i) : t === "col" ? colCols(i) : intCols(i)));
+      return row;
+    });
+  const saturated = leastSquares(build(["row", "col", "int"]), ys);
+  const noInt = leastSquares(build(["row", "col"]), ys);
+  // No replication (one value per cell): the full model has no residual df,
+  // so fit the additive model y ~ Row + Column instead (as R aov(y ~ R + C)).
+  const additive = forceAdditive || N - saturated.rank === 0;
+  const full = additive ? noInt : saturated;
+  const noRow = leastSquares(build(additive ? ["col"] : ["col", "int"]), ys);
+  const noCol = leastSquares(build(additive ? ["row"] : ["row", "int"]), ys);
+  // degrees of freedom from model ranks (correct even when some levels are confounded)
+  return {
+    ssRes: full.rss,
+    dfRes: N - full.rank,
+    additive,
+    ssInt: additive ? NaN : noInt.rss - full.rss,
+    dfInt: additive ? 0 : full.rank - noInt.rank,
+    ssRow: noRow.rss - full.rss,
+    dfRow: full.rank - noRow.rank,
+    ssCol: noCol.rss - full.rss,
+    dfCol: full.rank - noCol.rank,
   };
 }
 

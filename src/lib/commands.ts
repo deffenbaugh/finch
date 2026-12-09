@@ -334,6 +334,14 @@ export function runCommand(id: string) {
       return import("../components/ToolsHost").then((m) => m.openTool("power"));
     case "tool_pvalues":
       return import("../components/ToolsHost").then((m) => m.openTool("pvalues"));
+    case "tool_guide":
+      return import("../components/ToolsHost").then((m) => m.openTool("guide"));
+    case "tool_methods":
+      return import("../components/ToolsHost").then((m) => m.openTool("methods"));
+    case "reuse_project":
+      return import("../components/ToolsHost").then((m) => m.openTool("reuse"));
+    case "tool_history":
+      return import("../components/ToolsHost").then((m) => m.openTool("history"));
 
     // ---- help
     case "help_welcome":

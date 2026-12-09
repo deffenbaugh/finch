@@ -1,7 +1,7 @@
 {
   "name": "finch",
   "private": true,
-  "version": "1.3.4",
+  "version": "1.4.0",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:ui": "npm run build && node scripts/ui-tests.mjs",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "predev": "node scripts/gen-dark-theme.mjs",

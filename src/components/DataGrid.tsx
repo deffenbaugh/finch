@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Minus, Link2, Trash2, Sigma } from "lucide-react";
+import { Plus, Minus, Link2, Trash2, Sigma, Workflow } from "lucide-react";
 import type { DataTable } from "../types";
 import { useStore, findTable } from "../store/project";
 import { letter, newDataSet, subcolumnCount, TABLE_KIND_LABEL } from "../lib/factory";
@@ -14,6 +14,7 @@ import { useReorder } from "./reorder";
 import { MenuButton } from "./Ribbon";
 import { applyHeadingRow, copyWithHeadings, detectHeaderRow, edgeOfData, fillRightBlock, isRejectedNumber, pasteBlock, tabMove } from "../lib/gridOps";
 import { openFindReplace } from "./DataIoHost";
+import { stepLabel } from "../lib/derived";
 
 /** The "text is not a number" toast is shown once per session. */
 let rejectedToastShown = false;
@@ -148,10 +149,21 @@ export function parseClipboardGrid(text: string, opts: { intoTitle?: boolean } =
   return lines.map((l) => [l]);
 }
 
+/** Grid row height in px (matches .grid-cell in index.css). */
+const ROW_H = 22;
+/** Tables with more rows than this draw only the rows near the visible part. */
+const WINDOW_FROM = 150;
+/** Rows drawn above and below the visible part. */
+const ROW_MARGIN = 40;
+
 export function DataGrid({ table: t }: { table: DataTable }) {
   const apply = useStore((s) => s.apply);
   /** Linked tables take their values from the file; returns true (and explains) when an edit is blocked. */
   const lockedNotice = () => {
+    if (t.derived) {
+      notify(`“${t.name}” is calculated from another table. Edit that table (this one follows), change the steps, or click “Make independent” to edit here.`);
+      return true;
+    }
     if (!t.link) return false;
     notify(`“${t.name}” is linked to ${t.link.path.split("/").pop()}. Edit that file (Finch updates when you save it), or click Unlink to edit here.`);
     return true;
@@ -274,7 +286,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   /** Write a block of text values starting at (r, c); grows rows and data sets as needed. */
   const writeBlock = (r0: number, c0: number, block: string[][], key?: string) => writeBlockTo(t.id, r0, c0, block, key);
   const writeBlockTo = (tableId: string, r0: number, c0: number, block: string[][], key?: string) => {
-    if (tableId === t.id ? lockedNotice() : findTable(useStore.getState().project, tableId)?.link) return;
+    if (tableId === t.id ? lockedNotice() : (() => { const o = findTable(useStore.getState().project, tableId); return o?.link || o?.derived; })()) return;
     const decimalComma = detectDecimalComma(block);
     // remember text that can't be a number, so the cell shows it (highlighted) instead of silently going blank
     const target = findTable(useStore.getState().project, tableId);
@@ -480,10 +492,34 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     if (document.activeElement === ta) ta.select();
   });
 
+  // Long tables: draw only the rows near the visible part (plus a margin); spacer rows keep the scroll height.
+  const [view, setView] = React.useState({ top: 0, height: 900 });
+  const viewFrame = React.useRef(0);
+  const onGridScroll = () => {
+    if (viewFrame.current) return;
+    viewFrame.current = requestAnimationFrame(() => {
+      viewFrame.current = 0;
+      const el = scrollRef.current;
+      if (el) setView((v) => (v.top === el.scrollTop && v.height === el.clientHeight ? v : { top: el.scrollTop, height: el.clientHeight }));
+    });
+  };
+  React.useEffect(() => () => cancelAnimationFrame(viewFrame.current), []);
+  const windowed = displayRows > WINDOW_FROM;
+  const firstRow = windowed ? Math.max(0, Math.floor(view.top / ROW_H) - ROW_MARGIN) : 0;
+  const lastRow = windowed ? Math.min(displayRows, Math.ceil((view.top + view.height) / ROW_H) + ROW_MARGIN) : displayRows;
+
   // Keep the focused cell visible
   React.useEffect(() => {
-    const el = scrollRef.current?.querySelector(`[data-cell="${sel.r1}-${sel.c1}"]`) as HTMLElement | null;
-    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const box = scrollRef.current;
+    const el = box?.querySelector(`[data-cell="${sel.r1}-${sel.c1}"]`) as HTMLElement | null;
+    if (el) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    else if (box) {
+      // a row that is not drawn yet (e.g. ⌘↓ to the end of a long table): scroll to it first
+      const y = sel.r1 * ROW_H;
+      if (y < box.scrollTop || y > box.scrollTop + box.clientHeight - 3 * ROW_H) box.scrollTop = Math.max(0, y - box.clientHeight / 2);
+      onGridScroll();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel.r1, sel.c1]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -812,7 +848,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           {TABLE_KIND_LABEL[t.kind]} table{t.entryMode !== "replicates" ? ` · ${t.entryMode === "meanSdN" ? "Mean, SD, N" : "Mean, SEM, N"}` : ""}
         </span>
         <div className="mx-2 h-4 w-px bg-sp-border" />
-        {(t.kind === "xy" || t.kind === "grouped") && t.entryMode === "replicates" && (
+        {(t.kind === "xy" || t.kind === "grouped") && t.entryMode === "replicates" && !t.derived && (
           <label className="flex items-center gap-1 whitespace-nowrap" title="Number of replicate values (subcolumns) per data set">
             Replicates:
             <NumberInput
@@ -831,12 +867,12 @@ export function DataGrid({ table: t }: { table: DataTable }) {
             />
           </label>
         )}
-        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={addDataSet}>
+        <button className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2" onClick={addDataSet} disabled={!!t.derived} title={t.derived ? "Calculated tables follow their source: add it there" : undefined}>
           <Plus size={12} /> Add {noun}
         </button>
         <button
           className="btn flex h-[24px] items-center gap-1 whitespace-nowrap !px-2"
-          disabled={t.datasets.length <= 1}
+          disabled={t.datasets.length <= 1 || !!t.derived}
           onClick={() => askDelete(removeDs)}
           title={t.datasets.length <= 1 ? `A table needs at least one ${noun}` : `Remove ${noun} "${t.datasets[removeDs]?.title}" (${selDs !== null ? "the selected one" : "the last one; select a cell to choose another"})`}
         >
@@ -861,6 +897,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
         </div>
       </div>
 
+      {t.derived && <DerivedBanner table={t} />}
       {t.link && (
         <div className={`flex items-center gap-2 border-b px-3 py-1 text-[11.5px] ${t.link.missing ? "border-[#f0c36d] bg-[#fff8e1] text-[#7a5a00]" : "border-[#b9d3ee] bg-[#eef5fd] text-[#23405f]"}`}>
           <Link2 size={13} className="shrink-0" />
@@ -904,7 +941,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           onChange={() => undefined}
           tabIndex={-1}
         />
-        <div ref={scrollRef} className="h-full overflow-auto bg-white" onMouseDown={() => !editing && setTimeout(focusGrid, 0)}>
+        <div ref={scrollRef} className="h-full overflow-auto bg-white" onScroll={windowed ? onGridScroll : undefined} onMouseDown={() => !editing && setTimeout(focusGrid, 0)}>
           <table className="border-separate border-spacing-0" style={{ width: sumW, tableLayout: "fixed" }}>
             <colgroup>
               <col style={{ width: 44 }} />
@@ -968,7 +1005,12 @@ export function DataGrid({ table: t }: { table: DataTable }) {
               </tr>
             </thead>
             <tbody>
-              {Array.from({ length: displayRows }, (_, r) => (
+              {firstRow > 0 && (
+                <tr aria-hidden="true" style={{ height: firstRow * ROW_H }}>
+                  <td colSpan={cols.length + 1} />
+                </tr>
+              )}
+              {Array.from({ length: lastRow - firstRow }, (_, i) => firstRow + i).map((r) => (
                 <tr key={r}>
                   <td
                     className="grid-cell sticky left-0 z-10 cursor-grab bg-[#eef2f7] text-right text-[10.5px] text-[#7a8796]"
@@ -1051,6 +1093,11 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                   })}
                 </tr>
               ))}
+              {lastRow < displayRows && (
+                <tr aria-hidden="true" style={{ height: (displayRows - lastRow) * ROW_H }}>
+                  <td colSpan={cols.length + 1} />
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -1197,5 +1244,53 @@ function CellEditor({ table, cellKey, alignLeft, typed, text, onText, onCommit, 
         </div>
       )}
     </>
+  );
+}
+
+/** Above a calculated table: where its values come from, and the way to change or detach them. */
+function DerivedBanner({ table: t }: { table: DataTable }) {
+  const project = useStore((s) => s.project);
+  const src = findTable(project, t.derived!.sourceId);
+  const err = t.derived!.error;
+  const steps = t.derived!.steps.map((s) => stepLabel(s, src ?? undefined)).join(" → ") || "a copy, no steps";
+  return (
+    <div className={`flex items-center gap-2 border-b px-3 py-1 text-[11.5px] ${err ? "border-[#f0c36d] bg-[#fff8e1] text-[#7a5a00]" : "border-[#c8e6c9] bg-[#f1f8f1] text-[#1b5e20]"}`}>
+      <Workflow size={13} className="shrink-0" />
+      <span className="truncate" title={err ?? steps}>
+        {err ? (
+          err
+        ) : (
+          <>
+            Calculated from{" "}
+            <button className="font-semibold underline" onClick={() => src && useStore.getState().select({ type: "table", id: src.id })}>
+              {src?.name}
+            </button>
+            : {steps}. Updates when that table changes.
+          </>
+        )}
+      </span>
+      <div className="ml-auto flex shrink-0 gap-1.5">
+        {src && (
+          <button className="btn h-[22px] !px-2" onClick={() => useStore.getState().setDialog({ kind: "transform", tableId: t.id })}>
+            Edit steps…
+          </button>
+        )}
+        <button
+          className="btn h-[22px] !px-2"
+          onClick={() =>
+            confirmAsk(`Make “${t.name}” independent? It keeps its current values but no longer follows ${src ? `“${src.name}”` : "its source"}, and you can edit it here.`).then(
+              (ok) =>
+                ok &&
+                useStore.getState().apply((d) => {
+                  const x = d.tables.find((y) => y.id === t.id);
+                  if (x) delete x.derived;
+                }),
+            )
+          }
+        >
+          Make independent
+        </button>
+      </div>
+    </div>
   );
 }

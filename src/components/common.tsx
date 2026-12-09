@@ -156,6 +156,22 @@ export function Modal({ title, onClose, children, width = 720, footer }: { title
   );
 }
 
+/**
+ * A row's visible name for the controls in it (for screen readers): every input, select or
+ * textarea inside `ref` that has no name of its own is labelled by the element with `labelId`.
+ * (A wrapping <label> would also forward clicks on the name to the first control, such as a ▲ button.)
+ */
+export function useRowLabel(): { ref: React.RefObject<HTMLDivElement>; labelId: string } {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const labelId = React.useId();
+  React.useLayoutEffect(() => {
+    ref.current?.querySelectorAll("input, select, textarea").forEach((el) => {
+      if (!el.hasAttribute("aria-label") && !el.hasAttribute("aria-labelledby") && !el.id) el.setAttribute("aria-labelledby", labelId);
+    });
+  });
+  return { ref, labelId };
+}
+
 export function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="my-1.5 flex items-center justify-between gap-3 text-[12px]">
@@ -242,13 +258,14 @@ export function NumberInput({ value, onChange, step = 1, min, max, className = "
   );
 }
 
-export function TextInput({ value, onChange, placeholder, className = "", width }: { value: string; onChange: (v: string) => void; placeholder?: string; className?: string; width?: number | string }) {
-  return <input className={`insp-input ${className}`} style={{ width }} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />;
+export function TextInput({ value, onChange, placeholder, className = "", width, label }: { value: string; onChange: (v: string) => void; placeholder?: string; className?: string; width?: number | string; /** Name for screen readers when no visible label is tied to it. */ label?: string }) {
+  return <input className={`insp-input ${className}`} style={{ width }} value={value} placeholder={placeholder} aria-label={label} onChange={(e) => onChange(e.target.value)} />;
 }
 
-export function Select<T extends string | number>({ value, onChange, options, width, className = "" }: { value: T; onChange: (v: T) => void; options: Array<{ value: T; label: string }>; width?: number | string; className?: string }) {
+export function Select<T extends string | number>({ value, onChange, options, width, className = "", label }: { value: T; onChange: (v: T) => void; options: Array<{ value: T; label: string }>; width?: number | string; className?: string; /** Name for screen readers when no visible label is tied to it. */ label?: string }) {
   return (
     <select
+      aria-label={label}
       className={`insp-input ${className}`}
       style={{ width }}
       value={String(value)}

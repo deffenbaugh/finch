@@ -1,7 +1,7 @@
 import React from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useStore } from "../store/project";
-import { Modal, Select } from "./common";
+import { Modal, Select, useRowLabel } from "./common";
 import { getSettings, resetSettings, setSettings, type Settings } from "../lib/settings";
 import { GraphPrefsPanel } from "./GraphPrefs";
 import { getWorkflowPrefs, setWorkflowPrefs } from "../lib/workflowPrefs";
@@ -16,10 +16,11 @@ function useSettings(): Settings {
 }
 
 function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  const { ref, labelId } = useRowLabel();
   return (
-    <div className="flex items-start justify-between gap-6 py-2">
+    <div className="flex items-start justify-between gap-6 py-2" ref={ref}>
       <div>
-        <div className="text-[12.5px] text-[#22303f]">{label}</div>
+        <div className="text-[12.5px] text-[#22303f]" id={labelId}>{label}</div>
         {hint && <div className="mt-0.5 max-w-[300px] text-[11px] leading-snug text-[#7a8796]">{hint}</div>}
       </div>
       <div className="shrink-0">{children}</div>

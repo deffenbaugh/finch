@@ -1,5 +1,5 @@
 import React from "react";
-import { Settings2, BarChart3, Asterisk, Ban, Copy, Download, MessageSquareText, Check, X, CircleHelp, ListChecks } from "lucide-react";
+import { Settings2, BarChart3, Asterisk, Ban, Copy, Download, MessageSquareText, Check, X, CircleHelp, ListChecks, Users } from "lucide-react";
 import { useStore, findTable } from "../store/project";
 import type { AnalysisSpec, InfoSheet } from "../types";
 import { runAnalysis, type AssumptionCheck } from "../lib/analyses";
@@ -8,6 +8,12 @@ import { gridTsv, noteSheetViewed, sectionGrid, sheetCsvRows, sheetFileName } fr
 import { rowsToCsv, saveFile } from "../lib/io";
 import { getWorkflowPrefs, setWorkflowPrefs } from "../lib/workflowPrefs";
 import { MenuButton } from "./Ribbon";
+import { Modal } from "./common";
+import { rCode } from "../lib/rcode";
+import { TargetFindings } from "./ChecksPanel";
+import { PowerDialog } from "./PowerDialog";
+import { planFromResult } from "../lib/plan";
+import { openTool } from "./ToolsHost";
 
 /** How long changed values stay highlighted after the sheet is opened. */
 const FLASH_MS = 4000;
@@ -73,6 +79,10 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
   const grids = React.useMemo(() => res.sections.map(gridOf), [res]);
   const changes = useResultChanges(analysis.id, grids);
   const [showReport, setShowReport] = React.useState(getWorkflowPrefs().showReport);
+  // ?rcode=1 opens the R script on load (deep link for automated visual checks)
+  const [showR, setShowR] = React.useState(() => new URLSearchParams(window.location.search).get("rcode") === "1");
+  const plan = React.useMemo(() => (res.error ? null : planFromResult(analysis, t)), [analysis, t, res]);
+  const [showPlan, setShowPlan] = React.useState(() => new URLSearchParams(window.location.search).get("plan") === "1");
   const hasReport = res.sections.some((s) => !!s.reportSentence);
   const exportCsv = async () => {
     try {
@@ -115,6 +125,8 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
   }, [cellSel, res]);
   return (
     <div className="flex h-full flex-col">
+      {showR && <RCodeDialog analysis={analysis} onClose={() => setShowR(false)} />}
+      {showPlan && plan && <PowerDialog plan={plan} onClose={() => setShowPlan(false)} />}
       <div className="flex shrink-0 items-center gap-3 border-b border-sp-border bg-[#f5f8fb] px-3 py-1 text-[12px]">
         <div className="min-w-[120px] flex-1 leading-tight">
           <div className="truncate font-semibold text-[#1d3557]" title={analysis.name}>{analysis.name}</div>
@@ -154,12 +166,19 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
             className="h-[22px]"
             icon={<Download size={12} />}
             label="Export"
-            title="Copy or save every results table"
+            title="Copy or save the results, or get R code that repeats the analysis"
             items={[
               { label: "Copy all tables", hint: "paste into Excel / Word", onClick: () => copyGrids(res.sections.filter((x) => x.rows || x.table).map(gridOf), res.sections.filter((x) => x.rows || x.table).map((x) => x.title)) },
               { label: "Export as CSV file…", onClick: () => void exportCsv() },
+              ...(!res.error && t ? [{ label: "R code for this analysis…", hint: "repeat it in R", onClick: () => setShowR(true) }] : []),
+              { label: "Methods paragraph…", hint: "for a paper", onClick: () => openTool("methods", analysis.id) },
             ]}
           />
+          {plan && (
+            <button className="btn flex h-[22px] items-center gap-1 !px-2" title="How many subjects to detect an effect like this one in a new experiment" onClick={() => setShowPlan(true)}>
+              <Users size={12} /> Plan next experiment
+            </button>
+          )}
           <button className="btn flex h-[22px] items-center gap-1 !px-2" onClick={() => t && setDialog({ kind: "analyze", tableId: t.id, editId: analysis.id })}>
             <Settings2 size={12} /> Parameters
           </button>
@@ -176,6 +195,7 @@ export function ResultsView({ analysis }: { analysis: AnalysisSpec }) {
             {changes.flash ? " (highlighted)" : ""}.
           </div>
         )}
+        <TargetFindings id={analysis.id} />
         {res.assumptions && res.assumptions.length > 0 && <AssumptionList items={res.assumptions} />}
         {res.sections.map((s, i) => (
           <div key={i} className="mb-5">
@@ -209,14 +229,65 @@ type CellSel = { id: number; r0: number; c0: number; r1: number; c1: number };
 
 const gridOf = (s: Section): string[][] => sectionGrid(s);
 
-function copyText(text: string) {
-  pendingCopy = { text, html: `<meta charset='utf-8'><p>${esc(text)}</p>` };
+/** The R script that repeats an analysis, with copy and save buttons. */
+function RCodeDialog({ analysis, onClose }: { analysis: AnalysisSpec; onClose: () => void }) {
+  const project = useStore((s) => s.project);
+  const t = findTable(project, analysis.tableId);
+  const r = React.useMemo(() => rCode(analysis, t), [analysis, t]);
+  if (!r) return null;
+  const save = async () => {
+    try {
+      const path = await saveFile(r.code, `${sheetFileName(analysis.name)}.R`, [{ name: "R script", extensions: ["R"] }], "text/plain");
+      if (path) notify(`Saved ${path}`);
+    } catch (e) {
+      notify(`Couldn't save: ${(e as Error).message}`);
+    }
+  };
+  return (
+    <Modal
+      title={`R code: ${analysis.name}`}
+      onClose={onClose}
+      width={760}
+      footer={
+        <>
+          <button className="btn" onClick={() => copyText(r.code, "Copied the R script")}>
+            <Copy size={12} className="mr-1 inline" /> Copy
+          </button>
+          <button className="btn" onClick={() => void save()}>
+            <Download size={12} className="mr-1 inline" /> Save as .R file…
+          </button>
+          <button className="btn btn-primary" onClick={onClose}>
+            Close
+          </button>
+        </>
+      }
+    >
+      <div className="p-4">
+        <p className="mb-2 text-[12px] text-[#4f6479]">
+          This script repeats the analysis in R on exactly the values Finch used (excluded cells are left out). Paste it into R or RStudio to check a result or share how it was done.
+          {r.packages.length > 0 && <> It uses the R packages {r.packages.join(", ")}.</>}
+        </p>
+        {r.notes.length > 0 && (
+          <ul className="mb-2 list-disc rounded border border-[#e6d38a] bg-[#fffbea] py-1.5 pl-6 pr-3 text-[11.5px] text-[#5d4a00]">
+            {r.notes.map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        )}
+        <pre className="selectable max-h-[55vh] overflow-auto rounded border border-sp-border bg-[#f8fafc] p-3 font-mono text-[11px] leading-[1.45] text-[#1d2b3a]">{r.code}</pre>
+      </div>
+    </Modal>
+  );
+}
+
+function copyText(text: string, message = "Copied the sentence") {
+  pendingCopy = { text, html: text.includes("\n") ? `<meta charset='utf-8'><pre>${esc(text)}</pre>` : `<meta charset='utf-8'><p>${esc(text)}</p>` };
   const ok = document.execCommand("copy");
   if (!ok || pendingCopy) {
     pendingCopy = null;
     navigator.clipboard?.writeText(text).catch(() => {});
   }
-  window.dispatchEvent(new CustomEvent("op-toast", { detail: "Copied the sentence" }));
+  window.dispatchEvent(new CustomEvent("op-toast", { detail: message }));
 }
 const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 function gridHtml(grids: string[][][], titles?: string[]) {

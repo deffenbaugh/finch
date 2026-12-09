@@ -7,7 +7,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import * as XLSX from "xlsx";
 import type { DataTable, LayoutContent, LayoutPanel, Project, TableKind } from "../types";
 import { newTable, subcolumnCount } from "./factory";
-import { normalizeShape } from "./tableData";
+import { normalizeShape, TRANSFORM_LABELS } from "./tableData";
 import { migrateGraph } from "./styles";
 import { uid } from "./ids";
 import { migrateCurveParamNames } from "../stats/nonlinear";
@@ -140,11 +140,12 @@ export function decodeText(bytes: Uint8Array): string {
  * Version 2 (Finch 1.2): violins draw what the Error bars setting says.
  * Version 3: layouts have pages, and panels can hold data tables, result tables, text boxes, lines and arrows.
  * Version 4: some curve-fit parameters were renamed (HillSlope → nH, YIntercept → Intercept, RadioligandNM / HotKdNM → LigandConc / LigandKd).
+ * Version 5: calculated tables (`derived`: steps from a source table), dismissed mistake checks, project-wide group colors, change history.
  */
-export const FILE_VERSION = 4;
+export const FILE_VERSION = 5;
 
-export function serializeProject(p: Project): string {
-  return JSON.stringify({ format: "finch", fileVersion: FILE_VERSION, ...p }, null, 1);
+export function serializeProject(p: Project, history?: Project["history"]): string {
+  return JSON.stringify({ format: "finch", fileVersion: FILE_VERSION, ...p, ...(history?.length ? { history } : {}) }, null, 1);
 }
 
 const TABLE_KINDS = new Set(["xy", "column", "grouped", "contingency", "survival", "nested", "multivar"]);
@@ -208,6 +209,18 @@ export function parseProjectWithWarnings(text: string): { project: Project; warn
     }
     if (t.link !== undefined && !(isObj(t.link) && typeof t.link.path === "string")) delete t.link;
     else if (t.link) t.link.modified = Number(t.link.modified) || 0;
+    if (t.derived !== undefined) {
+      const d = t.derived as unknown;
+      if (!isObj(d) || typeof d.sourceId !== "string" || !Array.isArray(d.steps)) delete t.derived;
+      else {
+        t.derived.steps = t.derived.steps.filter((s) => isObj(s) && typeof s.kind === "string" && s.kind in TRANSFORM_LABELS);
+        for (const s of t.derived.steps) {
+          if (s.control !== undefined) s.control = Math.max(0, Math.round(Number(s.control)) || 0);
+          if (s.factor !== undefined) s.factor = Number.isFinite(Number(s.factor)) ? Number(s.factor) : 1;
+        }
+        if (typeof t.derived.error !== "string") delete t.derived.error;
+      }
+    }
     const longest = Math.max(t.x.length, t.rowTitles.length, ...t.datasets.flatMap((d) => d.values.map((c) => c.length)));
     t.nRows = Math.max(1, Math.round(Number(t.nRows)) || 0, longest);
   }
@@ -257,6 +270,21 @@ export function parseProjectWithWarnings(text: string): { project: Project; warn
   p.infos = p.infos.filter((i) => typeof i.id === "string");
   p.tables.forEach(normalizeShape);
   p.graphs.forEach(migrateGraph);
+  if (p.dismissedChecks !== undefined) {
+    if (!Array.isArray(p.dismissedChecks)) delete p.dismissedChecks;
+    else p.dismissedChecks = p.dismissedChecks.filter((k) => typeof k === "string");
+  }
+  if (p.history !== undefined) {
+    if (!Array.isArray(p.history)) delete p.history;
+    else
+      p.history = p.history
+        .filter((e) => isObj(e) && typeof e.what === "string" && Number.isFinite(Number(e.time)))
+        .map((e) => ({ time: Number(e.time), kind: ["data", "analysis", "graph", "project"].includes(e.kind) ? e.kind : "project", what: e.what, ...(Array.isArray(e.details) ? { details: e.details.filter((d) => typeof d === "string") } : {}) }));
+  }
+  if (p.groupColors !== undefined) {
+    if (!isObj(p.groupColors)) delete p.groupColors;
+    else for (const [k, v] of Object.entries(p.groupColors)) if (typeof v !== "string" || !/^#[0-9a-f]{3,8}$/i.test(v)) delete p.groupColors[k];
+  }
   // older files always drew median & quartile lines in violins, whatever the error-bar setting
   if (version < 2) p.graphs.forEach((g) => g.kind === "violin" && (g.format.errorBar = "quartiles"));
   return { project: p, warnings };

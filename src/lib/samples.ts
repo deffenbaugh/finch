@@ -35,6 +35,7 @@ export type SampleId =
   | "timecourse"
   | "biomarker"
   | "cohort"
+  | "growth"
   | "standardCurve"
   | "enzyme"
   | "gtt"
@@ -55,6 +56,7 @@ export const SAMPLES: Array<{ id: SampleId; title: string; description: string }
   { id: "timecourse", title: "Tumor growth: mixed model", description: "Mice followed over time with missing measurements: two-way repeated measures via a mixed model." },
   { id: "biomarker", title: "Biomarker: ROC curve", description: "Marker levels in controls vs. patients: ROC curve, AUC and cutoffs." },
   { id: "cohort", title: "Patient cohort: regression", description: "Multiple variables table (one row per patient): multiple linear and logistic regression, Cox regression with covariates and a correlation matrix." },
+  { id: "growth", title: "Growth curves: mixed model", description: "Mice weighed weekly on two diets, one row per weighing: a mixed model with a random intercept and slope per mouse, and a logistic mixed model." },
   { id: "subsets", title: "Immune subsets: stacked bars", description: "Percent of CD45⁺ cells per sample as 100% stacked bars and a heat map." },
   { id: "standardCurve", title: "Standard curve: read unknowns", description: "Protein assay standards fit with a straight line; unknown samples are read off the curve." },
   { id: "enzyme", title: "Enzyme kinetics: Michaelis–Menten", description: "Reaction rate vs. substrate with and without an inhibitor; Vmax and Km, and whether Km differs." },
@@ -341,6 +343,38 @@ export function buildSample(id: SampleId): Project {
       info.protocol = "80 patients. Each row is one patient; each column a variable. Sex and Response are coded 0/1; Died = 1 if the patient died during follow-up (0 = censored at Months).";
       break;
     }
+    case "growth": {
+      p.name = "Growth curves";
+      const R = rng(53);
+      const names = ["Mouse", "Diet (0=Chow, 1=High fat)", "Week", "Weight (g)", "Lesion (0=No, 1=Yes)"];
+      const col: number[][] = names.map(() => []);
+      const rows: string[] = [];
+      for (let m = 0; m < 16; m++) {
+        const diet = m < 8 ? 0 : 1;
+        const b0 = R.normal(0, 1.2);
+        const b1 = R.normal(0, 0.25);
+        const weeks = m % 5 === 4 ? 5 : 7; // a few mice were measured for fewer weeks
+        for (let w = 0; w < weeks; w++) {
+          const wt = r2(20 + b0 + (1.0 + 0.6 * diet + b1) * w + R.normal(0, 0.6));
+          const lesion = R.uniform() < 1 / (1 + Math.exp(-(-3 + 0.35 * w + 1.1 * diet + b0 * 0.5))) ? 1 : 0;
+          [m + 1, diet, w, wt, lesion].forEach((v, k) => col[k].push(v));
+          rows.push(`M${m + 1} wk ${w}`);
+        }
+      }
+      const t = newTable("multivar", { name: "Weights", datasets: names.length, rows: rows.length });
+      names.forEach((nm, i) => (t.datasets[i].title = nm));
+      t.datasets.forEach((d, k) => (d.values = [col[k]]));
+      t.rowTitles = rows;
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "mixed", "Weight gain: mixed model", { yVar: 3, subjectVar: 0, xVars: [1, 2], factorVars: [1], slopeVar: 2, mixedFamily: "gaussian", mixedInteractions: true }));
+      p.analyses.push(analysis(t.id, "mixed", "Lesions: logistic mixed model", { yVar: 4, subjectVar: 0, xVars: [1, 2], factorVars: [1], slopeVar: null, mixedFamily: "binomial" }));
+      const g = newGraph(t, "box", "Variables");
+      p.graphs.push(g);
+      info.title = "Diet and weight gain";
+      info.protocol =
+        "16 mice (8 on chow, 8 on a high-fat diet) weighed every week; a few were measured for only 5 weeks. One row per weighing (long format). The mixed model gives each mouse its own starting weight (random intercept) and its own growth rate (random slope), so mice measured fewer times still count.";
+      break;
+    }
     case "subsets": {
       p.name = "Immune subsets";
       const R = rng(4);
@@ -429,6 +463,7 @@ export function buildSample(id: SampleId): Project {
       });
       p.tables.push(t);
       p.analyses.push(analysis(t.id, "auc", "Area under the curve of Blood glucose", { datasets: [0, 1], baseline: 0 }));
+      p.analyses.push(analysis(t.id, "twoway", "Time × diet (repeated measures) of Blood glucose", { repeated: true, postHoc: "sidak", compare: "withinRows", factorNames: ["Time", "Diet"] }));
       const g = newGraph(t, "xy", "Glucose tolerance");
       g.format.xAxis.title = "Time after glucose (min)";
       g.format.yAxis.title = "Blood glucose (mg/dL)";
@@ -437,7 +472,7 @@ export function buildSample(id: SampleId): Project {
       g.format.width = 300;
       p.graphs.push(g);
       info.title = "Glucose tolerance after 12 weeks of diet";
-      info.protocol = "Six mice per diet, glucose 2 g/kg i.p. after a 6 h fast; each subcolumn is one mouse. The area under the curve summarizes each diet’s glucose exposure over the two hours.";
+      info.protocol = "Six mice per diet, glucose 2 g/kg i.p. after a 6 h fast; each subcolumn is one mouse. The area under the curve summarizes each diet’s glucose exposure over the two hours; the two-way repeated-measures analysis compares the diets at each time point, following each mouse across time.";
       break;
     }
     case "repeated": {
@@ -483,18 +518,19 @@ export function buildSample(id: SampleId): Project {
     case "counts": {
       p.name = "Responders";
       const t = newTable("contingency", { name: "Response by treatment", datasets: 2, rows: 2 });
-      t.rowTitles = ["New drug", "Standard care"];
-      t.datasets[0].title = "Responded";
-      t.datasets[1].title = "Did not respond";
-      t.datasets[0].values = [[29, 17]];
-      t.datasets[1].values = [[21, 33]];
+      // groups in columns, outcomes in rows (the layout the 2×2 measures expect)
+      t.rowTitles = ["Responded", "Did not respond"];
+      t.datasets[0].title = "New drug";
+      t.datasets[1].title = "Standard care";
+      t.datasets[0].values = [[29, 21]];
+      t.datasets[1].values = [[17, 33]];
       p.tables.push(t);
       p.analyses.push(analysis(t.id, "contingency", "Fisher's exact test of Response", { test: "fisher" }));
       const g = newGraph(t, "contingencyBar", "Response");
       g.format.yAxis.title = "Patients";
       p.graphs.push(g);
       info.title = "Randomized pilot";
-      info.protocol = "100 patients, 50 per arm. Rows are the groups being compared and columns the outcomes, so the relative risk is the risk of responding on the new drug relative to standard care.";
+      info.protocol = "100 patients, 50 per arm. Columns are the groups being compared and rows the outcomes, so the relative risk is the risk of responding on the new drug relative to standard care.";
       break;
     }
     case "methods": {

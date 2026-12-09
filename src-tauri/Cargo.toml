@@ -1,6 +1,6 @@
 [package]
 name = "finch"
-version = "1.3.4"
+version = "1.4.0"
 description = "Finch - biostatistics and scientific graphing"
 authors = ["deffenbaugh"]
 license = "GPL-3.0-only"

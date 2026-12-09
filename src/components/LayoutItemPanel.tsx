@@ -6,7 +6,7 @@ import React from "react";
 import { FlipVertical2, Repeat, Trash2 } from "lucide-react";
 import { useStore } from "../store/project";
 import type { LayoutContent, LayoutPanel, LayoutShapeKind, LayoutSpec, Project } from "../types";
-import { Check, NumberInput, Select } from "./common";
+import { Check, NumberInput, Select, useRowLabel } from "./common";
 import { ColorButton } from "./ColorPicker";
 import { CLOSED_SHAPES, LINEAR_SHAPES, SHAPE_LABEL } from "../lib/layoutGeometry";
 import { pageCount } from "./LayoutPage";
@@ -26,9 +26,10 @@ const DASHES = [
 ] as const;
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  const { ref, labelId } = useRowLabel();
   return (
-    <div className="insp-row">
-      <label>{label}</label>
+    <div className="insp-row" ref={ref}>
+      <label id={labelId}>{label}</label>
       {children}
     </div>
   );

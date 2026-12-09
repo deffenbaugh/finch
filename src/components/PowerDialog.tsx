@@ -4,7 +4,14 @@
  */
 import React from "react";
 import { Field, Modal, NumberInput, Select } from "./common";
+import type { ExperimentPlan } from "../lib/plan";
 import { DEFAULT_EFFECT, DEFAULT_POWER_SPEC, POWER_DESIGNS, nUnit, powerAt, powerCurve, solvePower, type PowerDesign, type PowerSolveFor, type PowerSpec } from "../lib/tools";
+
+/** Observed values to 4 significant figures, so the fields read cleanly. */
+function roundSpec(s: PowerSpec): PowerSpec {
+  const r = (x: number) => Number(x.toPrecision(4));
+  return { ...s, effect: r(s.effect), sd: r(s.sd), p1: r(s.p1), eventProbability: r(s.eventProbability) };
+}
 
 const isT = (d: PowerDesign) => d === "unpaired" || d === "paired" || d === "oneSample";
 
@@ -33,8 +40,8 @@ function nLabel(d: PowerDesign): string {
   return `Sample size (${u})`;
 }
 
-export function PowerDialog({ onClose }: { onClose: () => void }) {
-  const [spec, setSpec] = React.useState<PowerSpec>(DEFAULT_POWER_SPEC);
+export function PowerDialog({ onClose, plan }: { onClose: () => void; plan?: ExperimentPlan }) {
+  const [spec, setSpec] = React.useState<PowerSpec>(() => (plan ? roundSpec(plan.spec) : DEFAULT_POWER_SPEC));
   const set = (patch: Partial<PowerSpec>) => setSpec((s) => ({ ...s, ...patch }));
   const setDesign = (design: PowerDesign) => set({ design, effect: DEFAULT_EFFECT[design], n: design === "logrank" ? 100 : design === "correlation" ? 30 : 12 });
   const solved = React.useMemo(() => {
@@ -52,7 +59,7 @@ export function PowerDialog({ onClose }: { onClose: () => void }) {
   ];
   return (
     <Modal
-      title="Power and sample size"
+      title={plan ? "Plan the next experiment" : "Power and sample size"}
       onClose={onClose}
       width={560}
       footer={
@@ -62,7 +69,28 @@ export function PowerDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="p-4 text-[12.5px]">
-        <p className="mb-2 text-[#546e7a]">Plan a study before collecting data: enter what you know, and Finch works out the rest.</p>
+        {plan ? (
+          <div className="mb-3 rounded border border-[#cfe0d2] bg-[#f3faf4] px-3 py-2 text-[12px] text-[#1f3d26]">
+            <div>
+              This result showed {plan.observed}. To detect an effect this large with {Math.round(spec.power * 100)}% power at α = {spec.alpha}:
+            </div>
+            <table className="mt-1.5">
+              <tbody>
+                {plan.shrink.map((r) => (
+                  <tr key={r.fraction}>
+                    <td className="pr-3">{r.fraction === 1 ? "The observed effect" : `${r.fraction * 100}% of it`}</td>
+                    <td className="font-semibold">{r.n == null ? "—" : `${r.n} ${nUnit(plan.spec.design, r.n)}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="mt-1.5 text-[11.5px] text-[#456a4e]">
+              Effects in small pilot studies are often larger than the true effect, so plan for a smaller one, or for the smallest effect that would matter to you. {plan.note}
+            </div>
+          </div>
+        ) : (
+          <p className="mb-2 text-[#546e7a]">Plan a study before collecting data: enter what you know, and Finch works out the rest.</p>
+        )}
         <Field label="Design">
           <Select value={d} onChange={setDesign} options={POWER_DESIGNS.map((x) => ({ value: x.id, label: x.label }))} width={290} />
         </Field>

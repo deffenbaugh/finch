@@ -55,7 +55,7 @@ export const ANALYSES: AnalysisInfo[] = [
   { type: "rmanova", label: "Repeated-measures ANOVA / mixed model", category: "Compare groups", kinds: ["column"], description: "Each row is a matched subject measured under every treatment. Mauchly's test with Geisser-Greenhouse or Huynh-Feldt correction. With missing values a mixed-effects model is fit instead.", defaults: () => ({ postHoc: "tukey", control: 0 }) },
   { type: "kruskal", label: "Kruskal-Wallis test", category: "Compare groups", kinds: ["column"], description: "Nonparametric one-way ANOVA with Dunn's multiple comparisons (all pairs or vs. a control; Bonferroni, Šídák, Holm or Holm-Šídák), an optional Jonckheere-Terpstra test for an ordered trend, and Mood's median test.", defaults: () => ({}) },
   { type: "friedman", label: "Friedman test", category: "Compare groups", kinds: ["column"], description: "Nonparametric repeated-measures comparison with Dunn's multiple comparisons.", defaults: () => ({}) },
-  { type: "twoway", label: "Two-way ANOVA / mixed model", category: "Compare groups", kinds: ["grouped"], description: "Row factor, column factor and interaction with partial η² and Šídák or Tukey comparisons; also from mean, SD and N. Choose repeated measures when each subcolumn is one subject followed across rows (fit as a mixed-effects model, so missing values are allowed).", defaults: () => ({ postHoc: "sidak", compare: "withinRows", repeated: false }) },
+  { type: "twoway", label: "Two-way ANOVA / mixed model", category: "Compare groups", kinds: ["grouped", "xy"], description: "Row factor, column factor and interaction with partial η² and Šídák or Tukey comparisons; also from mean, SD and N. Choose repeated measures when each subcolumn is one subject followed across rows (fit as a mixed-effects model, so missing values are allowed).", defaults: () => ({ postHoc: "sidak", compare: "withinRows", repeated: false }) },
   { type: "multiplet", label: "Row-by-row t tests (with FDR)", category: "Compare groups", kinds: ["grouped"], description: "Compare two data sets at every row with t (or Mann-Whitney) tests, corrected for multiple comparisons with FDR or Holm-Šídák. Pair with a volcano plot.", defaults: () => ({ a: 0, b: 1, mtTest: "ttest", fdr: "bky", fdrQ: 1 }) },
   { type: "auc", label: "Area under the curve", category: "Relationships & curves", kinds: ["xy"], description: "Total, positive and negative area by the trapezoid rule relative to a baseline, with peaks and SE.", defaults: () => ({ baseline: 0 }) },
   { type: "nonlin", label: "Curve fitting (nonlinear regression)", category: "Relationships & curves", kinds: ["xy"], description: "Fit dose-response, binding, enzyme kinetics, exponential and other models. Type your own equation, fix or limit parameters, weight points, fit robustly or remove outliers, get profile-likelihood CIs, share parameters between data sets (global fit), test whether a parameter differs between data sets, or compare two models.", defaults: () => ({ model: "log_agonist_4pl", interpolate: false, unknowns: "", compareModel: "", compareParam: "", shared: [] }) },
@@ -73,7 +73,34 @@ export function analysisInfo(type: AnalysisType): AnalysisInfo {
 }
 
 /** Run an analysis against its data table. Pure and deterministic. */
+/**
+ * Results of recent runs, keyed by the analysis settings and the table's content. Every edit
+ * copies the whole project, so object identity can't tell whether a table changed; without this,
+ * each keystroke or format tweak re-ran every analysis shown in the navigator and graph panels.
+ * Results are treated as read-only by every caller.
+ */
+const resultCache = new Map<string, ResultSheet>();
+const RESULT_CACHE_SIZE = 150;
+// The table is read afresh every time (not cached per object): some code edits a table in place and runs again.
+const tableKey = (t: DataTable): string => JSON.stringify(t);
+
 export function runAnalysis(spec: AnalysisSpec, t: DataTable | undefined): ResultSheet {
+  if (!t) return runAnalysisNow(spec, t);
+  const key = `${JSON.stringify(spec)}\u0000${tableKey(t)}`;
+  const hit = resultCache.get(key);
+  if (hit) {
+    // most recently used goes last
+    resultCache.delete(key);
+    resultCache.set(key, hit);
+    return hit;
+  }
+  const r = runAnalysisNow(spec, t);
+  resultCache.set(key, r);
+  if (resultCache.size > RESULT_CACHE_SIZE) resultCache.delete(resultCache.keys().next().value!);
+  return r;
+}
+
+function runAnalysisNow(spec: AnalysisSpec, t: DataTable | undefined): ResultSheet {
   if (!t) return empty(spec.name, "", "The linked data table no longer exists.");
   if (spec.options.deletedDataset) return empty(spec.name, t.name, spec.options.deletedDataset);
   try {
@@ -688,7 +715,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         : allCells.map((row, r) => (row.some((c) => c.length > 0) ? r : -1)).filter((r) => r >= 0);
       const cells = keptRows.map((r) => allCells[r]);
       const nRows = keptRows.length;
-      const rowLabels = keptRows.map((r) => t.rowTitles[r] || `Row ${r + 1}`);
+      const rowLabels = keptRows.map((r) => factorRowLabel(t, r));
       const colLabels = dsList.map((i) => dsTitle(t, i));
       if (nRows < 2 || colLabels.length < 2) return empty(res.title, res.subtitle, "Two-way ANOVA needs at least two rows and two data sets with values.");
       const twOpts = { rowLabels, colLabels, postHoc: basicPostHoc(o.postHoc ?? "sidak"), compare: o.compare ?? "withinRows", alpha: 1 - conf };
@@ -1281,6 +1308,11 @@ interface RmFamily {
  * factor); data sets are groups of subjects (the between-subject factor). Complete data → classical
  * split-plot ANOVA with error strata; missing values → mixed-effects model.
  */
+/** A row as a level of the row factor: its title, or on an XY table its X value (e.g. minutes after a bolus). */
+export function factorRowLabel(t: DataTable, r: number): string {
+  return t.rowTitles[r] || (t.kind === "xy" && t.x[r] != null ? fmt(t.x[r]!) : `Row ${r + 1}`);
+}
+
 function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res: ResultSheet): ResultSheet {
   if (dsList.length < 2) return empty(res.title, res.subtitle, "Select at least two data sets (groups) with values.");
   const nSub = subcolumnCount(t);
@@ -1305,10 +1337,12 @@ function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res:
   });
   if (subjects.length < 3) return empty(res.title, res.subtitle, "Enter at least two rows and more subjects (subcolumns) than groups.");
   const complete = subjects.every((sj) => sj.vec.every((v) => v != null));
-  const rowLabels = keptRows.map((r) => t.rowTitles[r] || `Row ${r + 1}`);
+  const rowLabels = keptRows.map((r) => factorRowLabel(t, r));
   const colLabels = dsList.map((i) => dsTitle(t, i));
   const cellKey = (ri: number, ci: number) => `${keptRows[ri]}:${dsList[ci]}`;
-  const name = (src: string) => (src === "Row factor" ? "Row factor (repeated)" : src === "Interaction" ? "Row factor × Column factor" : "Column factor (between subjects)");
+  const fr = o.factorNames?.[0]?.trim() || "Row factor";
+  const fc = o.factorNames?.[1]?.trim() || "Column factor";
+  const name = (src: string) => (src === "Row factor" ? `${fr} (repeated)` : src === "Interaction" ? `${fr} × ${fc}` : `${fc} (between subjects)`);
   const postHoc = o.postHoc === "tukey" || o.postHoc === "bonferroni" || o.postHoc === "fisher" || o.postHoc === "none" ? o.postHoc : "sidak";
   const compare = o.compare ?? "withinRows";
   let families: RmFamily[] = [];

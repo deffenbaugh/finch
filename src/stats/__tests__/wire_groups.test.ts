@@ -16,6 +16,8 @@ describe("smoke: every group analysis runs with default options on every sample"
     for (const s of SAMPLES) {
       const t = buildSample(s.id).tables[0];
       for (const info of ANALYSES.filter((a) => MINE.includes(a.type) && a.kinds.includes(t.kind))) {
+        // two-way ANOVA on an XY table needs two or more curves (data sets); one curve is correctly refused
+        if (info.type === "twoway" && t.kind === "xy" && t.datasets.length < 2) continue;
         for (const extra of [{}, { confidenceLevel: 0.9, alpha: 0.01 }]) {
           const r = run(t, info.type, extra);
           expect(r.error, `${s.id}/${info.type}: ${r.error}`).toBeUndefined();

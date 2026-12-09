@@ -206,7 +206,7 @@ describe("native menu", () => {
   const rows = [...rs.matchAll(/item\(app, "([a-z_]+)", "[^"]*", "([^"]*)"\)/g), ...rs.matchAll(/\("([a-z_]+)", "[^"]*", "([^"]*)"\)/g)].map((m) => ({ id: m[1], accel: m[2] }));
 
   it("has the new items, each handled by runCommand", () => {
-    for (const id of ["find_replace", "fill_down", "fill_right", "import", "import_quick", "export_options", "export_workbook", "revert", "tool_power", "tool_pvalues"]) {
+    for (const id of ["find_replace", "fill_down", "fill_right", "import", "import_quick", "export_options", "export_workbook", "revert", "tool_power", "tool_pvalues", "tool_methods", "tool_guide", "tool_history", "reuse_project"]) {
       expect(rows.some((r) => r.id === id), id).toBe(true);
       expect(cmds.includes(`case "${id}"`), id).toBe(true);
     }

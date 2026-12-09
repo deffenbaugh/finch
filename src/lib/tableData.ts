@@ -1,4 +1,4 @@
-import type { Cell, DataTable } from "../types";
+import type { Cell, DataTable, DerivedStep } from "../types";
 import { clean, mean, median, percentile, sd, sortedCopy } from "../stats/descriptive";
 import { tInv } from "../stats/distributions";
 import type { SurvivalSubject } from "../stats/survival";
@@ -213,13 +213,17 @@ export function contingencyMatrix(t: DataTable): number[][] {
 
 // ---------------------------------------------------------------- Transforms
 
-export type TransformKind = "log10x" | "log10y" | "normalizeMinMax" | "normalizeControl" | "baselineFirstRow" | "baselineDataset";
+export type TransformKind = DerivedStep["kind"];
 
 export const TRANSFORM_LABELS: Record<TransformKind, string> = {
   log10x: "X = Log10(X)",
   log10y: "Y = Log10(Y)",
+  log2y: "Y = Log2(Y)",
+  lny: "Y = ln(Y)",
+  multiply: "Y = Y × a number (change units)",
   normalizeMinMax: "Normalize: 0% = smallest, 100% = largest mean (each data set)",
   normalizeControl: "Normalize: 100% = mean of control data set",
+  normalizeFirstRow: "Normalize: 100% = first row of each data set",
   baselineFirstRow: "Subtract baseline: first row of each data set",
   baselineDataset: "Subtract baseline: control data set (row by row)",
 };
@@ -227,10 +231,11 @@ export const TRANSFORM_LABELS: Record<TransformKind, string> = {
 const log10 = (v: Cell): Cell => (v != null && v > 0 ? Math.log10(v) : null);
 
 /** Transforms that change values non-linearly: they can't be applied to a mean and its SD / SEM. */
-const NONLINEAR_Y: TransformKind[] = ["log10y"];
+const NONLINEAR_Y: TransformKind[] = ["log10y", "log2y", "lny"];
 
 /** Why a transform can't be applied to this table (null if it can). */
-export function transformProblem(t: DataTable, kind: TransformKind, control = 0): string | null {
+export function transformProblem(t: DataTable, kind: TransformKind, control = 0, factor = 1): string | null {
+  if (kind === "multiply" && (!Number.isFinite(factor) || factor === 0)) return "Multiply by a number other than 0.";
   if (isSummaryMode(t) && NONLINEAR_Y.includes(kind))
     return "This transform can't be applied to a table of means with SD or SEM: the SD of the transformed values can't be worked out from the summary. Enter the raw replicate values instead.";
   if ((kind === "normalizeControl" || kind === "baselineDataset") && (control < 0 || control >= t.datasets.length)) return "Choose a control data set.";
@@ -242,14 +247,14 @@ export function transformProblem(t: DataTable, kind: TransformKind, control = 0)
  * Mean / SD / N tables: linear transforms (normalize, subtract a baseline) are applied to the means, with
  * SD / SEM scaled by the same factor (unchanged by a shift); nonlinear ones (log) throw an Error.
  */
-export function transformTable(t: DataTable, kind: TransformKind, control = 0): DataTable {
-  const problem = transformProblem(t, kind, control);
+export function transformTable(t: DataTable, kind: TransformKind, control = 0, factor = 1): DataTable {
+  const problem = transformProblem(t, kind, control, factor);
   if (problem) throw new Error(problem);
   const c: DataTable = structuredClone(t);
   delete c.link;
   delete c.formulas;
   c.id = uid("tbl");
-  c.name = `${t.name} (${kind.startsWith("log") ? TRANSFORM_LABELS[kind] : kind.startsWith("normalize") ? "normalized" : "baseline-subtracted"})`;
+  c.name = `${t.name} (${kind.startsWith("log") || kind === "lny" ? TRANSFORM_LABELS[kind] : kind === "multiply" ? `× ${factor}` : kind.startsWith("normalize") ? "normalized" : "baseline-subtracted"})`;
   c.datasets.forEach((d) => (d.id = uid("ds")));
   const summary = isSummaryMode(t);
   const columnLike = (t.kind === "column" || t.kind === "multivar") && !summary;
@@ -285,6 +290,20 @@ export function transformTable(t: DataTable, kind: TransformKind, control = 0): 
     case "log10y":
       mapY((v) => log10(v));
       break;
+    case "log2y":
+      mapY((v) => (v != null && v > 0 ? Math.log2(v) : null));
+      break;
+    case "lny":
+      mapY((v) => (v != null && v > 0 ? Math.log(v) : null));
+      break;
+    case "multiply":
+      linear(() => ({ scale: factor, shift: 0 }));
+      break;
+    case "normalizeFirstRow": {
+      const first = t.datasets.map((_, ds) => (columnLike ? usable(t, ds, 0, 0) ?? NaN : rowMeans(ds)[0]));
+      linear((ds) => (Number.isFinite(first[ds]) && first[ds] !== 0 ? { scale: 100 / first[ds], shift: 0 } : null));
+      break;
+    }
     case "normalizeMinMax": {
       const ranges = t.datasets.map((_, ds) => {
         const ms = columnLike ? clean(columnValues(t, ds)) : rowMeans(ds).filter(Number.isFinite);

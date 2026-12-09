@@ -1,4 +1,5 @@
 import React from "react";
+import { openTool } from "./ToolsHost";
 import { useStore, findTable, findAnalysis } from "../store/project";
 import type { AnalysisOptions, AnalysisType } from "../types";
 import { ANALYSES, CATEGORY_ORDER, analysisInfo } from "../lib/analyses";
@@ -589,7 +590,12 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
           <div className="px-3 pb-2">
             <input className="w-full rounded border border-sp-border bg-white px-2 py-1 text-[12px] outline-none focus:border-[#1a73e8]" placeholder="Search analyses…" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
           </div>
-          <div className="px-3 pb-1 text-[11px] text-[#5b6b7d]">Which analysis?</div>
+          <div className="flex items-center px-3 pb-1 text-[11px] text-[#5b6b7d]">
+            Which analysis?
+            <button className="ml-auto text-[#2f6db5] hover:underline" onClick={() => (close(), openTool("guide"))}>
+              Not sure? Ask the guide
+            </button>
+          </div>
           {categories.map((c) => (
             <div key={c} className="mb-2">
               <div className="px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-[#4f6479]">{c}</div>

@@ -34,8 +34,14 @@ import { createLayoutWith } from "./lib/actions";
   );
 }
 
-// Deep link for automated visual checks: ?sample=<id>&view=table|graph|results|layout
+// Deep link for automated visual checks: ?sample=<id>&view=table|graph|results|layout (results: &rcode=1 opens the R script, &plan=1 the experiment planner; &tool=<id> opens a tool; &plate=1 the plate-reader import; &derived=1|edit a calculated table; &export=1|<journal id> the export dialog)
 const q = new URLSearchParams(window.location.search);
+// automated click-through tests (scripts/ui-tests.mjs) reach the store and catalogs through this hook
+if (q.get("uitest")) {
+  void Promise.all([import("./lib/analyses"), import("./lib/samples"), import("./lib/commands"), import("./lib/factory"), import("./components/ToolsHost"), import("./lib/changeLog")]).then(([an, sm, cmd, fac, tools, log]) => {
+    (window as unknown as { __finch: unknown }).__finch = { useStore, ANALYSES: an.ANALYSES, runAnalysis: an.runAnalysis, SAMPLES: sm.SAMPLES, buildSample: sm.buildSample, runCommand: cmd.runCommand, allowedGraphKinds: fac.allowedGraphKinds, openTool: tools.openTool, changeLog: log.changeLog, flushChanges: log.flushChanges };
+  });
+}
 const sample = q.get("sample") as SampleId | null;
 if (sample) {
   const st = useStore.getState();
@@ -59,6 +65,35 @@ if (sample) {
   }
   const sel = q.get("sel");
   if (sel && p.graphs[0]) import("./components/GraphEditor").then((m) => m.useGraphSelection.getState().set(p.graphs[0].id, JSON.parse(sel)));
+  const tool = q.get("tool");
+  if (tool) void import("./components/ToolsHost").then((m) => m.openTool(tool as never));
+  if (q.get("plate")) {
+    // a demo 96-well read: rows A–H rise with the dose in columns 1–10, columns 11–12 are blanks
+    const lines = ["Read 1: 450 nm", ",1,2,3,4,5,6,7,8,9,10,11,12"];
+    for (let r = 0; r < 8; r++) lines.push([String.fromCharCode(65 + r), ...Array.from({ length: 12 }, (_, c) => (c >= 10 ? 0.05 : 0.08 + 1.6 / (1 + Math.pow(2, 5 - c)) * (r < 4 ? 1 : 0.6) + 0.01 * r).toFixed(3))].join(","));
+    const bytes = new TextEncoder().encode(lines.join("\n"));
+    if (q.get("plate") === "mapped") {
+      const wells: Record<string, unknown> = {};
+      for (let r = 0; r < 8; r++)
+        for (let c = 0; c < 12; c++) wells[`${String.fromCharCode(65 + r)}${c + 1}`] = c >= 10 ? { group: "Blank", blank: true } : { group: r < 4 ? "Wild type" : "Knockout", x: Number((100 * Math.pow(0.5, c)).toPrecision(6)) };
+      localStorage.setItem("finch.plateMap.last", JSON.stringify({ nRows: 8, nCols: 12, wells }));
+    }
+    void import("./components/DataIoHost").then((m) => m.openPlateImport("plate read.csv", bytes));
+  }
+  const exp = q.get("export");
+  if (exp && p.graphs[0]) {
+    if (exp !== "1") localStorage.setItem("finch.journal", exp);
+    void import("./components/DataIoHost").then((m) => m.openExportDialog({ kind: "graph", graphId: p.graphs[0].id }));
+  }
+  const derived = q.get("derived");
+  if (derived && p.tables[0]) {
+    void import("./lib/derived").then((m) => {
+      const t = m.newDerivedTable(p.tables[0], [{ kind: "normalizeControl", control: 0 }, { kind: "log10y" }]);
+      st.apply((d) => void d.tables.push(t));
+      st.select({ type: "table", id: t.id });
+      if (derived === "edit") st.setDialog({ kind: "transform", tableId: t.id });
+    });
+  }
   if (q.get("brackets") && p.graphs[0]) {
     import("./lib/actions").then((m) => m.addPValueBrackets(p.graphs[0].id));
   }

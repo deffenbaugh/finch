@@ -195,19 +195,48 @@ function wilson(k: number, n: number): [number, number] {
   return [Math.max(0, c - h), Math.min(1, c + h)];
 }
 
+/** First index with s[i] >= v (s sorted ascending). */
+function lowerBound(s: readonly number[], v: number): number {
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (s[mid] < v) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+/** First index with s[i] > v (s sorted ascending). */
+function upperBound(s: readonly number[], v: number): number {
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (s[mid] <= v) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 export function rocCurve(controls: number[], patients: number[]): RocResult {
   const nN = controls.length;
   const nA = patients.length;
+  // counts by binary search in the sorted groups (pairwise loops took seconds with thousands of values)
+  const sC = [...controls].sort((x, y) => x - y);
+  const sP = [...patients].sort((x, y) => x - y);
+  const below = (s: number[], v: number) => lowerBound(s, v); // values < v
+  const above = (s: number[], v: number) => s.length - upperBound(s, v); // values > v
+  const ties = (s: number[], v: number) => upperBound(s, v) - lowerBound(s, v);
   let wins = 0;
-  for (const a of patients) for (const c of controls) wins += a > c ? 1 : a === c ? 0.5 : 0;
+  for (const a of patients) wins += below(sC, a) + 0.5 * ties(sC, a);
   let auc = wins / (nA * nN);
   const direction: "higher" | "lower" = auc >= 0.5 ? "higher" : "lower";
   if (direction === "lower") auc = 1 - auc;
   // DeLong variance from the placement values (as pROC ci.auc(method = "delong"))
   const sgn = direction === "higher" ? 1 : -1;
-  const psi = (a: number, c: number) => (sgn * (a - c) > 0 ? 1 : a === c ? 0.5 : 0);
-  const v10 = patients.map((a) => controls.reduce((s, c) => s + psi(a, c), 0) / nN);
-  const v01 = controls.map((c) => patients.reduce((s, a) => s + psi(a, c), 0) / nA);
+  // placement values: v10 = share of controls a patient beats, v01 = share of patients that beat a control (ties ½)
+  const v10 = patients.map((a) => ((sgn > 0 ? below(sC, a) : above(sC, a)) + 0.5 * ties(sC, a)) / nN);
+  const v01 = controls.map((c) => ((sgn > 0 ? above(sP, c) : below(sP, c)) + 0.5 * ties(sP, c)) / nA);
   const sampleVar = (v: number[]) => {
     if (v.length < 2) return NaN;
     const m = v.reduce((s, x) => s + x, 0) / v.length;
@@ -225,8 +254,8 @@ export function rocCurve(controls: number[], patients: number[]): RocResult {
   const vals = [...new Set([...controls, ...patients])].sort((a, b) => a - b);
   const cuts = vals.slice(0, -1).map((v, i) => (v + vals[i + 1]) / 2);
   const points: RocPoint[] = cuts.map((c) => {
-    const tp = direction === "higher" ? patients.filter((v) => v > c).length : patients.filter((v) => v < c).length;
-    const tn = direction === "higher" ? controls.filter((v) => v < c).length : controls.filter((v) => v > c).length;
+    const tp = direction === "higher" ? above(sP, c) : below(sP, c);
+    const tn = direction === "higher" ? below(sC, c) : above(sC, c);
     const sens = tp / nA;
     const spec = tn / nN;
     return { cutoff: c, sensitivity: sens, specificity: spec, sensCI: wilson(tp, nA), specCI: wilson(tn, nN), lr: spec < 1 ? sens / (1 - spec) : Infinity };

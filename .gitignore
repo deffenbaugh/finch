@@ -7,3 +7,4 @@ src-tauri/gen/
 .claude/
 *.log
 .env*
+ui-test-results/

@@ -1,0 +1,493 @@
+#!/usr/bin/env node
+/**
+ * Automated click-through tests of the built app (dist/) in headless Google Chrome, driven over the Chrome
+ * DevTools protocol with Node's built-in WebSocket: no extra packages.
+ *
+ *   npm run test:ui            (builds first)
+ *   node scripts/ui-tests.mjs  (uses the existing dist/; FINCH_CHROME=<path> to choose the browser)
+ *
+ * Every scenario fails on an uncaught exception, a console error, or the app's "Something went wrong"
+ * screen. Screenshots of failures go to ui-test-results/.
+ */
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PORT = 4179;
+const DEBUG_PORT = 9339;
+const BASE = `http://127.0.0.1:${PORT}/`;
+const OUT = join(root, "ui-test-results");
+const CHROME =
+  process.env.FINCH_CHROME ??
+  ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/usr/bin/google-chrome", "/usr/bin/chromium"].find((p) => existsSync(p));
+const only = process.argv.slice(2);
+
+if (!existsSync(join(root, "dist", "index.html"))) {
+  console.error("dist/ is missing: run `npm run build` first (or `npm run test:ui`).");
+  process.exit(2);
+}
+if (!CHROME) {
+  console.error("Google Chrome was not found; set FINCH_CHROME to a Chrome or Chromium executable.");
+  process.exit(2);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- processes we start (and only those)
+
+const children = [];
+function start(cmd, args, opts = {}) {
+  const c = spawn(cmd, args, { stdio: "ignore", ...opts });
+  children.push(c);
+  return c;
+}
+function stopAll() {
+  for (const c of children) if (c.exitCode === null) c.kill("SIGTERM");
+}
+process.on("exit", stopAll);
+process.on("SIGINT", () => process.exit(130));
+
+async function waitFor(url, ms = 20000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return r;
+    } catch {
+      /* not up yet */
+    }
+    await sleep(150);
+  }
+  throw new Error(`timed out waiting for ${url}`);
+}
+
+// ---------------------------------------------------------------- a tiny DevTools-protocol client
+
+class Page {
+  constructor(ws) {
+    this.ws = ws;
+    this.id = 0;
+    this.pending = new Map();
+    this.listeners = [];
+    this.problems = [];
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+      } else if (msg.method) {
+        if (msg.method === "Runtime.exceptionThrown") this.problems.push(`exception: ${msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text}`);
+        if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") this.problems.push(`console.error: ${msg.params.args.map((a) => a.value ?? a.description ?? "").join(" ")}`);
+        // The "leave with unsaved changes?" prompt would block the next page load.
+        if (msg.method === "Page.javascriptDialogOpening") this.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+        for (const l of this.listeners) l(msg);
+      }
+    });
+  }
+  send(method, params = {}) {
+    const id = ++this.id;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`no answer to ${method} within 20 s`));
+      }, 20000);
+      this.pending.set(id, { resolve: (v) => (clearTimeout(timer), resolve(v)), reject: (e) => (clearTimeout(timer), reject(e)) });
+    });
+  }
+  once(method, ms = 15000) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.listeners = this.listeners.filter((x) => x !== l);
+        reject(new Error(`${method} did not happen within ${ms / 1000} s`));
+      }, ms);
+      const l = (m) => {
+        if (m.method === method) {
+          clearTimeout(timer);
+          this.listeners = this.listeners.filter((x) => x !== l);
+          resolve(m.params);
+        }
+      };
+      this.listeners.push(l);
+    });
+  }
+  async eval(expr) {
+    const r = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(`in page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+    return r.result.value;
+  }
+  async goto(query) {
+    const loaded = this.once("Page.loadEventFired");
+    loaded.catch(() => {}); // awaited below; never left unhandled if navigate fails first
+    try {
+      await this.send("Page.navigate", { url: `${BASE}?uitest=1&${query}` });
+      await loaded;
+    } catch (e) {
+      throw new Error(`loading ?${query}: ${e.message}`);
+    }
+    await this.until("!!window.__finch", 8000);
+    await sleep(250);
+  }
+  async until(expr, ms = 4000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await this.eval(`!!(${expr})`)) return;
+      await sleep(50);
+    }
+    throw new Error(`timed out waiting for: ${expr}`);
+  }
+  /** Center of the first visible element matching a selector whose text includes `text`. */
+  async locate(selector, text = "") {
+    return this.eval(`(() => {
+      const els = [...document.querySelectorAll(${JSON.stringify(selector)})].filter((e) => e.offsetParent !== null && (e.textContent || e.value || "").includes(${JSON.stringify(text)}));
+      if (!els.length) return null;
+      const r = els[0].getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+  }
+  async click(selector, text = "") {
+    const p = await this.locate(selector, text);
+    if (!p) throw new Error(`nothing to click: ${selector} "${text}"`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await this.send("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, button: "left", clickCount: 1 });
+    await sleep(120);
+  }
+  async key(key, modifiers = 0) {
+    const codes = { Enter: 13, Escape: 27, Tab: 9, z: 90, ArrowDown: 40 };
+    const base = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: codes[key] ?? 0, modifiers };
+    await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...base });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    await sleep(100);
+  }
+  async type(text) {
+    // Real key presses (with text), so handlers that start editing on a keydown see them.
+    for (const ch of text) {
+      const base = { key: ch, text: ch, unmodifiedText: ch, windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) };
+      await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...base });
+      await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+      await sleep(30);
+    }
+    await sleep(80);
+  }
+  async screenshot(name) {
+    const r = await this.send("Page.captureScreenshot", { format: "png" });
+    mkdirSync(OUT, { recursive: true });
+    const file = join(OUT, `${name.replace(/[^\w-]+/g, "_")}.png`);
+    writeFileSync(file, Buffer.from(r.data, "base64"));
+    return file;
+  }
+  async healthy(where) {
+    const broken = await this.eval(`document.body.innerText.includes("Something went wrong")`);
+    if (broken) this.problems.push(`error screen shown (${where})`);
+    if (this.problems.length) {
+      const p = this.problems.splice(0);
+      throw new Error(`${where}: ${p.join(" | ")}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- scenarios
+
+const F = "window.__finch";
+const st = `${F}.useStore.getState()`;
+const modalOpen = `document.querySelector('[aria-modal="true"]')`;
+
+const scenarios = {
+  /** Every tutorial, every sheet in it. */
+  async tutorials(page) {
+    const ids = await (await page.goto("sample=groups"), page.eval(`${F}.SAMPLES.map((s) => s.id)`));
+    for (const id of ids) {
+      await page.goto(`sample=${id}`);
+      const sheets = await page.eval(`(() => { const p = ${st}.project; return [...p.tables.map((x) => ["table", x.id]), ...p.analyses.map((x) => ["analysis", x.id]), ...p.graphs.map((x) => ["graph", x.id]), ...p.layouts.map((x) => ["layout", x.id]), ...p.infos.map((x) => ["info", x.id])]; })()`);
+      for (const [type, sid] of sheets) {
+        await page.eval(`${st}.select({ type: ${JSON.stringify(type)}, id: ${JSON.stringify(sid)} })`);
+        await sleep(60);
+        await page.healthy(`${id} ${type}`);
+      }
+    }
+    return `${ids.length} tutorials`;
+  },
+
+  /** Every graph type each tutorial's first graph allows. */
+  async graphKinds(page) {
+    const ids = await (await page.goto("sample=groups"), page.eval(`${F}.SAMPLES.map((s) => s.id)`));
+    let n = 0;
+    for (const id of ids) {
+      await page.goto(`sample=${id}&view=graph`);
+      const kinds = await page.eval(`(() => { const p = ${st}.project; const g = p.graphs[0]; if (!g) return []; const t = p.tables.find((x) => x.id === g.tableId); return ${F}.allowedGraphKinds(t.kind, t.entryMode !== "replicates").map((k) => k.id); })()`);
+      for (const k of kinds) {
+        await page.eval(`(() => { const s = ${st}; const id = s.project.graphs[0].id; s.apply((d) => { d.graphs.find((g) => g.id === id).kind = ${JSON.stringify(k)}; }); })()`);
+        await sleep(60);
+        await page.healthy(`${id} graph kind ${k}`);
+        n++;
+      }
+    }
+    return `${n} graph types drawn`;
+  },
+
+  /** Every analysis, through the Analyze dialog with its default options, on every kind of tutorial table. */
+  async analyses(page) {
+    await page.goto("sample=groups");
+    const ids = await page.eval(`${F}.SAMPLES.map((s) => s.id)`);
+    const seen = new Set();
+    let n = 0;
+    for (const id of ids) {
+      await page.goto(`sample=${id}`);
+      const tables = await page.eval(`${st}.project.tables.map((t) => [t.id, t.kind + ":" + t.entryMode])`);
+      for (const [tid, sig] of tables) {
+        const types = await page.eval(`${F}.ANALYSES.filter((a) => a.kinds.includes(${st}.project.tables.find((t) => t.id === ${JSON.stringify(tid)}).kind)).map((a) => a.type)`);
+        for (const type of types) {
+          if (seen.has(`${sig}:${type}`)) continue;
+          seen.add(`${sig}:${type}`);
+          await page.eval(`${st}.setDialog({ kind: "analyze", tableId: ${JSON.stringify(tid)}, preset: ${JSON.stringify(type)} })`);
+          await page.until(modalOpen);
+          await page.healthy(`${id}: ${type} options`);
+          const before = await page.eval(`${st}.project.analyses.length`);
+          await page.click('[aria-modal="true"] button', "OK");
+          await page.until(`${st}.project.analyses.length > ${before} || !${modalOpen}`);
+          if (await page.eval(`!!${modalOpen}`)) await page.key("Escape");
+          await sleep(80);
+          await page.healthy(`${id}: ${type} results`);
+          n++;
+        }
+      }
+    }
+    return `${n} analysis × table-type combinations`;
+  },
+
+  /** Typing in a cell, undo and redo, and the change history. */
+  async editing(page) {
+    await page.goto("sample=groups");
+    const v0 = await page.eval(`${st}.project.tables[0].datasets[0].values[0][0]`);
+    await page.click("td", String(v0));
+    await page.type("600");
+    await page.key("Enter");
+    await page.until(`${st}.project.tables[0].datasets[0].values[0][0] === 600`);
+    await page.key("z", 4); // ⌘Z
+    await page.until(`${st}.project.tables[0].datasets[0].values[0][0] === ${v0}`);
+    await page.eval(`${F}.flushChanges()`);
+    const log = await page.eval(`${F}.changeLog().map((e) => e.what)`);
+    if (!log.some((w) => w.startsWith("Changed 1 value")) || !log.some((w) => w.startsWith("Undo: "))) throw new Error(`change history: ${JSON.stringify(log)}`);
+    await page.healthy("editing");
+    return "typed, undone, recorded";
+  },
+
+  /** The toolbar's Analyze button, every tool window, Escape to close. */
+  async dialogs(page) {
+    await page.goto("sample=groups");
+    await page.click("button", "Analyze");
+    await page.until(modalOpen);
+    await page.key("Escape");
+    await page.until(`!${modalOpen}`);
+    for (const tool of ["guide", "power", "pvalues", "methods", "history", "reuse"]) {
+      await page.eval(`${F}.openTool(${JSON.stringify(tool)})`);
+      await page.until(modalOpen);
+      await page.healthy(`tool ${tool}`);
+      await page.key("Escape");
+      await page.until(`!${modalOpen}`);
+    }
+    // the guide: answer the first question
+    await page.eval(`${F}.openTool("guide")`);
+    await page.until(modalOpen);
+    await page.click('[aria-modal="true"] button', "Whether groups differ");
+    await page.healthy("guide answer");
+    await page.key("Escape");
+    return "Analyze dialog and 6 tools";
+  },
+
+  /** Plate reader import with a saved plate map, through to a new table. */
+  async plate(page) {
+    await page.goto("sample=groups&plate=mapped");
+    await page.until(modalOpen);
+    const before = await page.eval(`${st}.project.tables.length`);
+    await page.click('[aria-modal="true"] button', "Import");
+    await page.until(`${st}.project.tables.length === ${before + 1}`);
+    const groups = await page.eval(`${st}.project.tables.at(-1).datasets.map((d) => d.title)`);
+    if (groups.join() !== "Wild type,Knockout") throw new Error(`plate groups: ${groups}`);
+    await page.healthy("plate");
+    return "96-well plate → 2 groups";
+  },
+
+  /** Export window with the journal figure check; fitting a graph to Nature's single column. */
+  async exportCheck(page) {
+    await page.goto("sample=groups&view=graph&export=nature");
+    await page.until(`document.querySelector('[aria-label="Figure check"]')`);
+    await page.click('[aria-modal="true"] button', "Fit text and lines");
+    await page.until(`${st}.project.graphs[0].format.fontSize === 6`, 8000);
+    await page.healthy("export");
+    return "figure check and fit";
+  },
+
+  /** Calculated tables: the steps dialog, and following an edit of the source. */
+  async calculated(page) {
+    await page.goto("sample=groups&derived=edit");
+    await page.until(modalOpen);
+    await page.click('[aria-modal="true"] button', "Update");
+    await page.until(`!${modalOpen}`);
+    // the calculated table is the second one; it must follow an edit of the first
+    const before = await page.eval(`${st}.project.tables[1].datasets[1].values[0][0]`);
+    await page.eval(`${st}.apply((d) => { d.tables[0].datasets[1].values[0][0] *= 3; })`);
+    await sleep(100);
+    const after = await page.eval(`${st}.project.tables[1].datasets[1].values[0][0]`);
+    // log10(3x) − log10(x) = log10(3)
+    if (!(Math.abs(after - before - Math.log10(3)) < 1e-9)) throw new Error(`calculated value ${before} → ${after}`);
+    await page.healthy("calculated");
+    return "steps dialog and recalculation";
+  },
+
+  /** The mistake checker's status-bar list. */
+  async checks(page) {
+    await page.goto("sample=groups");
+    await page.click("button", "thing");
+    await page.healthy("checks");
+    return "checks list opened";
+  },
+
+  /** A long table: only nearby rows are drawn, scrolling and jumping to the end still work. */
+  async bigTable(page) {
+    await page.goto("sample=groups");
+    await page.eval(`${st}.apply((d) => {
+      const t = d.tables[0];
+      t.nRows = 3000;
+      t.rowTitles = Array.from({ length: 3000 }, (_, i) => t.rowTitles[i] ?? "");
+      t.datasets.forEach((ds, k) => (ds.values = ds.values.map((col, s) => Array.from({ length: 3000 }, (_, i) => i + k * 0.25 + s * 0.01))));
+    })`);
+    await page.until(`document.querySelectorAll("tbody tr").length > 0`);
+    const drawn = await page.eval(`document.querySelectorAll("tbody tr td[data-cell]").length`);
+    if (drawn > 400 * 4) throw new Error(`${drawn} cells drawn for a 3000-row table (expected only the visible rows)`);
+    // click a cell, then ⌘↓ to the last row
+    await page.click("td[data-cell]", "0");
+    await page.key("ArrowDown", 4);
+    await page.until(`!!document.querySelector('[data-cell="2999-1"]')`, 4000);
+    await page.type("7");
+    await page.key("Enter");
+    await page.until(`${st}.project.tables[0].datasets[0].values[0][2999] === 7`);
+    // scroll back to the top: the first rows are drawn again
+    await page.eval(`document.querySelector("table").parentElement.scrollTop = 0`);
+    await page.until(`!!document.querySelector('[data-cell="0-1"]')`);
+    await page.healthy("big table");
+    return `3000 rows, ${drawn} cells drawn`;
+  },
+
+  /** Every visible control has a name a screen reader can announce. */
+  async a11y(page) {
+    const unnamed = `(() => {
+      const named = (el) => {
+        if ((el.getAttribute("aria-label") || "").trim() || (el.getAttribute("title") || "").trim()) return true;
+        const by = el.getAttribute("aria-labelledby");
+        if (by && by.split(/\\s+/).some((id) => document.getElementById(id)?.textContent.trim())) return true;
+        if (el.labels && [...el.labels].some((l) => l.textContent.trim())) return true;
+        if ((el.tagName === "BUTTON" || el.getAttribute("role") === "button") && el.textContent.trim()) return true;
+        if (el.tagName === "INPUT" && ["button", "submit"].includes(el.type) && el.value) return true;
+        if (el.getAttribute("placeholder")) return true;
+        return false;
+      };
+      const out = [];
+      const root = document.querySelector('[aria-modal="true"]') || document;
+      for (const el of root.querySelectorAll("button, input, select, textarea, [role=button]")) {
+        if (el.type === "hidden" || el.closest("[aria-hidden=true]")) continue;
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || getComputedStyle(el).visibility === "hidden") continue;
+        if (el.dataset.gridClipboard) continue;
+        if (!named(el)) {
+          const near = (el.closest("label, div")?.textContent || "").trim().slice(0, 40);
+          out.push(el.tagName.toLowerCase() + (el.type ? "[" + el.type + "]" : "") + " near “" + near + "”");
+        }
+      }
+      return [...new Set(out)];
+    })()`;
+    const problems = [];
+    const seen = new Set();
+    const look = async (where) => {
+      for (const u of await page.eval(unnamed)) if (!seen.has(u)) (seen.add(u), problems.push(`${where}: ${u}`));
+    };
+    for (const [q, where] of [
+      ["sample=groups", "data table"],
+      ["sample=groups&view=graph", "graph editor"],
+      ["sample=twoWay&view=graph", "grouped graph"],
+      ["sample=doseResponse&view=graph&kind=xy", "XY graph"],
+    ]) {
+      await page.goto(q);
+      await look(where);
+    }
+    await page.goto("sample=groups");
+    await page.eval(`${st}.setDialog({ kind: "analyze", tableId: ${st}.project.tables[0].id })`);
+    await page.until(modalOpen);
+    await look("Analyze dialog");
+    await page.key("Escape");
+    for (const tool of ["guide", "power", "pvalues", "methods", "history", "reuse"]) {
+      await page.eval(`${F}.openTool(${JSON.stringify(tool)})`);
+      await page.until(modalOpen);
+      await look(`tool ${tool}`);
+      await page.key("Escape");
+      await page.until(`!${modalOpen}`);
+    }
+    for (const [q, where] of [
+      ["sample=groups&plate=mapped", "plate import"],
+      ["sample=groups&view=graph&export=nature", "export"],
+      ["sample=groups&derived=edit", "calculated table"],
+    ]) {
+      await page.goto(q);
+      await page.until(modalOpen);
+      await look(where);
+    }
+    if (problems.length) throw new Error(`${problems.length} unnamed controls:\n    ${problems.join("\n    ")}`);
+    return "every control has a name";
+  },
+};
+
+// ---------------------------------------------------------------- run
+
+async function main() {
+  start(join(root, "node_modules", ".bin", "vite"), ["preview", "--port", String(PORT), "--strictPort", "--host", "127.0.0.1"], { cwd: root });
+  await waitFor(BASE);
+  const profile = mkdtempSync(join(tmpdir(), "finch-ui-"));
+  start(CHROME, ["--headless=new", "--disable-gpu", `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`, "--window-size=1400,900", "--no-first-run", "--no-default-browser-check", "about:blank"]);
+  await waitFor(`http://127.0.0.1:${DEBUG_PORT}/json/version`);
+  const targets = await (await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`)).json();
+  const target = targets.find((t) => t.type === "page");
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r, j) => {
+    ws.addEventListener("open", r);
+    ws.addEventListener("error", j);
+  });
+  const page = new Page(ws);
+  await page.send("Page.enable");
+  await page.send("Runtime.enable");
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  let failed = 0;
+  for (const [name, run] of Object.entries(scenarios)) {
+    if (only.length && !only.includes(name)) continue;
+    const t0 = Date.now();
+    page.problems = [];
+    try {
+      const what = await run(page);
+      console.log(`  ✓ ${name} (${what}) ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    } catch (e) {
+      failed++;
+      const shot = await page.screenshot(name).catch(() => "");
+      console.log(`  ✗ ${name}: ${e.message}${shot ? `\n    screenshot: ${shot}` : ""}`);
+    }
+  }
+  ws.close();
+  stopAll();
+  // let Chrome finish writing its profile before removing it (best effort: it is a temporary folder)
+  await Promise.all(children.map((c) => (c.exitCode === null ? new Promise((r) => c.once("exit", r)) : null)));
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    /* the system cleans its temporary folder */
+  }
+  console.log(failed ? `\n${failed} scenario${failed === 1 ? "" : "s"} failed` : "\nAll scenarios passed");
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error(e);
+  stopAll();
+  process.exit(1);
+});

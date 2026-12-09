@@ -344,7 +344,7 @@ describe("Bland-Altman graph and analysis", () => {
 });
 describe("tutorial data sets", () => {
   it("every tutorial builds, and its analyses run without errors", () => {
-    expect(TUTORIALS.length).toBe(19);
+    expect(TUTORIALS.length).toBe(20);
     for (const s of TUTORIALS) {
       const p = buildTutorial(s.id);
       expect(p.tables.length, s.id).toBeGreaterThan(0);
@@ -364,5 +364,37 @@ describe("automatic axis range", () => {
     expect(ax(0.5, 24)[0]).toBe(0);
     expect(ax(-3, 24)[0]).toBeLessThan(-3);
     expect(ax(100, 400)[0]).toBeGreaterThanOrEqual(0);
+  });
+});
+describe("counts tutorial layout", () => {
+  it("has the groups in columns, so the relative risk compares the new drug with standard care", () => {
+    // R: (29/50) / (17/50) = 1.705882; odds ratio (29*33)/(21*17) = 2.680672
+    const p = buildTutorial("counts");
+    const t = p.tables[0];
+    expect(t.datasets.map((d) => d.title)).toEqual(["New drug", "Standard care"]);
+    expect(t.rowTitles.slice(0, 2)).toEqual(["Responded", "Did not respond"]);
+    const r = runTutorialAnalysis(p.analyses[0], t) as { sections: Array<{ table?: { rows: string[][] } }> };
+    const rows = r.sections.flatMap((s) => s.table?.rows ?? []);
+    expect(Number(rows.find((x) => x[0].startsWith("Relative risk"))![1])).toBeCloseTo(1.706, 3);
+    expect(Number(rows.find((x) => x[0].startsWith("Odds ratio"))![1])).toBeCloseTo(2.681, 3);
+  });
+});
+
+describe("analysis results are reused until the table or the settings change", () => {
+  // Every edit copies the whole project, so panels that re-ran every analysis on each change
+  // (navigator, graph editor) recomputed even after a format tweak.
+  it("same content → same result object; edited copy or new options → recomputed", async () => {
+    const { buildSample } = await import("../../lib/samples");
+    const { runAnalysis } = await import("../../lib/analyses");
+    const p = buildSample("doseResponse");
+    const an = p.analyses.find((a) => a.type === "nonlin")!;
+    const t = p.tables.find((x) => x.id === an.tableId)!;
+    const first = runAnalysis(an, t);
+    const copy = structuredClone(p);
+    const tc = copy.tables.find((x) => x.id === an.tableId)!;
+    expect(runAnalysis(copy.analyses.find((a) => a.id === an.id)!, tc)).toBe(first);
+    tc.datasets[0].values[0][0] = (tc.datasets[0].values[0][0] ?? 0) + 5;
+    expect(runAnalysis(an, tc)).not.toBe(first);
+    expect(runAnalysis({ ...an, options: { ...an.options, confidenceLevel: 0.9 } }, t)).not.toBe(first);
   });
 });

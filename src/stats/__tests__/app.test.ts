@@ -28,6 +28,8 @@ describe("tutorial data sets", () => {
       for (const info of ANALYSES.filter((a) => a.kinds.includes(t.kind))) {
         // Mantel-Haenszel needs two or more strata; a single 2×2 table is correctly refused
         if (info.type === "mantelhaenszel" && t.kind === "contingency" && t.nRows < 4) continue;
+        // two-way ANOVA on an XY table needs two or more curves (data sets)
+        if (info.type === "twoway" && t.kind === "xy" && t.datasets.length < 2) continue;
         const r = runAnalysis({ id: "x", name: info.label, tableId: t.id, type: info.type, options: info.defaults(t) }, t);
         expect(r.error, `${s.id}/${info.type}: ${r.error}`).toBeUndefined();
         expect(r.sections.length).toBeGreaterThan(0);

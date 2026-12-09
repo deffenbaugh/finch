@@ -35,6 +35,7 @@ export function FindReplaceDialog({ tableId, onClose }: { tableId: string; onClo
   };
   const replaceAll = () => {
     if (t.link) return notify(`“${t.name}” is linked to a file: edit the file, or unlink the table first.`);
+    if (t.derived) return notify(`“${t.name}” is calculated from another table: edit that table, or make this one independent first.`);
     let res = { replaced: 0, skipped: 0 };
     useStore.getState().apply((d) => {
       const tt = d.tables.find((x) => x.id === tableId);
@@ -45,6 +46,7 @@ export function FindReplaceDialog({ tableId, onClose }: { tableId: string; onClo
   };
   const replaceOne = () => {
     if (t.link) return notify(`“${t.name}” is linked to a file: edit the file, or unlink the table first.`);
+    if (t.derived) return notify(`“${t.name}” is calculated from another table: edit that table, or make this one independent first.`);
     const h = hits[at];
     if (!h) return go(0);
     useStore.getState().apply((d) => {

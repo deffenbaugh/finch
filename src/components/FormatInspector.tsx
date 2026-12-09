@@ -5,7 +5,7 @@ import type { GraphKind, GraphSpec, LayoutPanel, LayoutSpec, Project } from "../
 import { SHAPE_LABEL } from "../lib/layoutGeometry";
 import { LayoutItemPanel } from "./LayoutItemPanel";
 import { panelLetters } from "./LayoutPage";
-import { Check, NumberInput, Select, TextInput } from "./common";
+import { Check, NumberInput, Select, TextInput, useRowLabel } from "./common";
 import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, PartsSection, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
 import { useGraphSelection } from "./GraphEditor";
 import { useReorder } from "./reorder";
@@ -13,11 +13,66 @@ import { resolveStyle } from "../lib/styles";
 import { allowedGraphKinds, hasCategoryAxis, letter } from "../lib/factory";
 import { addPValueBrackets, autoArrangeLayout, changeGraphKind, moveDataset, relabelBrackets } from "../lib/actions";
 import { uid } from "../lib/ids";
+import { graphLinked, groupKey, linkGraph, unlinkGraph, takesPart } from "../lib/groupColors";
+
+const takesPartKind = (g: GraphSpec) => takesPart({ ...g, format: { ...g.format, independentColors: false } });
+
+/** Same color for each group in every graph: link this graph, and edit the project's group colors. */
+function GroupColorsPanel({ graph }: { graph: GraphSpec }) {
+  const project = useStore((s) => s.project);
+  const apply = useStore((s) => s.apply);
+  const linked = graphLinked(project, graph);
+  const map = project.groupColors ?? {};
+  const names = new Map<string, string>();
+  for (const t of project.tables) for (const d of t.datasets) if (groupKey(d.title) in map && !names.has(groupKey(d.title))) names.set(groupKey(d.title), d.title.trim());
+  const keys = Object.keys(map).filter((k) => names.has(k));
+  return (
+    <Sec title="Group colors (whole project)" defaultOpen={linked}>
+      <Check
+        label="Same color for each group in every graph"
+        checked={linked}
+        onChange={(v) => apply((d) => (v ? linkGraph(d, graph.id) : unlinkGraph(d, graph.id)))}
+      />
+      <div className="mt-1 text-[11px] leading-snug text-[#607d8b]">
+        {linked
+          ? "Data sets with the same name share one color in every linked graph. Change a color here or in any linked graph and it changes everywhere."
+          : graph.format.independentColors
+            ? "This graph keeps its own colors."
+            : "Tick to give each group (for example “Vehicle”) one color used by every graph in the project."}
+      </div>
+      {linked && keys.length > 0 && (
+        <div className="mt-1.5 grid grid-cols-[1fr_auto_auto] items-center gap-x-1.5 gap-y-0.5 text-[11.5px]">
+          {keys.map((k) => (
+            <React.Fragment key={k}>
+              <span className="truncate">{names.get(k)}</span>
+              <input
+                type="color"
+                aria-label={`Color of ${names.get(k)}`}
+                value={map[k]}
+                className="h-[18px] w-[30px] cursor-pointer rounded border border-sp-border p-0"
+                onChange={(e) => apply((d) => void ((d.groupColors ??= {})[k] = e.target.value), `groupColor:${k}`)}
+              />
+              <button
+                className="rounded p-0.5 text-[#8a97a6] hover:text-red-600"
+                title="Stop sharing this group's color (graphs keep the color they have now)"
+                aria-label={`Stop sharing the color of ${names.get(k)}`}
+                onClick={() => apply((d) => void delete d.groupColors?.[k])}
+              >
+                <Trash2 size={11} />
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
+    </Sec>
+  );
+}
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  const { ref, labelId } = useRowLabel();
   return (
-    <div className="insp-row">
-      <label>{label}</label>
+    <div className="insp-row" ref={ref}>
+      <label id={labelId}>{label}</label>
       {children}
     </div>
   );
@@ -87,7 +142,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
           <>
             <div className="insp-section">
               <div className="insp-title">Graph type</div>
-              <Select value={graph.kind} onChange={setKind} options={kinds.map((k) => ({ value: k.id, label: k.label }))} width="100%" />
+              <Select label="Graph type" value={graph.kind} onChange={setKind} options={kinds.map((k) => ({ value: k.id, label: k.label }))} width="100%" />
             </div>
             <Sec title="Title">
               <TitlePanel graph={graph} />
@@ -228,6 +283,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
               })}
             </div>
             {ds < t.datasets.length && <DatasetPanel key={ds} graph={graph} table={t} ds={ds} onDsChange={setDs} />}
+            {takesPartKind(graph) && <GroupColorsPanel graph={graph} />}
           </>
         )}
         {tab === "annotate" && (
@@ -238,7 +294,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                   <button className="flex-1 truncate rounded px-1 text-left hover:bg-[#f0f4f9]" onClick={() => selectEl(graph.id, { type: "annotation", id: a.id }, true)}>
                     “{a.text}”
                   </button>
-                  <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" onClick={() => ed.removeAnnotation(a.id)}>
+                  <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" title="Delete this text" aria-label="Delete this text" onClick={() => ed.removeAnnotation(a.id)}>
                     <Trash2 size={12} />
                   </button>
                 </div>
@@ -297,8 +353,8 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                     <button className="flex-1 truncate text-left hover:underline" title="Format this bracket" onClick={() => selectEl(graph.id, { type: "bracket", id: b.id })}>
                       {targets.find((x) => x.value === b.keyA)?.label ?? b.keyA} ↔ {targets.find((x) => x.value === b.keyB)?.label ?? b.keyB}
                     </button>
-                    <input className="insp-input w-20" value={b.label} onFocus={(e) => e.target.select()} onChange={(e) => ed.setBracket(b.id, { label: e.target.value })} />
-                    <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" onClick={() => ed.removeBracket(b.id)}>
+                    <input className="insp-input w-20" aria-label="Bracket label" value={b.label} onFocus={(e) => e.target.select()} onChange={(e) => ed.setBracket(b.id, { label: e.target.value })} />
+                    <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" title="Delete this bracket" aria-label="Delete this bracket" onClick={() => ed.removeBracket(b.id)}>
                       <Trash2 size={12} />
                     </button>
                   </div>

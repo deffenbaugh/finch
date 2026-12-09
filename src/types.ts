@@ -30,6 +30,26 @@ export interface DataTable {
   formulas?: Record<string, string>;
   /** Live link to a CSV file: the table reloads whenever the file changes. */
   link?: { path: string; modified: number; missing?: boolean };
+  /**
+   * Calculated table: its values come from another table through a list of steps (normalize, log…) and are
+   * worked out again whenever that table changes. The values stored here are the last result.
+   */
+  derived?: DerivedSpec;
+}
+
+export interface DerivedStep {
+  kind: "log10x" | "log10y" | "log2y" | "lny" | "multiply" | "normalizeMinMax" | "normalizeControl" | "normalizeFirstRow" | "baselineFirstRow" | "baselineDataset";
+  /** Control / baseline data set (index in the source table). */
+  control?: number;
+  /** multiply: the factor. */
+  factor?: number;
+}
+
+export interface DerivedSpec {
+  sourceId: string;
+  steps: DerivedStep[];
+  /** Why the last calculation failed (the values are then the last good ones). */
+  error?: string;
 }
 
 export type AnalysisType =
@@ -76,7 +96,8 @@ export type AnalysisType =
   | "poisson"
   | "pca"
   | "partialcorr"
-  | "smoothing";
+  | "smoothing"
+  | "mixed";
 
 export interface AnalysisSpec {
   id: string;
@@ -222,6 +243,13 @@ export interface AnalysisOptions {
   baMode?: "difference" | "ratio" | "percent";
   /** Poisson regression: exposure variable (its log is the offset), or null. */
   offsetVar?: number | null;
+  /** Mixed-effects model: subject (cluster) variable, random-slope variable (or null), X variables treated as categories, outcome family. */
+  subjectVar?: number;
+  slopeVar?: number | null;
+  factorVars?: number[];
+  mixedFamily?: "gaussian" | "binomial" | "poisson";
+  /** Mixed-effects model: add every two-way interaction between the fixed effects. */
+  mixedInteractions?: boolean;
   /** PCA: standardise variables; number of random data sets for parallel analysis (0 = none). */
   standardize?: boolean;
   parallelIters?: number;
@@ -513,6 +541,8 @@ export interface GraphFormat {
   showLegend: boolean;
   /** stars, exact (2 significant figures) or exact4 (4 decimals). */
   pLabelStyle: "stars" | "exact" | "exact4";
+  /** Keep this graph's own data set colors instead of the project's group colors. */
+  independentColors?: boolean;
   xAxis: AxisFormat;
   yAxis: AxisFormat;
   // ---- frame & background
@@ -679,6 +709,22 @@ export interface Project {
   analyses: AnalysisSpec[];
   graphs: GraphSpec[];
   layouts: LayoutSpec[];
+  /** Mistake-checker findings the user dismissed (finding ids). */
+  dismissedChecks?: string[];
+  /** One color per group name (lower case) shared by every graph (see lib/groupColors.ts). */
+  groupColors?: Record<string, string>;
+  /** Change history, oldest first (only in saved files: while open it lives in lib/changeLog.ts). */
+  history?: ChangeEntry[];
+}
+
+/** One recorded change (see lib/changeLog.ts). */
+export interface ChangeEntry {
+  /** Milliseconds since 1970. */
+  time: number;
+  kind: "data" | "analysis" | "graph" | "project";
+  what: string;
+  /** Cells with old → new values, changed options… */
+  details?: string[];
 }
 
 export type SelectionType = "table" | "info" | "analysis" | "graph" | "layout";

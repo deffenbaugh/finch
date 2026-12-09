@@ -1,4 +1,5 @@
 import React from "react";
+import { changeLog, flushChanges } from "./changeLog";
 import { useStore, findTable, findGraph, findLayout, emptyProject, linkSeen } from "../store/project";
 import { commitPendingEdits } from "./editing";
 import type { AnalysisSpec, AxisFormat, DataTable, EntryMode, GraphFormat, GraphKind, LayoutPanel, LayoutSpec, Project, TableKind } from "../types";
@@ -160,7 +161,8 @@ export async function openRecent(path: string) {
 export async function saveProject(saveAs = false): Promise<boolean> {
   commitPendingEdits(); // text still being typed in a cell belongs in the file
   const { project, filePath, revision } = st();
-  const text = serializeProject(project);
+  flushChanges();
+  const text = serializeProject(project, changeLog());
   let path: string | null = null;
   try {
     if (filePath && !saveAs && isTauri()) {
@@ -429,8 +431,9 @@ export async function importData() {
   }
 }
 
-export async function exportTable(t: DataTable, format: "csv" | "xlsx") {
-  const rows = tableCsvRows(t);
+export async function exportTable(t: DataTable, format: "csv" | "xlsx", opts: { long?: boolean } = {}) {
+  const rows = opts.long ? (await import("./reshape")).tableToLong(t) : tableCsvRows(t);
+  if (opts.long) return void (await saveFile(rowsToCsv(rows), `${t.name} (long).csv`, [{ name: "CSV", extensions: ["csv"] }], "text/csv"));
   if (format === "csv") await saveFile(rowsToCsv(rows), `${t.name}.csv`, [{ name: "CSV", extensions: ["csv"] }], "text/csv");
   else await saveFile(rowsToXlsx(rows, t.name, { textColumns: tableHasLabelColumn(t) ? 1 : 0 }), `${t.name}.xlsx`, [{ name: "Excel workbook", extensions: ["xlsx"] }]);
 }
@@ -1141,7 +1144,7 @@ export async function newTableFromFile(kind: TableKind) {
  * Put a file's content into a table inside an apply(), keeping graphs, brackets and analyses pointed
  * at the same data sets (matched by title) and grouped-table rows (matched by row title).
  */
-function applyFileContent(d: Project, tableId: string, content: TableContent) {
+export function applyFileContent(d: Project, tableId: string, content: TableContent) {
   const t = d.tables.find((x) => x.id === tableId)!;
   const oldCount = t.datasets.length;
   // analyses that used every data set keep using every data set, including new ones

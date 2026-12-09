@@ -346,3 +346,97 @@ describe("mixed-model F tests use the same hypotheses as R (lmerTest anova) and 
     close(get("Interaction").dfd, 12, 1e-7);
   });
 });
+
+describe("two-way repeated measures on an XY table (glucose tolerance curve)", () => {
+  // Each subcolumn is one mouse followed over time; X values are the levels of the repeated factor.
+  // R: aov(value ~ time * diet + Error(mouse / time)) gives F = 13.125 on (5, 50) for the interaction
+  // (also checked against R on every run by rcode.test.ts).
+  it("uses X values as row levels and the typed factor names", async () => {
+    const { buildSample } = await import("../../lib/samples");
+    const { runAnalysis } = await import("../../lib/analyses");
+    const p = buildSample("gtt");
+    const spec = p.analyses.find((a) => a.type === "twoway")!;
+    const r = runAnalysis(spec, p.tables[0]);
+    expect(r.error).toBeUndefined();
+    const src = r.sections.find((s) => s.title === "Source of Variation")!.table!.rows;
+    expect(src.map((row) => row[0])).toEqual(["Time × Diet", "Time (repeated)", "Diet (between subjects)"]);
+    expect(src[0][1]).toBe("13.125 (5, 50)");
+    const sidak = r.sections.find((s) => s.title.startsWith("Šídák"))!.table!.rows;
+    expect(sidak.map((row) => row[0])).toEqual(["0", "15", "30", "60", "90", "120"]);
+  });
+});
+
+describe("two-way ANOVA on large tables (closed-form type III sums of squares)", () => {
+  // Unequal cell sizes, every cell filled. R:
+  // options(contrasts = c("contr.sum", "contr.poly")); car::Anova(lm(y ~ r * cc), type = 3)
+  // r 18.581730989 (3), cc 13.387360427 (2), r:cc 75.221461499 (6), Residuals 12.3575 (17)
+  const cells = [
+    [[3.1, 4.2, 5.0], [6.3, 7.1], [2.2]],
+    [[8.4, 9.0, 7.7, 8.8], [5.5, 6.1], [4.0, 4.9]],
+    [[7.7, 6.6, 8.1], [3.3], [9.9, 10.2]],
+    [[6.4, 5.8, 6.9], [2.9, 3.8, 4.4], [5.0, 7.2, 8.3]],
+  ];
+  it("matches R with unequal cell sizes", () => {
+    const r = S.twoWayAnova(cells, { postHoc: "none" });
+    close(r.rowFactor.ss, 18.581730989, 1e-9);
+    close(r.columnFactor.ss, 13.387360427, 1e-9);
+    close(r.interaction.ss, 75.221461499, 1e-9);
+    close(r.residual.ss, 12.3575, 1e-9);
+    expect([r.rowFactor.df, r.columnFactor.df, r.interaction.df, r.residual.df]).toEqual([3, 2, 6, 17]);
+  });
+  it("runs a 2000-row table in well under a second (took minutes before)", () => {
+    const big = Array.from({ length: 2000 }, (_, i) => [0, 1, 2].map((c) => [1, 2, 3].map((k) => ((i * 7 + c * 13 + k * 31) % 17) + c)));
+    const t0 = performance.now();
+    const r = S.twoWayAnova(big, { postHoc: "none" });
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(r.interaction.df).toBe(1999 * 2);
+  });
+});
+
+describe("large-sample shortcuts give the same numbers as the pairwise definitions", () => {
+  // deterministic data with many ties
+  const gen = (n: number, seed: number, shift: number) => Array.from({ length: n }, (_, i) => Math.round(((Math.sin((i + 1) * seed) * 1e4) % 1) * 20) / 2 + shift);
+  const bruteMedianDiff = (A: number[], B: number[]) => {
+    const d: number[] = [];
+    for (const x of A) for (const y of B) d.push(y - x);
+    d.sort((a, b) => a - b);
+    const m = d.length;
+    return m % 2 ? d[(m - 1) / 2] : (d[m / 2 - 1] + d[m / 2]) / 2;
+  };
+  it("Hodges-Lehmann median of pairwise differences (odd and even counts)", async () => {
+    const { pairDiffMedian } = await import("../nonparametric");
+    for (const [nA, nB] of [[151, 149], [150, 160], [1, 7], [33, 1]]) {
+      const A = gen(nA, 3.7, 0);
+      const B = gen(nB, 5.3, 1.25);
+      expect(pairDiffMedian(A, B)).toBe(bruteMedianDiff(A, B));
+    }
+  });
+  it("ROC: AUC, DeLong SE and the cutoff table", async () => {
+    const { rocCurve } = await import("../coxroc");
+    for (const shift of [2, -2]) {
+      const controls = gen(80, 2.3, 0);
+      const patients = gen(70, 7.1, shift);
+      const r = rocCurve(controls, patients);
+      // pairwise definitions
+      let wins = 0;
+      for (const a of patients) for (const c of controls) wins += a > c ? 1 : a === c ? 0.5 : 0;
+      let auc = wins / (80 * 70);
+      const sgn = auc >= 0.5 ? 1 : -1;
+      if (sgn < 0) auc = 1 - auc;
+      const psi = (a: number, c: number) => (sgn * (a - c) > 0 ? 1 : a === c ? 0.5 : 0);
+      const v10 = patients.map((a) => controls.reduce((s, c) => s + psi(a, c), 0) / 80);
+      const v01 = controls.map((c) => patients.reduce((s, a) => s + psi(a, c), 0) / 70);
+      const sv = (v: number[]) => {
+        const m = v.reduce((s, x) => s + x, 0) / v.length;
+        return v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length - 1);
+      };
+      close(r.auc, auc, 1e-12);
+      close(r.se, Math.sqrt(sv(v10) / 70 + sv(v01) / 80), 1e-12);
+      for (const pt of r.points) {
+        const tp = sgn > 0 ? patients.filter((v) => v > pt.cutoff).length : patients.filter((v) => v < pt.cutoff).length;
+        const tn = sgn > 0 ? controls.filter((v) => v < pt.cutoff).length : controls.filter((v) => v > pt.cutoff).length;
+        expect([pt.sensitivity, pt.specificity]).toEqual([tp / 70, tn / 80]);
+      }
+    }
+  });
+});

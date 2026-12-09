@@ -13,6 +13,7 @@
  */
 import type { DataTable, Project } from "../types";
 import { letter } from "./factory";
+import { recalcDerived } from "./derived";
 
 export type FormulaError = "#NAME?" | "#REF!" | "#DIV/0!" | "#VALUE!" | "#CYCLE!" | "#SYNTAX!" | "#NUM!";
 
@@ -553,7 +554,8 @@ export function recalcTable(t: DataTable) {
 }
 
 export function recalcProject(p: Project) {
-  for (const t of p.tables) recalcTable(t);
+  for (const t of p.tables) if (!t.derived) recalcTable(t);
+  recalcDerived(p);
 }
 
 /** Move formula cells along with their data (row inserts/deletes, sorting, data-set moves). */

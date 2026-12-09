@@ -12,7 +12,7 @@ import {
   Asterisk,
   BarChart3,
   Ban,
-  BookOpen,
+  BookOpen, Compass,
   Bold,
   BringToFront,
   ChevronDown,
@@ -451,6 +451,7 @@ export function Ribbon() {
               { sep: true },
               { label: "Import data (CSV, Excel)…", onClick: () => runCommand("import"), hint: "⇧⌘I" },
               { label: "Import data without preview…", onClick: importData },
+              { label: "Import plate reader file…", onClick: () => void import("./DataIoHost").then((m) => m.choosePlateFile()) },
             ]}
           />
         </Row2>
@@ -463,6 +464,8 @@ export function Ribbon() {
             menu={[
               { label: "Save as…", onClick: committed(() => saveProject(true)), hint: "⇧⌘S" },
               { label: "Rename project…", onClick: () => runCommand("rename_project") },
+              { label: "Change history…", onClick: () => runCommand("tool_history") },
+              { label: "Reuse with new data…", onClick: () => runCommand("reuse_project") },
             ]}
           />
         </Row2>
@@ -843,11 +846,14 @@ export function Ribbon() {
               { sep: true },
               { label: "Data table as CSV…", disabled: !table, onClick: () => table && exportTable(table, "csv") },
               { label: "Data table as Excel…", disabled: !table, onClick: () => table && exportTable(table, "xlsx") },
+              { label: "Data table in long format (for R)…", disabled: !table, onClick: () => table && exportTable(table, "csv", { long: true }) },
               { sep: true },
               { label: "All graphs as PNG…", onClick: () => exportAllGraphs("png") },
               { label: "All graphs as PDF…", onClick: () => exportAllGraphs("pdf") },
               { label: "All graphs as SVG…", onClick: () => exportAllGraphs("svg") },
               { label: "Whole project as one Excel workbook…", onClick: () => runCommand("export_workbook") },
+              { sep: true },
+              { label: "Methods paragraph for a paper…", onClick: () => runCommand("tool_methods") },
             ]}
           />
         </Row2>
@@ -856,6 +862,7 @@ export function Ribbon() {
       <Group title="Help">
         <Row2>
           <Tool icon={<BookOpen size={17} />} title="Welcome & tutorial data sets" onClick={() => setDialog({ kind: "welcome" })} />
+          <Tool icon={<Compass size={17} />} title="Which test should I use? Answer a few questions to find the right analysis" onClick={() => runCommand("tool_guide")} />
         </Row2>
         <Row2>
           <Tool icon={<Keyboard size={17} />} title="Keyboard shortcuts" onClick={() => setDialog({ kind: "shortcuts" })} />

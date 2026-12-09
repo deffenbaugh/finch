@@ -21,6 +21,7 @@ import { getSettings, installSettings } from "./lib/settings";
 import { PromptDialog, RecentDialog, SeriesDialog, ShortcutsDialog } from "./components/MoreDialogs";
 import { isTauri } from "@tauri-apps/api/core";
 import { commitPendingEdits } from "./lib/editing";
+import { ChecksIndicator } from "./components/ChecksPanel";
 
 /**
  * Catches a crash while drawing part of the window and shows a friendly panel
@@ -280,6 +281,7 @@ export default function App() {
             plural(project.layouts.length, "layout"),
           ].join(" · ")}
         </span>
+        <ChecksIndicator />
         <span className="ml-auto">⌘Z undo · ⌘S save · Help ▸ Keyboard Shortcuts</span>
       </div>
       {dialog?.kind === "welcome" && <WelcomeModal />}

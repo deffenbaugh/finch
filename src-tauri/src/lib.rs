@@ -448,6 +448,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item(app, "save_as", "Save As…", "Shift+CmdOrCtrl+S")?)
         .item(&item(app, "revert", "Revert to Saved…", "")?)
         .item(&item(app, "rename_project", "Rename Project…", "")?)
+        .item(&item(app, "reuse_project", "Reuse with New Data…", "")?)
         .separator()
         .item(&item(app, "import", "Import Data with Preview…", "Shift+CmdOrCtrl+I")?)
         .item(&item(app, "import_quick", "Import Data without Preview…", "")?)
@@ -629,7 +630,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item(app, "select_all_panels", "Select All Graphs on Page", "")?)
         .build()?;
 
-    let tools_menu = submenu(app, "Tools", &[("tool_power", "Power and Sample Size…", ""), ("tool_pvalues", "Correct a List of P Values…", "")])?;
+    let tools_menu = submenu(app, "Tools", &[("tool_guide", "Which Test Should I Use?…", ""), ("tool_power", "Power and Sample Size…", ""), ("tool_pvalues", "Correct a List of P Values…", ""), ("tool_methods", "Methods Paragraph…", ""), ("tool_history", "Change History…", "")])?;
 
     let window_menu = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().bring_all_to_front().build()?;
     let help_menu = submenu(app, "Help", &[("help_welcome", "Getting Started & Sample Data…", ""), ("help_shortcuts", "Keyboard Shortcuts", "")])?;

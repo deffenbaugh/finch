@@ -2,6 +2,8 @@ import { create } from "zustand";
 import type { AnalysisSpec, DataTable, GraphSpec, LayoutSpec, Project, Selection, InfoSheet } from "../types";
 import { newInfo } from "../lib/factory";
 import { recalcProject } from "../lib/formulas";
+import { noteEdit, noteUndo, resetLog } from "../lib/changeLog";
+import { syncGroupColors } from "../lib/groupColors";
 
 const HISTORY_LIMIT = 200;
 const COALESCE_MS = 800;
@@ -92,6 +94,8 @@ export const useStore = create<State>((set, get) => ({
     const draft = structuredClone(project);
     recipe(draft);
     recalcProject(draft);
+    syncGroupColors(project, draft);
+    noteEdit(project, draft);
     const now = Date.now();
     // "gesture:" keys are unique to one drag, so the whole drag is one undo step however long it pauses
     const coalesce = !!coalesceKey && lastCoalesce?.key === coalesceKey && (coalesceKey.startsWith("gesture:") || now - lastCoalesce.time < COALESCE_MS);
@@ -108,6 +112,7 @@ export const useStore = create<State>((set, get) => ({
     const { past, project, future } = get();
     if (!past.length) return;
     const prev = past[past.length - 1];
+    noteUndo(project, prev, false);
     set({ project: prev, past: past.slice(0, -1), future: [project, ...future], dirty: prev !== get().savedProject, lastCoalesce: null, revision: get().revision + 1 });
     get().select(validSelection(prev, get().selection));
   },
@@ -115,10 +120,14 @@ export const useStore = create<State>((set, get) => ({
     const { past, project, future } = get();
     if (!future.length) return;
     const next = future[0];
+    noteUndo(project, next, true);
     set({ project: next, past: [...past, project], future: future.slice(1), dirty: next !== get().savedProject, lastCoalesce: null, revision: get().revision + 1 });
     get().select(validSelection(next, get().selection));
   },
   load: (p, path = null) => {
+    const history = p.history;
+    delete p.history;
+    resetLog(history, path ? `Opened ${path.split(/[\\/]/).pop()}` : undefined);
     if (!p.infos) p.infos = [];
     if (!p.layouts) p.layouts = [];
     for (const l of p.layouts) if (!Array.isArray(l.panels)) l.panels = [];
