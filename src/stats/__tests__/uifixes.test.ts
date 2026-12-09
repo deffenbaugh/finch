@@ -270,3 +270,31 @@ describe("P value label names say what they show", () => {
     for (const [file, s] of Object.entries(sources)) expect(s, file).not.toMatch(/"Exact P|"P = exact"/);
   });
 });
+
+describe("layout panel labels", () => {
+  // The letter was drawn inside the panel's top-left corner, on top of the y axis of a graph that filled the panel.
+  it("each graph is drawn below its panel letter", async () => {
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { LayoutPage } = await import("../../components/LayoutPage");
+    const { buildSample } = await import("../../lib/samples");
+    const p = buildSample("figure");
+    const l = p.layouts[0];
+    const html = renderToStaticMarkup(React.createElement(LayoutPage, { layout: l, project: p, standalone: true }));
+    const svgs = [...html.matchAll(/<svg x="([\d.]+)" y="([\d.]+)"/g)].map((m) => ({ x: +m[1], y: +m[2] }));
+    const labels = [...html.matchAll(/<text x="([\d.]+)" y="([\d.]+)" font-size="16" font-weight="bold"/g)].map((m) => ({ x: +m[1], y: +m[2] }));
+    expect(svgs.length).toBe(6);
+    expect(labels.length).toBe(6);
+    l.panels.forEach((pn, i) => {
+      expect(svgs[i].y).toBeGreaterThanOrEqual(labels[i].y); // the graph starts at or below the letter's baseline
+      expect(svgs[i].y - pn.y).toBeLessThanOrEqual(pn.h * 0.4);
+    });
+  });
+  it("without labels the graph fills the panel", async () => {
+    const { graphBox } = await import("../../components/LayoutPage");
+    const { buildSample } = await import("../../lib/samples");
+    const l = { ...buildSample("figure").layouts[0], showLabels: false };
+    const pn = l.panels[0];
+    expect(graphBox(l, pn)).toEqual({ x: pn.x, y: pn.y, width: pn.w, height: pn.h });
+  });
+});

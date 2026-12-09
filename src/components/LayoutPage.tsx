@@ -38,6 +38,17 @@ export function panelLetters(l: LayoutSpec): Map<string, string> {
   return m;
 }
 
+/** Height kept free at the top of each graph panel for its label, so the letter never sits on the graph. */
+export function labelBand(l: LayoutSpec): number {
+  return l.showLabels ? Math.round(l.labelSize * 1.2 * 10) / 10 : 0;
+}
+
+/** The box a panel's graph is drawn in: the panel, less the label band at the top. */
+export function graphBox(l: LayoutSpec, pn: LayoutPanel): { x: number; y: number; width: number; height: number } {
+  const band = Math.min(labelBand(l), pn.h * 0.4);
+  return { x: pn.x, y: pn.y + band, width: pn.w, height: Math.max(1, pn.h - band) };
+}
+
 /** Static SVG rendering of one page of a multi-panel figure (used on screen and for export). */
 export function LayoutPage({ layout, project, standalone, pageIndex = 0 }: { layout: LayoutSpec; project: Project; standalone?: boolean; pageIndex?: number }) {
   const { w, h } = pageSize(layout);
@@ -53,7 +64,7 @@ export function LayoutPage({ layout, project, standalone, pageIndex = 0 }: { lay
         const results = project.analyses.filter((a) => a.tableId === t.id).map((a) => runAnalysis(a, t));
         return (
           <g key={pn.id}>
-            <GraphView graph={g} table={t} results={results} idSuffix={`-${pn.id}`} nested={{ x: pn.x, y: pn.y, width: pn.w, height: pn.h }} />
+            <GraphView graph={g} table={t} results={results} idSuffix={`-${pn.id}`} nested={graphBox(layout, pn)} />
             {layout.showLabels && (
               <text x={pn.x + 2} y={pn.y + layout.labelSize * 0.9} fontSize={layout.labelSize} fontWeight="bold" fontFamily={layout.labelFont}>
                 {letters.get(pn.id)}
