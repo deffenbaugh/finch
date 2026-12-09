@@ -553,3 +553,11 @@ export function betaInv(prob: number, a: number, b: number): number {
   }
   return (lo + hi) / 2;
 }
+
+/** Quantile of the F distribution (R: qf(p, df1, df2)). */
+export function fInv(p: number, df1: number, df2: number): number {
+  if (!(p > 0)) return 0;
+  if (p >= 1) return Infinity;
+  const x = betaInv(p, df1 / 2, df2 / 2);
+  return (df2 * x) / (df1 * (1 - x));
+}

@@ -175,3 +175,55 @@ describe("results sheet, status bar and default names", () => {
     expect(nextTableName([])).toBe("Table 1");
   });
 });
+
+describe("graph parts and defaults", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { buildSample } = await import("../../lib/samples");
+  const { runAnalysis } = await import("../../lib/analyses");
+  const { GraphView } = await import("../../graph/GraphView");
+  const { axisDefaults } = await import("../../lib/styles");
+  const { partStyle, partsFor } = await import("../../graph/parts");
+  type Spec = import("../../types").GraphSpec;
+  const draw = (id: Parameters<typeof buildSample>[0], kind: string, edit: (g: Spec) => void = () => {}, interactive = false) => {
+    const p = buildSample(id);
+    const g = p.graphs.find((x) => x.kind === kind)!;
+    edit(g);
+    const t = p.tables.find((x) => x.id === g.tableId)!;
+    const results = p.analyses.filter((a) => a.tableId === t.id).map((a) => runAnalysis(a, t));
+    return renderToStaticMarkup(React.createElement(GraphView, { graph: g, table: t, results, interactive }));
+  };
+
+  it("axis titles are not bold by default", () => {
+    expect(axisDefaults("").titleBold).toBe(false);
+  });
+  it("volcano: the non-significant points can be clicked and recolored", () => {
+    const plain = draw("cytokines", "volcano", () => {}, true);
+    // the grey points sit in a clickable group of their own
+    expect(plain).toMatch(/<g class="sp-hit"[^>]*>(<[^>]+>)*<circle[^>]*fill="#b8bfc7"/);
+    const red = draw("cytokines", "volcano", (g) => void (g.format.parts = { volcanoNS: { fill: "#ff00aa", size: 9 }, volcanoGuides: { color: "#123456" }, pointLabels: { count: 2, color: "#00aa00" } }));
+    expect(red).toContain('fill="#ff00aa"');
+    expect(red).not.toContain('fill="#b8bfc7"');
+    expect(red).toContain('stroke="#123456"');
+    expect((red.match(/fill="#00aa00"/g) ?? []).length).toBe(2);
+    const hidden = draw("cytokines", "volcano", (g) => void (g.format.parts = { volcanoNS: { show: false } }));
+    expect(hidden).not.toContain('fill="#b8bfc7"');
+  });
+  it("stacked bars: segments have no border; one black outline and divider lines are drawn on top", () => {
+    const svg = draw("subsets", "stacked100");
+    // 4 samples × 5 subsets, each a fill-only rectangle
+    const segs = svg.match(/<rect[^>]*fill-opacity="[^"]*" stroke="none"[^>]*>/g) ?? [];
+    expect(segs.length).toBe(20);
+    expect(svg).toMatch(/<rect[^>]*fill="none"[^>]*stroke="#000000"/);
+    const off = draw("subsets", "stacked100", (g) => void (g.format.parts = { stackOutline: { show: false } }));
+    expect(off).not.toMatch(/<rect[^>]*fill="none"[^>]*stroke="#000000"/);
+  });
+  it("part settings: user values win over automatic sizes, which win over part defaults", () => {
+    const f = { fontSize: 10, axisThickness: 1, pointSize: 5 };
+    expect(partStyle(f, "pointLabels").fontSize).toBe(7.5);
+    expect(partStyle({ ...f, parts: { pointLabels: { fontSize: 11 } } }, "pointLabels").fontSize).toBe(11);
+    expect(partStyle(f, "refLine", { color: "#bbbbbb" }).color).toBe("#bbbbbb");
+    expect(partStyle({ ...f, parts: { refLine: { color: "#ff0000" } } }, "refLine", { color: "#bbbbbb" }).color).toBe("#ff0000");
+    expect(partsFor("volcano")).toEqual(["volcanoNS", "volcanoGuides", "pointLabels"]);
+  });
+});

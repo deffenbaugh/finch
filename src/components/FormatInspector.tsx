@@ -6,7 +6,7 @@ import { SHAPE_LABEL } from "../lib/layoutGeometry";
 import { LayoutItemPanel } from "./LayoutItemPanel";
 import { panelLetters } from "./LayoutPage";
 import { Check, NumberInput, Select, TextInput } from "./common";
-import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
+import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, PartsSection, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
 import { useGraphSelection } from "./GraphEditor";
 import { useReorder } from "./reorder";
 import { resolveStyle } from "../lib/styles";
@@ -93,6 +93,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
               <TitlePanel graph={graph} />
             </Sec>
             <KindOptions graph={graph} />
+            <PartsSection graph={graph} />
             {!["km", "heatmap", "corrmatrix", "pie", "donut", "volcano", "qq", "histogram", "stacked", "stacked100", "bubble", "forest", "ecdf", "blandAltman"].includes(graph.kind) && (
               <Sec title="Data appearance (all data sets)">
                 {hasErrorBars(graph.kind) ? (

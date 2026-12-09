@@ -209,3 +209,64 @@ export function linearRegression(x: ReadonlyArray<number | null>, y: ReadonlyArr
     },
   };
 }
+
+export interface RegressionDiagnostics {
+  /** One entry per point used in the fit, in table order (`index` is the position among the X/Y pairs given). */
+  points: Array<{ index: number; x: number; y: number; fitted: number; residual: number; leverage: number; standardized: number; studentized: number; cooks: number }>;
+  /** Durbin–Watson statistic: about 2 when neighboring residuals are unrelated, toward 0 when they run in streaks. */
+  durbinWatson: number;
+  /** A common rule of thumb for an influential point: Cook's distance above 4/n. */
+  cooksCutoff: number;
+}
+
+/**
+ * Influence and residual checks for a straight-line fit (R: hatvalues, rstandard,
+ * rstudent and cooks.distance of lm(y ~ x); the Durbin–Watson statistic as
+ * sum(diff(e)^2) / sum(e^2)).
+ */
+export function regressionDiagnostics(x: ReadonlyArray<number | null>, y: ReadonlyArray<number | null>): RegressionDiagnostics | null {
+  const idx: number[] = [];
+  const X: number[] = [];
+  const Y: number[] = [];
+  const n0 = Math.min(x.length, y.length);
+  for (let i = 0; i < n0; i++) {
+    const a = x[i];
+    const b = y[i];
+    if (a != null && b != null && Number.isFinite(a) && Number.isFinite(b)) (idx.push(i), X.push(a), Y.push(b));
+  }
+  const n = X.length;
+  if (n < 3) return null;
+  const mx = mean(X);
+  const my = mean(Y);
+  let sxx = 0;
+  let sxy = 0;
+  for (let i = 0; i < n; i++) (sxx += (X[i] - mx) ** 2), (sxy += (X[i] - mx) * (Y[i] - my));
+  if (!(sxx > 0)) return null;
+  const slope = sxy / sxx;
+  const intercept = my - slope * mx;
+  const fitted = X.map((v) => intercept + slope * v);
+  const e = Y.map((v, i) => v - fitted[i]);
+  const rss = e.reduce((a, v) => a + v * v, 0);
+  const p = 2;
+  const s2 = rss / (n - p);
+  const points = X.map((xi, i) => {
+    const h = 1 / n + (xi - mx) ** 2 / sxx;
+    const r = e[i] / Math.sqrt(s2 * (1 - h));
+    // leave-one-out residual variance, for the externally studentized residual
+    const s2i = n - p - 1 > 0 ? (rss - (e[i] * e[i]) / (1 - h)) / (n - p - 1) : NaN;
+    return {
+      index: idx[i],
+      x: xi,
+      y: Y[i],
+      fitted: fitted[i],
+      residual: e[i],
+      leverage: h,
+      standardized: r,
+      studentized: e[i] / Math.sqrt(s2i * (1 - h)),
+      cooks: ((r * r) / p) * (h / (1 - h)),
+    };
+  });
+  let num = 0;
+  for (let i = 1; i < n; i++) num += (e[i] - e[i - 1]) ** 2;
+  return { points, durbinWatson: rss > 0 ? num / rss : NaN, cooksCutoff: 4 / n };
+}

@@ -48,18 +48,18 @@ export const ANALYSES: AnalysisInfo[] = [
   { type: "onesample", label: "One-sample t / Wilcoxon signed-rank test", category: "Compare groups", kinds: ["column", "multivar"], description: "Compare the mean (t test) and median (Wilcoxon signed rank) of each column with a hypothetical value.", defaults: () => ({ hypothetical: 0, tails: "two" }) },
   { type: "outliers", label: "Outlier detection (ROUT / Grubbs)", category: "Describe & explore", kinds: ["column", "multivar"], description: "ROUT (robust regression + FDR) or iterative Grubbs test; lists outliers and the cleaned data.", defaults: () => ({ outlierMethod: "rout", outlierQ: 1 }) },
   { type: "freqdist", label: "Frequency distribution / histogram", category: "Describe & explore", kinds: ["column", "multivar"], description: "Counts, percentages or cumulative distribution in bins of equal width (histogram).", defaults: () => ({ binWidth: null, cumulative: false, relative: "count" }) },
-  { type: "ttest", label: "Two-group comparison (t test or nonparametric)", category: "Compare groups", kinds: ["column"], description: "Unpaired, Welch's or paired t test comparing two columns, with Cohen's d / Hedges' g and their CIs. A paired test also runs from the mean and SD of the differences.", defaults: () => ({ a: 0, b: 1, paired: false, welch: false, tails: "two" }) },
+  { type: "ttest", label: "Two-group comparison (t test or nonparametric)", category: "Compare groups", kinds: ["column"], description: "Unpaired, Welch's or paired t test comparing two columns, with Cohen's d / Hedges' g and their CIs. A paired test also runs from the mean and SD of the differences. Test against zero or against any difference you choose.", defaults: () => ({ a: 0, b: 1, paired: false, welch: false, tails: "two" }) },
   { type: "mannwhitney", label: "Mann-Whitney test", category: "Compare groups", kinds: ["column"], description: "Nonparametric comparison of two unpaired groups (exact P for small samples), with the rank-biserial correlation.", defaults: () => ({ a: 0, b: 1, tails: "two" }) },
   { type: "wilcoxon", label: "Wilcoxon matched-pairs signed-rank test", category: "Compare groups", kinds: ["column"], description: "Nonparametric comparison of two paired groups, with the matched-pairs rank-biserial correlation.", defaults: () => ({ a: 0, b: 1, tails: "two" }) },
-  { type: "oneway", label: "One-way ANOVA / Kruskal-Wallis", category: "Compare groups", kinds: ["column"], description: "Ordinary one-way ANOVA with Brown-Forsythe & Welch tests, η² and ω², an optional test for linear trend, and multiple comparisons (including Games-Howell and Dunnett's T3 for unequal SDs).", defaults: () => ({ postHoc: "tukey", control: 0 }) },
+  { type: "oneway", label: "One-way ANOVA / Kruskal-Wallis", category: "Compare groups", kinds: ["column"], description: "Ordinary one-way ANOVA with Brown-Forsythe & Welch tests, η² and ω², an optional test for linear trend, multiple comparisons (including Games-Howell and Dunnett's T3 for unequal SDs, and Scheffé), and Brown-Forsythe, Bartlett and Fligner-Killeen tests for equal variances.", defaults: () => ({ postHoc: "tukey", control: 0 }) },
   { type: "rmanova", label: "Repeated-measures ANOVA / mixed model", category: "Compare groups", kinds: ["column"], description: "Each row is a matched subject measured under every treatment. Mauchly's test with Geisser-Greenhouse or Huynh-Feldt correction. With missing values a mixed-effects model is fit instead.", defaults: () => ({ postHoc: "tukey", control: 0 }) },
-  { type: "kruskal", label: "Kruskal-Wallis test", category: "Compare groups", kinds: ["column"], description: "Nonparametric one-way ANOVA with Dunn's multiple comparisons (all pairs or vs. a control; Bonferroni, Šídák, Holm or Holm-Šídák).", defaults: () => ({}) },
+  { type: "kruskal", label: "Kruskal-Wallis test", category: "Compare groups", kinds: ["column"], description: "Nonparametric one-way ANOVA with Dunn's multiple comparisons (all pairs or vs. a control; Bonferroni, Šídák, Holm or Holm-Šídák), an optional Jonckheere-Terpstra test for an ordered trend, and Mood's median test.", defaults: () => ({}) },
   { type: "friedman", label: "Friedman test", category: "Compare groups", kinds: ["column"], description: "Nonparametric repeated-measures comparison with Dunn's multiple comparisons.", defaults: () => ({}) },
   { type: "twoway", label: "Two-way ANOVA / mixed model", category: "Compare groups", kinds: ["grouped"], description: "Row factor, column factor and interaction with partial η² and Šídák or Tukey comparisons; also from mean, SD and N. Choose repeated measures when each subcolumn is one subject followed across rows (fit as a mixed-effects model, so missing values are allowed).", defaults: () => ({ postHoc: "sidak", compare: "withinRows", repeated: false }) },
   { type: "multiplet", label: "Row-by-row t tests (with FDR)", category: "Compare groups", kinds: ["grouped"], description: "Compare two data sets at every row with t (or Mann-Whitney) tests, corrected for multiple comparisons with FDR or Holm-Šídák. Pair with a volcano plot.", defaults: () => ({ a: 0, b: 1, mtTest: "ttest", fdr: "bky", fdrQ: 1 }) },
   { type: "auc", label: "Area under the curve", category: "Relationships & curves", kinds: ["xy"], description: "Total, positive and negative area by the trapezoid rule relative to a baseline, with peaks and SE.", defaults: () => ({ baseline: 0 }) },
   { type: "nonlin", label: "Curve fitting (nonlinear regression)", category: "Relationships & curves", kinds: ["xy"], description: "Fit dose-response, binding, enzyme kinetics, exponential and other models. Type your own equation, fix or limit parameters, weight points, fit robustly or remove outliers, get profile-likelihood CIs, share parameters between data sets (global fit), test whether a parameter differs between data sets, or compare two models.", defaults: () => ({ model: "log_agonist_4pl", interpolate: false, unknowns: "", compareModel: "", compareParam: "", shared: [] }) },
-  { type: "linreg", label: "Linear regression", category: "Relationships & curves", kinds: ["xy"], description: "Slope, intercept, R², confidence intervals and test for non-zero slope; optionally through the origin or a fixed point. Compares slopes and elevations between data sets, with runs and replicates tests.", defaults: () => ({}) },
+  { type: "linreg", label: "Linear regression", category: "Relationships & curves", kinds: ["xy"], description: "Slope, intercept, R², confidence intervals and test for non-zero slope; optionally through the origin or a fixed point. Compares slopes and elevations between data sets, with runs and replicates tests. Reads unknowns off the line, predicts Y with confidence and prediction intervals, and lists leverage, residuals and Cook's distance for each point.", defaults: () => ({}) },
   { type: "correlation", label: "Correlation", category: "Relationships & curves", kinds: ["xy", "column", "multivar"], description: "Pearson, Spearman or Kendall correlation coefficient with confidence interval and two-tailed P value.", defaults: () => ({ method: "pearson", a: 0, b: 1 }) },
   { type: "contingency", label: "Chi-square / Fisher's exact test", category: "Counts & diagnostics", kinds: ["contingency"], description: "Fisher's exact test (any table size) or chi-square test of independence, with expected counts. For 2×2 tables: relative risk, odds ratio, risk difference and number needed to treat, optionally sensitivity, specificity and predictive values of a diagnostic test. For two rows and ordered columns: chi-square test for trend.", defaults: () => ({ test: "fisher" }) },
   { type: "roc", label: "ROC curve", category: "Counts & diagnostics", kinds: ["column"], description: "Receiver-operator characteristic: area under the curve with SE and CI, the best cutoff by Youden's index, optional partial area, and sensitivity and specificity at every cutoff.", defaults: () => ({ a: 0, b: 1 }) },
@@ -172,12 +172,14 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
             line("Geometric mean", (d) => d.geoMean),
             line("Geometric SD factor", (d) => d.geoSdFactor),
             line("Harmonic mean", (_, k) => S.harmonicMean(sets[k])),
+            line("Trimmed mean (10% each end)", (d) => d.trimmedMean),
+            line("Median absolute deviation (scaled)", (d) => d.mad),
             line("Skewness", (d) => d.skewness),
             line("Kurtosis (excess)", (d) => d.kurtosis),
             line("Sum", (d) => d.sum),
           ],
         },
-        note: `The CI of the median is distribution-free (exact binomial method on order statistics); its actual coverage is at least ${cl}. Geometric and harmonic means need all values to be positive.`,
+        note: `The CI of the median is distribution-free (exact binomial method on order statistics); its actual coverage is at least ${cl}. Geometric and harmonic means need all values to be positive. The trimmed mean leaves out the lowest and highest 10% of values; the median absolute deviation is scaled by 1.4826 so it estimates the SD for normally distributed data.`,
         reportSentence: dsList.map((i, k) => `${dsTitle(t, i)}: mean ${fmt(ds[k].mean)} ± ${fmt(ds[k].sd)} (SD), median ${fmt(ds[k].median)} (IQR ${fmt(ds[k].q1)} to ${fmt(ds[k].q3)}), n = ${ds[k].n}`).join("; ") + ".",
       });
       return res;
@@ -189,6 +191,8 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const conf = confOf(o);
       const alpha = alphaOf(o);
       const ciN = GK.ciName(o);
+      /** Difference (B − A) under the null hypothesis; 0 unless the user sets one. */
+      const delta = Number.isFinite(o.nullDiff) ? (o.nullDiff as number) : 0;
       // paired t test from summary data: mean and SD of the differences, number of pairs (entered as options)
       const pairedSummary = !!o.paired && summaryMode;
       const bad = pairedSummary ? null : pairProblem(t, a, b);
@@ -204,7 +208,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         const nn = o.diffN;
         if (md == null || sdd == null || nn == null || !(nn >= 2) || !(sdd >= 0))
           return empty(res.title, res.subtitle, "For a paired t test from summary data, enter the mean and SD of the differences (B - A) and the number of pairs in the analysis options.");
-        const ps = S.pairedTTestSummary(md, sdd, Math.round(nn), { tails: o.tails, confidence: conf });
+        const ps = S.pairedTTestSummary(md, sdd, Math.round(nn), { tails: o.tails, confidence: conf, nullDiff: delta });
         r = { test: ps.test, t: ps.t, df: ps.df, p: ps.p, meanA: NaN, meanB: NaN, difference: md, seDifference: ps.seDifference, ciLower: ps.ciLower, ciUpper: ps.ciUpper, r2: ps.r2, nA: ps.n, nB: ps.n, meanDiff: md, sdDiff: sdd, warning: ps.warning };
       } else if (summaryMode) {
         const noN = missingNMessage(t, [a, b]);
@@ -212,9 +216,9 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         sa = summarize(t, a, 0);
         sb = summarize(t, b, 0);
         if (!sa || !sb) return empty(res.title, res.subtitle, "Enter Mean, SD and N in the first row.");
-        r = S.unpairedTTestSummary(sa.mean, sa.sd, sa.n, sb.mean, sb.sd, sb.n, { welch: o.welch, tails: o.tails, confidence: conf });
-      } else if (o.paired) r = S.pairedTTest(columnValues(t, a), columnValues(t, b), { tails: o.tails, confidence: conf });
-      else r = S.unpairedTTest(columnValues(t, a), columnValues(t, b), { welch: o.welch, tails: o.tails, confidence: conf });
+        r = S.unpairedTTestSummary(sa.mean, sa.sd, sa.n, sb.mean, sb.sd, sb.n, { welch: o.welch, tails: o.tails, confidence: conf, nullDiff: delta });
+      } else if (o.paired) r = S.pairedTTest(columnValues(t, a), columnValues(t, b), { tails: o.tails, confidence: conf, nullDiff: delta });
+      else r = S.unpairedTTest(columnValues(t, a), columnValues(t, b), { welch: o.welch, tails: o.tails, confidence: conf, nullDiff: delta });
       res.title = o.paired ? (pairedSummary ? "Paired t test (from summary data)" : "Paired t test") : o.welch ? "Unpaired t test with Welch's correction" : "Unpaired t test";
       if (r.warning) res.warning = "The data are essentially constant (no variation), so a t test is not possible.";
       res.sections.push({ title: "Table Analyzed", rows: [["Column A", nameA], ["vs.", "vs."], ["Column B", nameB]] });
@@ -223,6 +227,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         rows: [
           ...pRowA(r.p, o),
           ["One- or two-tailed P value?", tailText(o.tails)],
+          ...(delta !== 0 ? [["Hypothesized difference (B - A)", fmt(delta)] as [string, string]] : []),
           ["t, df", `t=${fmt(r.t)}, df=${fmt(r.df)}`],
           ...(o.paired ? [["Number of pairs", String(r.nA)] as [string, string]] : []),
         ],
@@ -397,7 +402,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const labels = dsList.map((i) => dsTitle(t, i));
       const conf = confOf(o);
       const alpha = alphaOf(o);
-      const postHoc = spec.type === "rmanova" && (o.postHoc === "gameshowell" || o.postHoc === "dunnettt3") ? "tukey" : o.postHoc ?? "tukey";
+      const postHoc = spec.type === "rmanova" && (o.postHoc === "gameshowell" || o.postHoc === "dunnettt3" || o.postHoc === "scheffe") ? "tukey" : o.postHoc ?? "tukey";
       const controlLocal = Math.max(0, dsList.indexOf(o.control ?? dsList[0]));
       const controlNote =
         postHoc === "dunnett" && o.control != null && !dsList.includes(o.control)
@@ -429,6 +434,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
           reportSentence: `${r.p < alpha ? "The means of the" : "There was no significant difference among the means of the"} ${dsList.length} groups${r.p < alpha ? " differed significantly" : ""}; ordinary one-way ANOVA, F(${r.dfBetween}, ${r.dfWithin}) = ${fmt(r.f)}, ${GK.pText(r.p)}, η² = ${fmt(es.eta2)}, ω² = ${fmt(Math.max(0, es.omega2))}.`,
         };
         res.sections.push(main);
+        const fk = summaryMode ? null : S.flignerKilleen(raws);
         if (r.brownForsytheVariance || r.bartlett)
           res.sections.push({
             title: "Tests for equal variances",
@@ -443,6 +449,12 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
                 ? ([
                     ["Bartlett's test: Bartlett's statistic (corrected)", fmt(r.bartlett.chi2)],
                     ["P value", formatP(r.bartlett.p)],
+                  ] as Array<[string, string]>)
+                : []),
+              ...(fk && Number.isFinite(fk.chi2)
+                ? ([
+                    ["Fligner-Killeen test (rank based, robust to non-normal data)", `χ² (${fk.df}) = ${fmt(fk.chi2)}`],
+                    ["P value", formatP(fk.p)],
                   ] as Array<[string, string]>)
                 : []),
             ],
@@ -627,6 +639,36 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
         reportSentence: `The distributions of the ${dsList.length} groups ${r.p < alpha ? "differed significantly" : "did not differ significantly"}; Kruskal-Wallis test, H(${r.df}) = ${fmt(r.H)}, ${GK.pText(r.p)}, ε² = ${fmt(eps2)}, N = ${N}.`,
       });
       res.sections.push({ title: "Data summary", table: { headers: ["Data set", "N", "Median", "Mean rank"], rows: dsList.map((i, k) => [dsTitle(t, i), String(r.ns[k]), fmt(r.medians[k]), fmt(r.meanRanks[k])]) } });
+      if (o.trend && dsList.length >= 3) {
+        const jt = S.jonckheereTerpstra(cols);
+        res.sections.push({
+          title: "Jonckheere-Terpstra test for an ordered trend",
+          rows: [
+            ["J statistic (expected if no trend)", `${fmt(jt.J)} (${fmt(jt.mean)})`],
+            ["z", fmt(jt.z)],
+            ["P value (two-tailed)", formatP(jt.p)],
+            ["Direction", jt.z > 0 ? "Values increase from left to right" : jt.z < 0 ? "Values decrease from left to right" : "No trend"],
+            [`Significant trend (α = ${fmt(alpha)})?`, jt.p < alpha ? "Yes" : "No"],
+          ],
+          note: "The groups are taken in the order they were selected. The test asks whether values tend to rise (or fall) steadily across that order, which is more powerful than the Kruskal-Wallis test when the groups have a natural order such as dose. Normal approximation with a correction for ties.",
+          reportSentence: `Values ${jt.z > 0 ? "increased" : "decreased"} across the ${dsList.length} ordered groups${jt.p < alpha ? "" : " but the trend was not significant"} (Jonckheere-Terpstra test, J = ${fmt(jt.J)}, z = ${fmt(jt.z)}, ${GK.pText(jt.p)}).`,
+        });
+      }
+      if (o.medianTest) {
+        const md = S.moodMedianTest(cols);
+        res.sections.push({
+          title: "Mood's median test",
+          table: {
+            headers: ["Data set", "Above the overall median", "At or below"],
+            rows: dsList.map((i, k) => [dsTitle(t, i), String(md.above[k]), String(md.notAbove[k])]),
+          },
+        });
+        res.sections.push({
+          title: "Mood's median test: result",
+          rows: [["Overall median", fmt(md.median)], ["Chi-square (df)", `${fmt(md.chi2)} (${md.df})`], ...pRowA(md.p, o)],
+          note: "Compares the share of each group above the pooled median. Less powerful than the Kruskal-Wallis test, but it compares medians directly and tolerates very different spreads. Chi-square approximation; check that the counts are not too small.",
+        });
+      }
       const dn = S.dunnAfterKruskal(cols, dunnOpts);
       res.sections.push(dunnTable(dn.comparisons));
       pushBrackets(dn.comparisons);
@@ -1542,6 +1584,7 @@ const POSTHOC_NAME: Record<string, string> = {
   sidak: "Šídák's multiple comparisons test",
   bonferroni: "Bonferroni's multiple comparisons test",
   fisher: "Uncorrected Fisher's LSD",
+  scheffe: "Scheffé's multiple comparisons test",
   holm: "Holm-Šídák's multiple comparisons test",
   gameshowell: "Games-Howell's multiple comparisons test",
   dunnettt3: "Dunnett's T3 multiple comparisons test (unequal SDs)",

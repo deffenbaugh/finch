@@ -1,5 +1,5 @@
 import { clean, median, rank } from "./descriptive";
-import { chi2Sf, normSf } from "./distributions";
+import { chi2Sf, normInv, normSf } from "./distributions";
 import type { Tails } from "./ttest";
 
 /**
@@ -266,4 +266,85 @@ export function friedman(columns: ReadonlyArray<ReadonlyArray<number | null>>) {
   for (const s of rsum) ss += (s - (n * (k + 1)) / 2) ** 2;
   const Q = (12 * ss) / (n * k * (k + 1) - tieSum / (k - 1));
   return { Q, df: k - 1, p: chi2Sf(Q, k - 1), rankSums: rsum, n };
+}
+
+/**
+ * Jonckheere–Terpstra test for an ordered trend across groups (in the order given).
+ * J counts, over every pair of groups i < j, the pairs of values with the later group
+ * higher (ties count ½). Normal approximation with the tie-corrected variance
+ * (Hollander & Wolfe); z > 0 means values tend to increase across the groups.
+ */
+export function jonckheereTerpstra(groups: ReadonlyArray<ReadonlyArray<number | null>>): { J: number; mean: number; sd: number; z: number; p: number; pIncreasing: number; pDecreasing: number } {
+  const g = groups.map((x) => x.filter((v): v is number => v != null && Number.isFinite(v)));
+  let J = 0;
+  for (let i = 0; i < g.length; i++)
+    for (let j = i + 1; j < g.length; j++)
+      for (const a of g[i]) for (const b of g[j]) J += b > a ? 1 : b === a ? 0.5 : 0;
+  const ns = g.map((x) => x.length);
+  const N = ns.reduce((a, b) => a + b, 0);
+  const counts = new Map<number, number>();
+  for (const v of g.flat()) counts.set(v, (counts.get(v) ?? 0) + 1);
+  const ts = [...counts.values()];
+  const sum = (xs: number[], f: (v: number) => number) => xs.reduce((a, v) => a + f(v), 0);
+  const mean = (N * N - sum(ns, (n) => n * n)) / 4;
+  const v =
+    (N * (N - 1) * (2 * N + 5) - sum(ns, (n) => n * (n - 1) * (2 * n + 5)) - sum(ts, (t) => t * (t - 1) * (2 * t + 5))) / 72 +
+    (sum(ns, (n) => n * (n - 1) * (n - 2)) * sum(ts, (t) => t * (t - 1) * (t - 2))) / (36 * N * (N - 1) * (N - 2)) +
+    (sum(ns, (n) => n * (n - 1)) * sum(ts, (t) => t * (t - 1))) / (8 * N * (N - 1));
+  const sd = Math.sqrt(v);
+  const z = (J - mean) / sd;
+  return { J, mean, sd, z, p: Math.min(1, 2 * normSf(Math.abs(z))), pIncreasing: normSf(z), pDecreasing: normSf(-z) };
+}
+
+/** Fligner–Killeen test of equal variances, robust to non-normal data (R: fligner.test). */
+export function flignerKilleen(groups: ReadonlyArray<ReadonlyArray<number | null>>): { chi2: number; df: number; p: number } {
+  const g = groups.map((x) => x.filter((v): v is number => v != null && Number.isFinite(v))).filter((x) => x.length > 0);
+  const centered = g.map((x) => {
+    const s = [...x].sort((a, b) => a - b);
+    const n = s.length;
+    const med = n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+    return x.map((v) => Math.abs(v - med));
+  });
+  const all = centered.flat();
+  const N = all.length;
+  const { ranks } = rank(all);
+  const a = ranks.map((r) => normInv((1 + r / (N + 1)) / 2));
+  const meanA = a.reduce((s, v) => s + v, 0) / N;
+  const varA = a.reduce((s, v) => s + (v - meanA) ** 2, 0) / (N - 1);
+  let k0 = 0;
+  let stat = 0;
+  for (const c of centered) {
+    const part = a.slice(k0, k0 + c.length);
+    k0 += c.length;
+    const m = part.reduce((s, v) => s + v, 0) / part.length;
+    stat += part.length * (m - meanA) ** 2;
+  }
+  const chi2 = stat / varA;
+  const df = g.length - 1;
+  return { chi2, df, p: chi2Sf(chi2, df) };
+}
+
+/**
+ * Mood's median test: is the proportion of values above the overall median the same in
+ * every group? Chi-square on the groups × (above, not above) table, without continuity
+ * correction (R: chisq.test(table(group, x > median(x)), correct = FALSE)).
+ */
+export function moodMedianTest(groups: ReadonlyArray<ReadonlyArray<number | null>>): { median: number; above: number[]; notAbove: number[]; chi2: number; df: number; p: number } {
+  const g = groups.map((x) => x.filter((v): v is number => v != null && Number.isFinite(v)));
+  const s = g.flat().sort((a, b) => a - b);
+  const n = s.length;
+  const med = n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+  const above = g.map((x) => x.filter((v) => v > med).length);
+  const notAbove = g.map((x, i) => x.length - above[i]);
+  const totA = above.reduce((a, b) => a + b, 0);
+  const totB = n - totA;
+  let chi2 = 0;
+  g.forEach((x, i) => {
+    const eA = (x.length * totA) / n;
+    const eB = (x.length * totB) / n;
+    if (eA > 0) chi2 += (above[i] - eA) ** 2 / eA;
+    if (eB > 0) chi2 += (notAbove[i] - eB) ** 2 / eB;
+  });
+  const df = g.length - 1;
+  return { median: med, above, notAbove, chi2, df, p: chi2Sf(chi2, df) };
 }

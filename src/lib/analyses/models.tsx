@@ -19,7 +19,7 @@ import { stars } from "../../stats/descriptive";
 import { columnValues, isSummaryMode, summarize, usable, usedRows, xyPoints } from "../tableData";
 import { letter } from "../factory";
 import { all, dsTitle, empty, fmt, fmtCI, formatP, mvRows, pairProblem, type AnalysisInfo, type AnalysisOptionsProps, type AssumptionCheck, type CurveData, type ResultSection, type ResultSheet } from "../analysisKit";
-import { Check, Field, Select } from "../../components/common";
+import { Check, Field, Select, TextInput } from "../../components/common";
 
 // ---------------------------------------------------------------- shared helpers
 
@@ -467,11 +467,92 @@ export function runLinreg(spec: AnalysisSpec, t: DataTable, res: ResultSheet, ds
       res.sections.push({ title: "Compare the lines", note: (e as Error).message });
     }
   }
+  addLinregUses(res, t, fits, o, conf, mode);
   fits.forEach((f) => {
     if (f.err || !f.predict || f.xs.length < 2) return;
     res.curves.push({ ds: f.i, predict: f.predict, band: f.band, predBand: f.pband, xMin: Math.min(...f.xs), xMax: Math.max(...f.xs) });
   });
   return res;
+}
+
+/** Numbers typed in a box: separated by spaces, commas or semicolons; anything else is ignored. */
+function numberList(text: string | undefined): number[] {
+  return (text ?? "")
+    .split(/[\s,;]+/)
+    .filter((tok) => tok.trim() !== "")
+    .map(Number)
+    .filter((x) => Number.isFinite(x));
+}
+
+/** Reading unknowns off the line, predicting Y at chosen X, and per-point influence checks. */
+function addLinregUses(
+  res: ResultSheet,
+  t: DataTable,
+  fits: Array<{ i: number; xs: number[]; ys: number[]; err?: string; predict?: (x: number) => number; band?: (x: number) => [number, number]; pband?: (x: number) => [number, number] }>,
+  o: AnalysisOptions,
+  conf: number,
+  mode: string,
+) {
+  const ok = fits.filter((f) => !f.err && f.predict);
+  if (!ok.length) return;
+  const names = ok.map((f) => dsTitle(t, f.i));
+  const lineOf = (f: (typeof ok)[number]) => {
+    const b0 = f.predict!(0);
+    return { b0, b1: f.predict!(1) - b0 };
+  };
+  const ys = numberList(o.unknowns);
+  if (ys.length)
+    res.sections.push({
+      title: "Unknowns read off the line (X from Y)",
+      table: {
+        headers: ["Y", ...names.map((n) => `${n}: X`)],
+        rows: ys.map((y) => [fmt(y), ...ok.map((f) => {
+          const { b0, b1 } = lineOf(f);
+          return b1 !== 0 ? fmt((y - b0) / b1) : "—";
+        })]),
+      },
+      note: "X = (Y − intercept) / slope. Values outside the range of the standards are extrapolations; treat them with caution.",
+    });
+  const xs = numberList(o.predictX);
+  if (xs.length)
+    res.sections.push({
+      title: "Predicted Y at chosen X",
+      table: {
+        headers: ["X", ...names.flatMap((n) => [`${n}: Y`, `${pct(conf)} CI (mean Y)`, `${pct(conf)} prediction interval`])],
+        rows: xs.map((x) => [
+          fmt(x),
+          ...ok.flatMap((f) => {
+            const c = f.band?.(x);
+            const p = f.pband?.(x);
+            return [fmt(f.predict!(x)), c ? fmtCI(c[0], c[1]) : "—", p ? fmtCI(p[0], p[1]) : "—"];
+          }),
+        ]),
+      },
+      note: "The confidence interval is for the average Y at that X; the prediction interval is where a single new measurement is expected to fall.",
+    });
+  if (o.diagnostics && mode === "none") {
+    for (const f of ok) {
+      const d = S.regressionDiagnostics(f.xs, f.ys);
+      if (!d) continue;
+      const flagged = d.points.filter((p) => p.cooks > d.cooksCutoff).length;
+      res.sections.push({
+        title: `Influence and residuals: ${dsTitle(t, f.i)}`,
+        table: {
+          headers: ["X", "Y", "Residual", "Standardized residual", "Studentized residual", "Leverage", "Cook's distance", "Influential?"],
+          rows: d.points.map((p) => [fmt(p.x), fmt(p.y), fmt(p.residual), fmt(p.standardized), fmt(p.studentized), fmt(p.leverage), fmt(p.cooks), p.cooks > d.cooksCutoff ? "Check" : ""]),
+        },
+        note: "Leverage measures how far a point's X is from the others; Cook's distance combines leverage with the size of the residual to show how much the line would move without that point. Points above 4/n are worth checking, not removing automatically. A Durbin–Watson statistic near 2 means neighboring residuals are unrelated; values well below 2 suggest the points run in streaks (in the order they appear in the table).",
+      });
+      res.sections.push({
+        title: `Influence summary: ${dsTitle(t, f.i)}`,
+        rows: [
+          ["Durbin–Watson statistic", fmt(d.durbinWatson)],
+          ["Cook's distance cutoff (4/n)", fmt(d.cooksCutoff)],
+          ["Points above the cutoff", String(flagged)],
+        ],
+      });
+    }
+  }
 }
 
 export function LinregOptions({ opts, set }: AnalysisOptionsProps) {
@@ -501,6 +582,13 @@ export function LinregOptions({ opts, set }: AnalysisOptionsProps) {
         </>
       )}
       <Hint>{mode === "none" ? "With two or more data sets the slopes and elevations are also compared." : "Only force the line through a point when it must pass there for scientific reasons."}</Hint>
+      <Field label="Read X for these Y values">
+        <TextInput value={opts.unknowns ?? ""} onChange={(v) => set({ unknowns: v })} width={220} placeholder="e.g. 0.41, 0.58 (standard curve)" />
+      </Field>
+      <Field label="Predict Y at these X values">
+        <TextInput value={opts.predictX ?? ""} onChange={(v) => set({ predictX: v })} width={220} placeholder="e.g. 10, 20, 50" />
+      </Field>
+      {mode === "none" && <Check label="List leverage, residuals and Cook's distance for each point" checked={!!opts.diagnostics} onChange={(v) => set({ diagnostics: v })} />}
     </Box>
   );
 }

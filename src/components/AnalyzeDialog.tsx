@@ -140,6 +140,9 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
               />
             </Field>
             {!opts.paired && <Check label="Welch's correction (do not assume equal SDs)" checked={!!opts.welch} onChange={(v) => set({ welch: v })} />}
+            <Field label="Difference to test against (B - A)">
+              <NumInput value={opts.nullDiff ?? 0} onChange={(v) => set({ nullDiff: v ?? 0 })} />
+            </Field>
             {opts.paired && (t.entryMode === "meanSdN" || t.entryMode === "meanSemN") && (
               <div className="mt-1 rounded border border-sp-border p-2">
                 <div className="mb-1 text-[11.5px] text-[#607d8b]">This table holds summary data, so enter the differences (B - A) directly:</div>
@@ -185,6 +188,7 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                     ? [
                         { value: "gameshowell" as const, label: "Games-Howell (unequal SDs)" },
                         { value: "dunnettt3" as const, label: "Dunnett's T3 (unequal SDs, small samples)" },
+                        { value: "scheffe" as const, label: "Scheffé (all pairs, most conservative)" },
                       ]
                     : []),
                   { value: "fisher", label: "Fisher's LSD (no correction)" },
@@ -412,6 +416,12 @@ export function AnalyzeDialog({ tableId, preset, editId }: { tableId: string; pr
                 ]}
               />
             </Field>
+            {type === "kruskal" && (
+              <>
+                <Check label="Test for a trend across the columns in order (Jonckheere-Terpstra)" checked={!!opts.trend} onChange={(v) => set({ trend: v })} />
+                <Check label="Also run Mood's median test" checked={!!opts.medianTest} onChange={(v) => set({ medianTest: v })} />
+              </>
+            )}
           </>
         );
       case "descriptive":

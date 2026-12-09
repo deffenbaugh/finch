@@ -26,6 +26,8 @@ describe("tutorial data sets", () => {
       const p = buildSample(s.id);
       const t = p.tables[0];
       for (const info of ANALYSES.filter((a) => a.kinds.includes(t.kind))) {
+        // Mantel-Haenszel needs two or more strata; a single 2×2 table is correctly refused
+        if (info.type === "mantelhaenszel" && t.kind === "contingency" && t.nRows < 4) continue;
         const r = runAnalysis({ id: "x", name: info.label, tableId: t.id, type: info.type, options: info.defaults(t) }, t);
         expect(r.error, `${s.id}/${info.type}: ${r.error}`).toBeUndefined();
         expect(r.sections.length).toBeGreaterThan(0);

@@ -23,7 +23,26 @@ function rng(seed: number) {
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-export type SampleId = "doseResponse" | "twoWay" | "paired" | "survival" | "groups" | "cytokines" | "subsets" | "nested" | "timecourse" | "biomarker" | "cohort";
+export type SampleId =
+  | "doseResponse"
+  | "twoWay"
+  | "paired"
+  | "survival"
+  | "groups"
+  | "cytokines"
+  | "subsets"
+  | "nested"
+  | "timecourse"
+  | "biomarker"
+  | "cohort"
+  | "standardCurve"
+  | "enzyme"
+  | "gtt"
+  | "repeated"
+  | "skewed"
+  | "counts"
+  | "methods"
+  | "halfLife";
 
 export const SAMPLES: Array<{ id: SampleId; title: string; description: string }> = [
   { id: "doseResponse", title: "Dose-response: IC50 curve", description: "log[inhibitor] vs. % response, triplicates, fit with a 4-parameter logistic model." },
@@ -37,6 +56,14 @@ export const SAMPLES: Array<{ id: SampleId; title: string; description: string }
   { id: "biomarker", title: "Biomarker: ROC curve", description: "Marker levels in controls vs. patients: ROC curve, AUC and cutoffs." },
   { id: "cohort", title: "Patient cohort: regression", description: "Multiple variables table (one row per patient): multiple linear and logistic regression, Cox regression with covariates and a correlation matrix." },
   { id: "subsets", title: "Immune subsets: stacked bars", description: "Percent of CD45⁺ cells per sample as 100% stacked bars and a heat map." },
+  { id: "standardCurve", title: "Standard curve: read unknowns", description: "Protein assay standards fit with a straight line; unknown samples are read off the curve." },
+  { id: "enzyme", title: "Enzyme kinetics: Michaelis–Menten", description: "Reaction rate vs. substrate with and without an inhibitor; Vmax and Km, and whether Km differs." },
+  { id: "gtt", title: "Glucose tolerance: area under the curve", description: "Blood glucose after a glucose bolus in two diets: mean curves and the area under each curve." },
+  { id: "repeated", title: "Repeated measures: same subjects, 3 visits", description: "Each row is one subject measured at every visit: repeated-measures ANOVA with sphericity correction, and the Friedman test." },
+  { id: "skewed", title: "Skewed data: nonparametric tests", description: "Right-skewed counts in three groups: Kruskal–Wallis with Dunn's comparisons, and a log-scale plot." },
+  { id: "counts", title: "Counts: chi-square and Fisher's test", description: "Responders and non-responders by treatment in a 2×2 table: Fisher's exact test, relative risk and odds ratio." },
+  { id: "methods", title: "Method comparison: Bland–Altman", description: "The same samples measured by two assays: bias and 95% limits of agreement." },
+  { id: "halfLife", title: "Drug clearance: half-life", description: "Plasma concentration after a single dose, fit with a single exponential decay to get the half-life." },
 ];
 
 function analysis(tableId: string, type: AnalysisSpec["type"], name: string, options: AnalysisSpec["options"]): AnalysisSpec {
@@ -337,6 +364,177 @@ export function buildSample(id: SampleId): Project {
       p.graphs.push(h);
       info.title = "Peripheral blood immunophenotyping";
       info.protocol = "Flow cytometry; each value is the percentage of live CD45⁺ events.";
+      break;
+    }
+    case "standardCurve": {
+      p.name = "Standard curve";
+      const R = rng(41);
+      const conc = [0, 125, 250, 500, 750, 1000, 1500, 2000];
+      const t = newTable("xy", { name: "Protein standards", replicates: 2, datasets: 1, rows: conc.length });
+      t.xTitle = "Protein (µg/mL)";
+      t.x = [...conc];
+      t.datasets[0].title = "Absorbance";
+      t.datasets[0].values = [0, 1].map(() => conc.map((c) => Math.round((0.095 + 0.00062 * c + R.normal(0, 0.018)) * 1000) / 1000));
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "nonlin", "Standard curve and unknowns", { datasets: [0], model: "straight_line", interpolate: true, unknowns: "0.41, 0.58, 0.77, 0.93, 1.12" }));
+      p.analyses.push(analysis(t.id, "linreg", "Linear regression of Protein standards", { datasets: [0] }));
+      const g = newGraph(t, "xy", "Standard curve");
+      g.format.xAxis.title = "Protein (µg/mL)";
+      g.format.yAxis.title = "Absorbance (562 nm)";
+      g.format.errorBar = "none";
+      p.graphs.push(g);
+      info.title = "Protein assay";
+      info.protocol = "Standards in duplicate. The five unknowns (absorbance 0.41 to 1.12) are typed into the fit's interpolation box; the results list their concentrations with 95% confidence intervals.";
+      break;
+    }
+    case "enzyme": {
+      p.name = "Enzyme kinetics";
+      const R = rng(52);
+      const s0 = [0.5, 1, 2, 4, 8, 16, 32, 64];
+      const t = newTable("xy", { name: "Initial rates", replicates: 3, datasets: 2, rows: s0.length });
+      t.xTitle = "[Substrate] (µM)";
+      t.x = [...s0];
+      t.datasets[0].title = "No inhibitor";
+      t.datasets[1].title = "+ Inhibitor (5 µM)";
+      const mm = (x: number, vmax: number, km: number) => (vmax * x) / (km + x);
+      t.datasets[0].values = [0, 1, 2].map(() => s0.map((x) => r2(mm(x, 120, 4) * (1 + R.normal(0, 0.05)))));
+      t.datasets[1].values = [0, 1, 2].map(() => s0.map((x) => r2(mm(x, 118, 11) * (1 + R.normal(0, 0.05)))));
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "nonlin", "Michaelis–Menten fit of Initial rates", { datasets: [0, 1], model: "michaelis_menten", compareParam: "Km" }));
+      const g = newGraph(t, "xy", "Michaelis–Menten");
+      g.format.xAxis.title = "[Substrate] (µM)";
+      g.format.yAxis.title = "Rate (nmol/min/mg)";
+      g.format.errorBar = "sd";
+      g.format.width = 300;
+      p.graphs.push(g);
+      info.title = "Mode of inhibition";
+      info.protocol = "Initial rates in triplicate. A competitive inhibitor raises Km and leaves Vmax unchanged; the fit compares Km between the two conditions.";
+      break;
+    }
+    case "gtt": {
+      p.name = "Glucose tolerance test";
+      const R = rng(63);
+      const mins = [0, 15, 30, 60, 90, 120];
+      const t = newTable("xy", { name: "Blood glucose", replicates: 6, datasets: 2, rows: mins.length });
+      t.xTitle = "Time (min)";
+      t.x = [...mins];
+      t.datasets[0].title = "Chow";
+      t.datasets[1].title = "High-fat diet";
+      const curve = (m: number, base: number, peak: number, clear: number) => base + peak * (m / 20) * Math.exp(1 - m / 20) * Math.exp(-(m / clear));
+      t.datasets.forEach((d, g) => {
+        d.values = Array.from({ length: 6 }, () => {
+          const u = R.normal(0, 10);
+          return mins.map((m) => Math.round(curve(m, g ? 150 : 120, g ? 300 : 210, g ? 160 : 90) + u + R.normal(0, 18)));
+        });
+      });
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "auc", "Area under the curve of Blood glucose", { datasets: [0, 1], baseline: 0 }));
+      const g = newGraph(t, "xy", "Glucose tolerance");
+      g.format.xAxis.title = "Time after glucose (min)";
+      g.format.yAxis.title = "Blood glucose (mg/dL)";
+      g.format.errorBar = "sem";
+      g.format.connectLine = true;
+      g.format.width = 300;
+      p.graphs.push(g);
+      info.title = "Glucose tolerance after 12 weeks of diet";
+      info.protocol = "Six mice per diet, glucose 2 g/kg i.p. after a 6 h fast; each subcolumn is one mouse. The area under the curve summarizes each diet’s glucose exposure over the two hours.";
+      break;
+    }
+    case "repeated": {
+      p.name = "Repeated measures";
+      const R = rng(74);
+      const t = newTable("column", { name: "Grip strength", datasets: 3, rows: 12 });
+      ["Baseline", "Week 4", "Week 12"].forEach((n, i) => (t.datasets[i].title = n));
+      const subj = Array.from({ length: 12 }, () => R.normal(30, 6));
+      const gain = [0, 2.2, 4.1];
+      t.datasets.forEach((d, i) => (d.values = [subj.map((u) => r2(u + gain[i] + R.normal(0, 1.6)))]));
+      t.rowTitles = Array.from({ length: 12 }, (_, i) => `Subject ${i + 1}`);
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "rmanova", "Repeated-measures ANOVA of Grip strength", { datasets: [0, 1, 2], postHoc: "dunnett", control: 0 }));
+      p.analyses.push(analysis(t.id, "friedman", "Friedman test of Grip strength", { datasets: [0, 1, 2] }));
+      const g = newGraph(t, "beforeAfter", "Each subject");
+      g.format.yAxis.title = "Grip strength (kg)";
+      g.format.showLegend = false;
+      p.graphs.push(g);
+      info.title = "Rehabilitation program";
+      info.protocol = "12 subjects, each measured at baseline, week 4 and week 12 (one row per subject). Because the same people are measured three times, the analysis removes between-subject differences.";
+      break;
+    }
+    case "skewed": {
+      p.name = "Skewed data";
+      const R = rng(85);
+      const t = newTable("column", { name: "Colony counts", datasets: 3, rows: 15 });
+      ["Untreated", "Antibiotic A", "Antibiotic B"].forEach((n, i) => (t.datasets[i].title = n));
+      const mus = [5.6, 4.9, 4.1];
+      t.datasets.forEach((d, i) => (d.values = [Array.from({ length: 15 }, () => Math.round(Math.exp(R.normal(mus[i], 0.85))))]));
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "normality", "Normality of Colony counts", { datasets: [0, 1, 2], lognormal: true }));
+      p.analyses.push(analysis(t.id, "kruskal", "Kruskal–Wallis test of Colony counts", { datasets: [0, 1, 2] }));
+      const g = newGraph(t, "scatter", "Colony counts");
+      g.format.yAxis.title = "CFU per mL";
+      g.format.yAxis.scale = "log10";
+      g.format.centerLine = "median";
+      g.format.errorBar = "iqr";
+      p.graphs.push(g);
+      info.title = "Bacterial load";
+      info.protocol = "15 cultures per condition. Counts are strongly right-skewed, so the groups are compared by ranks, and the graph shows medians with interquartile ranges on a log axis.";
+      break;
+    }
+    case "counts": {
+      p.name = "Responders";
+      const t = newTable("contingency", { name: "Response by treatment", datasets: 2, rows: 2 });
+      t.rowTitles = ["New drug", "Standard care"];
+      t.datasets[0].title = "Responded";
+      t.datasets[1].title = "Did not respond";
+      t.datasets[0].values = [[29, 17]];
+      t.datasets[1].values = [[21, 33]];
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "contingency", "Fisher's exact test of Response", { test: "fisher" }));
+      const g = newGraph(t, "contingencyBar", "Response");
+      g.format.yAxis.title = "Patients";
+      p.graphs.push(g);
+      info.title = "Randomized pilot";
+      info.protocol = "100 patients, 50 per arm. Rows are the groups being compared and columns the outcomes, so the relative risk is the risk of responding on the new drug relative to standard care.";
+      break;
+    }
+    case "methods": {
+      p.name = "Method comparison";
+      const R = rng(96);
+      const t = newTable("column", { name: "Hemoglobin A1c", datasets: 2, rows: 40 });
+      t.datasets[0].title = "Lab analyzer";
+      t.datasets[1].title = "Point-of-care";
+      const truth = Array.from({ length: 40 }, () => 5 + Math.abs(R.normal(1.6, 1.4)));
+      t.datasets[0].values = [truth.map((v) => Math.round((v + R.normal(0, 0.15)) * 10) / 10)];
+      t.datasets[1].values = [truth.map((v) => Math.round((v * 1.02 + 0.12 + R.normal(0, 0.25)) * 10) / 10)];
+      t.rowTitles = Array.from({ length: 40 }, (_, i) => `Sample ${i + 1}`);
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "blandaltman", "Bland–Altman of Hemoglobin A1c", { a: 0, b: 1, baMode: "difference" }));
+      const g = newGraph(t, "blandAltman", "Bland–Altman");
+      g.format.xAxis.title = "Mean of the two methods (%)";
+      g.format.yAxis.title = "Lab − Point-of-care (%)";
+      p.graphs.push(g);
+      info.title = "Point-of-care HbA1c";
+      info.protocol = "40 patient samples measured on both devices. Agreement is judged by the bias and the 95% limits of agreement, not by correlation.";
+      break;
+    }
+    case "halfLife": {
+      p.name = "Drug clearance";
+      const R = rng(107);
+      const hours = [0.5, 1, 2, 4, 6, 8, 12, 24];
+      const t = newTable("xy", { name: "Plasma concentration", replicates: 4, datasets: 1, rows: hours.length });
+      t.xTitle = "Time (h)";
+      t.x = [...hours];
+      t.datasets[0].title = "Concentration";
+      t.datasets[0].values = Array.from({ length: 4 }, () => hours.map((h) => r2(Math.max(0.05, 850 * Math.exp(-0.17 * h) + 12) * (1 + R.normal(0, 0.07)))));
+      p.tables.push(t);
+      p.analyses.push(analysis(t.id, "nonlin", "Single exponential decay of Plasma concentration", { datasets: [0], model: "one_phase_decay" }));
+      const g = newGraph(t, "xy", "Clearance");
+      g.format.xAxis.title = "Time after dose (h)";
+      g.format.yAxis.title = "Plasma concentration (ng/mL)";
+      g.format.errorBar = "sd";
+      p.graphs.push(g);
+      info.title = "Single-dose pharmacokinetics";
+      info.protocol = "Four animals sampled at each time. The half-life is reported with the fitted parameters.";
       break;
     }
   }

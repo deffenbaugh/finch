@@ -20,6 +20,7 @@ import { blandAltman, bubbleDiameter, bubbleRows, ecdfSteps, estimationStats, fl
 import { forestData, forestLabel, type ForestData } from "./forest";
 import { feColorMatrixValues, type VisionMode } from "./colorVision";
 import { scaleLinear } from "d3-scale";
+import { partStyle, type GraphPartId, type PartStyle } from "./parts";
 
 // ------------------------------------------------------------------ element references
 
@@ -33,6 +34,7 @@ export type ElementRef =
   | { type: "bracket"; id: string }
   | { type: "annotation"; id: string }
   | { type: "shape"; id: string }
+  | { type: "part"; part: GraphPartId }
   | { type: "plot" };
 
 export function sameRef(a: ElementRef | null | undefined, b: ElementRef | null | undefined): boolean {
@@ -769,7 +771,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     rows.forEach((b) => (extendX(b.x), extendY(b.y)));
   }
 
-  // Bland-Altman: difference (B − A) against the mean of each pair, with bias and 95% limits of agreement
+  // Bland-Altman: difference (A − B, as in the analysis) against the mean of each pair, with bias and 95% limits of agreement
   const ba = kind === "blandAltman" && t.datasets.length >= 2 ? blandAltman(columnValues(t, 0), columnValues(t, 1)) : null;
   if (ba) {
     ba.points.forEach((p) => okX(p.mean) && okY(p.diff) && (extendX(p.mean), extendY(p.diff)));
@@ -1138,6 +1140,14 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     <Sym key={key} shape={s.symbolShape} x={x} y={y} size={s.symbolSize * scale} fill={s.symbolFill} stroke={s.symbolBorderColor} sw={s.symbolBorderWidth} />
   );
   const dsRef = (ds: number, part: DatasetPart): ElementRef => ({ type: "dataset", ds, part });
+  const partRef = (part: GraphPartId): ElementRef => ({ type: "part", part });
+  const ps = (id: GraphPartId, auto: PartStyle = {}) => partStyle(f, id, auto);
+  /** A dashed reference line (identity, zero, no effect…), styled as the "refLine" part. */
+  const refLine = (key: string, x1: number, y1: number, x2: number, y2: number, auto: PartStyle = {}) => {
+    const r = ps("refLine", auto);
+    if (!r.show) return null;
+    return wrap(partRef("refLine"), key, <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={r.color} strokeWidth={r.width} strokeDasharray={dashArray(r.dash, r.width!)} />);
+  };
   const wrap = (ref: ElementRef, key: string, children: React.ReactNode, extra: React.SVGProps<SVGGElement> = {}) => (
     <g key={key} {...hit(ref)} {...extra}>
       {children}
@@ -1166,6 +1176,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   }
 
   // ---------------- category graph bodies
+  const stackCols = new Map<number, { x: number; w: number; edges: Set<number> }>();
   if (isCategory) {
     for (const g of groups) {
       const sm = g.summary;
@@ -1209,11 +1220,15 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         continue;
       }
       if (stacked) {
+        // segments are filled only; one outline per bar and the lines between segments are drawn
+        // afterwards, so a segment's border never covers its neighbor
         const [lo, hi] = stackRange.get(g.key) ?? [0, 0];
-        if (hi > lo)
-          elements.push(
-            wrap(dsRef(g.ds, "bar"), `stk${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(yPx(hi), yPx(lo))} width={g.width} height={Math.abs(yPx(lo) - yPx(hi))} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke={s.barBorderWidth > 0 ? s.barBorderColor : "none"} strokeWidth={s.barBorderWidth} />),
-          );
+        if (hi > lo) {
+          elements.push(wrap(dsRef(g.ds, "bar"), `stk${g.key}`, <rect x={g.x - g.width / 2} y={Math.min(yPx(hi), yPx(lo))} width={g.width} height={Math.abs(yPx(lo) - yPx(hi))} fill={patternFill(g.ds)} fillOpacity={s.barOpacity} stroke="none" />));
+          const col = stackCols.get(g.x) ?? { x: g.x, w: g.width, edges: new Set<number>() };
+          col.edges.add(lo).add(hi);
+          stackCols.set(g.x, col);
+        }
         continue;
       }
       const e = errorExtent(sm, f.errorBar);
@@ -1385,6 +1400,17 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       groups.forEach((g, i) => lineNodes[i].length && elements.push(wrap(dsRef(g.ds, "line"), `bal${i}`, lineNodes[i])));
       groups.forEach((g, i) => symNodes[i].length && elements.push(wrap(dsRef(g.ds, "symbols"), `bas${i}`, symNodes[i])));
     }
+    const so = ps("stackOutline");
+    if (stacked && so.show && so.width! > 0 && stackCols.size) {
+      const nodes: React.ReactNode[] = [];
+      for (const [k, c] of stackCols) {
+        const ys = [...c.edges].map(yPx).sort((a, b) => a - b);
+        const x0 = c.x - c.w / 2;
+        ys.slice(1, -1).forEach((y, i) => nodes.push(<line key={`${k}d${i}`} x1={x0} x2={x0 + c.w} y1={y} y2={y} stroke={so.color} strokeWidth={so.width} />));
+        nodes.push(<rect key={`${k}o`} x={x0} y={ys[0]} width={c.w} height={ys[ys.length - 1] - ys[0]} fill="none" stroke={so.color} strokeWidth={so.width} />);
+      }
+      elements.push(wrap(partRef("stackOutline"), "stkout", nodes));
+    }
   }
 
   // ---------------- XY body
@@ -1529,14 +1555,15 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     const ch = plotH / heatRows;
     const hd = f.heatDecimals != null && f.heatDecimals >= 0 ? Math.min(10, Math.round(f.heatDecimals)) : null;
     const heatLabel = (v: number) => (hd != null ? v.toFixed(hd) : isCorr ? v.toFixed(2) : valueLabel(v, yF));
+    const hc = ps("heatCells");
     t.datasets.forEach((_, ds) => {
       const cells: React.ReactNode[] = [];
       for (let r = 0; r < nRows; r++) {
         const v = heat[r]?.[ds];
         const x = ds * band;
         const y = r * ch;
-        const col = Number.isFinite(v) ? heatColor((v - heatLo) / span, pal) : "#eeeeee";
-        cells.push(<rect key={`c${r}`} x={x} y={y} width={band} height={ch} fill={col} stroke="#ffffff" strokeWidth={0.5} />);
+        const col = Number.isFinite(v) ? heatColor((v - heatLo) / span, pal) : hc.fill!;
+        cells.push(<rect key={`c${r}`} x={x} y={y} width={band} height={ch} fill={col} stroke={hc.width! > 0 ? hc.color : "none"} strokeWidth={hc.width} />);
         if (f.heatShowValues && Number.isFinite(v))
           cells.push(
             <text key={`t${r}`} x={x + band / 2} y={y + ch / 2} fontSize={Math.min(fs * 0.85, ch * 0.6, band / 3)} fontFamily={ff} textAnchor="middle" dy={Math.min(fs * 0.85, ch * 0.6, band / 3) * 0.35} fill={textOn(col)}>
@@ -1559,16 +1586,18 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     const bx = plotW + 12;
     const bh = Math.min(plotH, 160);
     const by = (plotH - bh) / 2;
-    elements.push(
-      <g key="colorbar">
-        <rect x={bx} y={by} width={10} height={bh} fill={`url(#${gradId})`} stroke="#000" strokeWidth={0.5} />
-        {[heatHi, (heatLo + heatHi) / 2, heatLo].map((v, i) => (
-          <text key={i} x={bx + 14} y={by + (i * bh) / 2} fontSize={fs * 0.85} fontFamily={ff} dy={fs * 0.85 * 0.35} fill="#000">
-            {Number.isFinite(v) ? heatLabel(v) : ""}
-          </text>
-        ))}
-      </g>,
-    );
+    const cb = ps("colorBar");
+    if (cb.show)
+      elements.push(
+        wrap(partRef("colorBar"), "colorbar", [
+          <rect key="r" x={bx} y={by} width={10} height={bh} fill={`url(#${gradId})`} stroke={cb.color} strokeWidth={0.5} />,
+          ...[heatHi, (heatLo + heatHi) / 2, heatLo].map((v, i) => (
+            <text key={i} x={bx + 14} y={by + (i * bh) / 2} fontSize={cb.fontSize} fontFamily={ff} dy={cb.fontSize! * 0.35} fill={cb.color}>
+              {Number.isFinite(v) ? heatLabel(v) : ""}
+            </text>
+          )),
+        ]),
+      );
   }
 
   // ---------------- histogram
@@ -1599,7 +1628,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     const [d0, d1] = xA.domain;
     const lo = Math.max(Math.min(d0, d1), Math.min(...yA.domain));
     const hi = Math.min(Math.max(d0, d1), Math.max(...yA.domain));
-    elements.push(<line key="qqline" x1={xPx(lo)} y1={yPx(lo)} x2={xPx(hi)} y2={yPx(hi)} stroke="#777777" strokeWidth={Math.max(0.75, aw)} strokeDasharray="5 3" />);
+    elements.push(refLine("qqline", xPx(lo), yPx(lo), xPx(hi), yPx(hi)));
     for (const sr of qqSeries) {
       const s = st(sr.ds);
       elements.push(wrap(dsRef(sr.ds, "symbols"), `qq${sr.ds}`, sr.pts.map((p, i) => symOf(s, xPx(p.x), yPx(p.y), String(i)))));
@@ -1609,12 +1638,17 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   // ---------------- volcano plot
   if (kind === "volcano" && xA) {
     const thrY = -Math.log10(volcanoP);
-    const guide = { stroke: "#888888", strokeWidth: Math.max(0.6, aw * 0.8), strokeDasharray: "4 3" };
-    elements.push(<line key="vthr" x1={0} x2={plotW} y1={yPx(thrY)} y2={yPx(thrY)} {...guide} />);
-    if (volcanoDiff > 0) {
-      elements.push(<line key="vd1" x1={xPx(volcanoDiff)} x2={xPx(volcanoDiff)} y1={0} y2={plotH} {...guide} />);
-      elements.push(<line key="vd2" x1={xPx(-volcanoDiff)} x2={xPx(-volcanoDiff)} y1={0} y2={plotH} {...guide} />);
+    const gs = ps("volcanoGuides");
+    if (gs.show) {
+      const guide = { stroke: gs.color, strokeWidth: gs.width, strokeDasharray: dashArray(gs.dash, gs.width!) };
+      const gl = [<line key="vthr" x1={0} x2={plotW} y1={yPx(thrY)} y2={yPx(thrY)} {...guide} />];
+      if (volcanoDiff > 0) {
+        gl.push(<line key="vd1" x1={xPx(volcanoDiff)} x2={xPx(volcanoDiff)} y1={0} y2={plotH} {...guide} />);
+        gl.push(<line key="vd2" x1={xPx(-volcanoDiff)} x2={xPx(-volcanoDiff)} y1={0} y2={plotH} {...guide} />);
+      }
+      elements.push(wrap(partRef("volcanoGuides"), "vguides", gl));
     }
+    const ns = ps("volcanoNS");
     const up = st(0);
     const down = st(1);
     const groupsV: Array<[number, ResolvedStyle | null]> = [
@@ -1624,19 +1658,21 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     ];
     for (const [dir, s] of groupsV) {
       const pts = volcano.filter((p) => p.dir === dir);
-      if (!pts.length) continue;
+      if (!pts.length || (dir === 0 && !ns.show)) continue;
       const nodes = pts.map((p, i) =>
-        s ? symOf(s, xPx(p.x), yPx(p.y), String(i)) : <Sym key={i} shape="circle" x={xPx(p.x)} y={yPx(p.y)} size={f.pointSize * 0.9} fill="#b8bfc7" stroke="#8a939d" sw={0.5} />,
+        s ? symOf(s, xPx(p.x), yPx(p.y), String(i)) : <Sym key={i} shape="circle" x={xPx(p.x)} y={yPx(p.y)} size={ns.size!} fill={ns.fill!} stroke={ns.color!} sw={0.5} />,
       );
-      elements.push(dir === 0 ? <g key="vns">{nodes}</g> : wrap(dsRef(dir === 1 ? 0 : 1, "symbols"), `v${dir}`, nodes));
+      elements.push(wrap(dir === 0 ? partRef("volcanoNS") : dsRef(dir === 1 ? 0 : 1, "symbols"), `v${dir}`, nodes));
     }
     // Label the most significant points, nudging labels apart so they do not overlap
-    const lfsV = fs * 0.75;
+    const ls = ps("pointLabels");
+    const lfsV = ls.fontSize!;
     const placedV: Array<{ x0: number; x1: number; y: number }> = [];
+    const labelNodes: React.ReactNode[] = [];
     volcano
-      .filter((p) => p.dir !== 0)
+      .filter((p) => p.dir !== 0 && ls.show)
       .sort((a, b) => b.y - a.y)
-      .slice(0, 15)
+      .slice(0, Math.max(0, Math.round(ls.count ?? 15)))
       .forEach((p, i) => {
         const right = p.x >= 0;
         const px = xPx(p.x) + (right ? 5 : -5);
@@ -1650,30 +1686,33 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
           y = hitL.y + lfsV * 1.1;
         }
         placedV.push({ x0, x1, y });
-        elements.push(
-          <text key={`vl${i}`} x={px} y={y} fontSize={lfsV} fontFamily={ff} textAnchor={right ? "start" : "end"} fill="#333">
+        labelNodes.push(
+          <text key={`vl${i}`} x={px} y={y} fontSize={lfsV} fontFamily={ff} textAnchor={right ? "start" : "end"} fill={ls.color}>
             {p.label}
           </text>,
         );
       });
+    if (labelNodes.length) elements.push(wrap(partRef("pointLabels"), "vlabels", labelNodes));
   }
 
   // ---------------- ROC curve
   if (roc && xA) {
     const s = st(1);
-    elements.push(<line key="rocdiag" x1={xPx(0)} y1={yPx(0)} x2={xPx(100)} y2={yPx(100)} stroke="#9a9a9a" strokeWidth={Math.max(0.6, aw * 0.8)} strokeDasharray="4 3" />);
+    elements.push(refLine("rocdiag", xPx(0), yPx(0), xPx(100), yPx(100)));
     const d = "M" + roc.pts.map((p) => `${xPx(p.x).toFixed(2)},${yPx(p.y).toFixed(2)}`).join("L");
     elements.push(wrap(dsRef(1, "line"), "rocl", <path d={d} fill="none" stroke={s.lineColor} strokeWidth={Math.max(1.5, s.lineWidth)} strokeDasharray={dashArray(s.lineDash, s.lineWidth)} />));
-    elements.push(
-      <text key="rocauc" x={xPx(96)} y={yPx(6)} fontSize={fs} fontFamily={ff} textAnchor="end" fill="#000">
+    const auc = ps("statLabel");
+    if (auc.show)
+      elements.push(
+      wrap(partRef("statLabel"), "rocauc", <text x={xPx(96)} y={yPx(6)} fontSize={auc.fontSize} fontFamily={ff} textAnchor="end" fill={auc.color}>
         {`AUC = ${roc.auc.toFixed(3)}`}
-      </text>,
+      </text>),
     );
   }
 
   // ---------------- residual plot
   if (kind === "residuals" && xA) {
-    elements.push(<line key="r0" x1={0} x2={plotW} y1={yPx(0)} y2={yPx(0)} stroke="#777" strokeWidth={Math.max(0.75, aw)} strokeDasharray="5 3" />);
+    elements.push(refLine("r0", 0, yPx(0), plotW, yPx(0)));
     for (const sr of resid) {
       const s = st(sr.ds);
       elements.push(wrap(dsRef(sr.ds, "symbols"), `rs${sr.ds}`, sr.pts.map((p, i) => symOf(s, xPx(p.x), yPx(p.y), String(i)))));
@@ -1804,13 +1843,16 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       [ba.bias, `Bias: ${num3(ba.bias)}`, undefined],
       [ba.lower, `-1.96 SD: ${num3(ba.lower)}`, "5 3"],
     ];
-    if (!yLogAxis && Math.min(...yA.domain) < 0 && Math.max(...yA.domain) > 0) elements.push(<line key="ba0" x1={0} x2={plotW} y1={yPx(0)} y2={yPx(0)} stroke="#bbbbbb" strokeWidth={0.6} />);
+    if (!yLogAxis && Math.min(...yA.domain) < 0 && Math.max(...yA.domain) > 0) elements.push(refLine("ba0", 0, yPx(0), plotW, yPx(0), { color: "#bbbbbb", width: 0.6, dash: "solid" }));
+    const lim = ps("baLimits");
     lines.forEach(([v, label, dash], i) => {
-      if (!okY(v)) return;
+      if (!okY(v) || (i !== 1 && !lim.show)) return;
+      const col = i === 1 ? s0.lineColor : lim.color!;
+      const lw = i === 1 ? lineW : lim.width!;
       elements.push(
-        wrap(dsRef(0, "line"), `bal${i}`, [
-          <line key="l" x1={0} x2={plotW} y1={yPx(v)} y2={yPx(v)} stroke={i === 1 ? s0.lineColor : "#666666"} strokeWidth={lineW} strokeDasharray={dash} />,
-          <text key="t" x={plotW - 3} y={yPx(v) - 3} fontSize={fs * 0.8} fontFamily={ff} textAnchor="end" fill={i === 1 ? s0.lineColor : "#444444"}>
+        wrap(i === 1 ? dsRef(0, "line") : partRef("baLimits"), `bal${i}`, [
+          <line key="l" x1={0} x2={plotW} y1={yPx(v)} y2={yPx(v)} stroke={col} strokeWidth={lw} strokeDasharray={i === 1 ? dash : dashArray(lim.dash, lw)} />,
+          <text key="t" x={plotW - 3} y={yPx(v) - 3} fontSize={fs * 0.8} fontFamily={ff} textAnchor="end" fill={col}>
             {label}
           </text>,
         ]),
@@ -1853,7 +1895,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   if (isForest && xA) {
     const s0 = st(0);
     const rowH = plotH / forestN;
-    if (okX(forestNull)) elements.push(<line key="fnull" x1={xPx(forestNull)} x2={xPx(forestNull)} y1={0} y2={plotH} stroke="#777777" strokeWidth={Math.max(0.6, aw * 0.8)} strokeDasharray="4 3" />);
+    if (okX(forestNull)) elements.push(refLine("fnull", xPx(forestNull), 0, xPx(forestNull), plotH));
     const ws = forestRows.map((r) => (r.weight != null && r.weight > 0 ? r.weight : NaN));
     const wMax = Math.max(0, ...ws.filter(Number.isFinite));
     const nodes: React.ReactNode[] = [];
@@ -2087,8 +2129,9 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const atRiskNodes: React.ReactNode[] = [];
   if (atRisk && xA) {
     const top = plotH + bottomAxis + 4;
+    const arc = ps("atRisk").color;
     atRiskNodes.push(
-      <text key="arh" x={-m.left + 4} y={top + fs * 0.9} fontSize={fs * 0.9} fontFamily={ff} fontWeight="bold" fill="#000">
+      <text key="arh" x={-m.left + 4} y={top + fs * 0.9} fontSize={fs * 0.9} fontFamily={ff} fontWeight="bold" fill={arc}>
         Number at risk
       </text>,
     );
@@ -2099,7 +2142,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       xTickVals.forEach((v, i) => {
         const n = sr.subjects.filter((p) => p.time >= v).length;
         atRiskNodes.push(
-          <text key={`ar${r}-${i}`} x={xPx(v)} y={y} fontSize={fs * 0.9} fontFamily={ff} textAnchor="middle" fill="#000">
+          <text key={`ar${r}-${i}`} x={xPx(v)} y={y} fontSize={fs * 0.9} fontFamily={ff} textAnchor="middle" fill={arc}>
             {n}
           </text>,
         );
@@ -2429,7 +2472,11 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         </g>
         {yTitleNode}
         {xTitleNode}
-        {atRiskNodes}
+        {atRiskNodes.length > 0 && (
+          <g key="atrisk" {...hit({ type: "part", part: "atRisk" })}>
+            {atRiskNodes}
+          </g>
+        )}
         {noteH > 0 && (
           <text key="stknote" x={plotW / 2} y={-fs * 0.4} fontSize={fs * 0.8} fontFamily={ff} fontStyle="italic" textAnchor="middle" fill="#b00020">
             Negative values not shown

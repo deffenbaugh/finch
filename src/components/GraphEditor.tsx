@@ -9,7 +9,8 @@ import { letter } from "../lib/factory";
 import { resolveStyle } from "../lib/styles";
 import { colorConflicts, VISION_MODES, type VisionMode } from "../graph/colorVision";
 import { isModalOpen, isTextTarget } from "./common";
-import { AnnotationPanel, AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, ShapePanel, SurvivalPanel, TitlePanel, useGraphEdit } from "./FormatPanels";
+import { partLabel } from "../graph/parts";
+import { AnnotationPanel, AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, PartPanel, PartsSection, ShapePanel, SurvivalPanel, TitlePanel, useGraphEdit } from "./FormatPanels";
 
 /** Currently selected graph element (shared by the editor, dialog and menus). */
 export const useGraphSelection = create<{
@@ -51,6 +52,8 @@ function refTitle(ref: ElementRef, graph: GraphSpec, dsTitle: (i: number) => str
       const k = graph.shapes?.find((x) => x.id === ref.id)?.kind;
       return k === "rect" ? "Rectangle" : k === "ellipse" ? "Ellipse" : k === "line" ? "Line" : "Arrow";
     }
+    case "part":
+      return partLabel(ref.part, graph.kind);
     case "plot":
       return "Format graph";
   }
@@ -101,11 +104,15 @@ function ElementDialog({ graph, sel, focusKey, onClose, dsTitle }: { graph: Grap
     case "shape":
       body = <ShapePanel key={sel.id} graph={graph} id={sel.id} />;
       break;
+    case "part":
+      body = <PartPanel key={sel.part} graph={graph} id={sel.part} />;
+      break;
     case "plot":
       body = (
         <>
           <TitlePanel graph={graph} />
           {graph.kind === "km" && <SurvivalPanel graph={graph} />}
+          <PartsSection graph={graph} />
           <FramePanel graph={graph} />
         </>
       );

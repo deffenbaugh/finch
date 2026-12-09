@@ -58,10 +58,11 @@ export function unpairedTTestSummary(
   mB: number,
   sB: number,
   nB: number,
-  opts: { welch?: boolean; tails?: Tails; confidence?: number } = {},
+  opts: { welch?: boolean; tails?: Tails; confidence?: number; nullDiff?: number } = {},
 ): TTestResult {
   const tails = opts.tails ?? "two";
   const conf = opts.confidence ?? 0.95;
+  const delta = opts.nullDiff ?? 0;
   const vA = sA * sA;
   const vB = sB * sB;
   const diff = mB - mA;
@@ -78,7 +79,7 @@ export function unpairedTTestSummary(
     se = Math.sqrt(pooled * (1 / nA + 1 / nB));
   }
   const constant = essentiallyConstant(se, mA, mB);
-  const t = constant ? NaN : diff / se;
+  const t = constant ? NaN : (diff - delta) / se;
   const crit = tInv(1 - (1 - conf) / 2, df);
   return {
     test: opts.welch ? "Welch's t test" : "Unpaired t test",
@@ -91,7 +92,7 @@ export function unpairedTTestSummary(
     seDifference: se,
     ciLower: constant ? NaN : diff - crit * se,
     ciUpper: constant ? NaN : diff + crit * se,
-    r2: (t * t) / (t * t + df),
+    r2: (diff / se) ** 2 / ((diff / se) ** 2 + df),
     nA,
     nB,
     fTest: varianceFTest(vA, nA, vB, nB),
@@ -103,7 +104,7 @@ export function unpairedTTestSummary(
 export function unpairedTTest(
   a: ReadonlyArray<number | null>,
   b: ReadonlyArray<number | null>,
-  opts: { welch?: boolean; tails?: Tails; confidence?: number } = {},
+  opts: { welch?: boolean; tails?: Tails; confidence?: number; nullDiff?: number } = {},
 ): TTestResult {
   const A = clean(a);
   const B = clean(b);
@@ -114,7 +115,7 @@ export function unpairedTTest(
 export function pairedTTest(
   a: ReadonlyArray<number | null>,
   b: ReadonlyArray<number | null>,
-  opts: { tails?: Tails; confidence?: number } = {},
+  opts: { tails?: Tails; confidence?: number; nullDiff?: number } = {},
 ): TTestResult & { meanDiff: number; sdDiff: number; pairingR: number; pairingP: number } {
   const tails = opts.tails ?? "two";
   const conf = opts.confidence ?? 0.95;
@@ -135,7 +136,7 @@ export function pairedTTest(
   const sdd = Math.sqrt(variance(d));
   const se = sdd / Math.sqrt(n);
   const constant = essentiallyConstant(se, md);
-  const t = constant ? NaN : md / se;
+  const t = constant ? NaN : (md - (opts.nullDiff ?? 0)) / se;
   const df = n - 1;
   const crit = tInv(1 - (1 - conf) / 2, df);
 
@@ -166,7 +167,7 @@ export function pairedTTest(
     seDifference: se,
     ciLower: constant ? NaN : md - crit * se,
     ciUpper: constant ? NaN : md + crit * se,
-    r2: (t * t) / (t * t + df),
+    r2: (md / se) ** 2 / ((md / se) ** 2 + df),
     nA: n,
     nB: n,
     meanDiff: md,

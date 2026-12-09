@@ -325,3 +325,44 @@ describe("connections between the December 2026 fixes", () => {
     expect(() => transformTable(t, "log10y")).toThrow();
   });
 });
+
+import { blandAltman as baGraph } from "../../graph/plotData";
+import { buildSample as buildTutorial, SAMPLES as TUTORIALS } from "../../lib/samples";
+import { runAnalysis as runTutorialAnalysis } from "../../lib/analyses";
+import { columnValues as tutorialColumn } from "../../lib/tableData";
+describe("Bland-Altman graph and analysis", () => {
+  it("report the same bias, with the same sign (A − B)", () => {
+    const p = buildTutorial("methods");
+    const t = p.tables[0];
+    const an = p.analyses.find((a) => a.type === "blandaltman")!;
+    const r = runTutorialAnalysis(an, t);
+    const row = r.sections.flatMap((s) => s.rows ?? []).find((x) => x[0] === "Bias (mean)")!;
+    const g = baGraph(tutorialColumn(t, 0), tutorialColumn(t, 1))!;
+    expect(Number(row[1])).toBeCloseTo(g.bias, 3);
+    expect(g.bias).toBeLessThan(0); // the point-of-care device reads higher than the lab
+  });
+});
+describe("tutorial data sets", () => {
+  it("every tutorial builds, and its analyses run without errors", () => {
+    expect(TUTORIALS.length).toBe(19);
+    for (const s of TUTORIALS) {
+      const p = buildTutorial(s.id);
+      expect(p.tables.length, s.id).toBeGreaterThan(0);
+      expect(p.graphs.length, s.id).toBeGreaterThan(0);
+      for (const a of p.analyses) {
+        const r = runTutorialAnalysis(a, p.tables.find((x) => x.id === a.tableId)!) as { error?: string; sections: unknown[] };
+        expect(r.error, `${s.id}: ${a.name}`).toBeFalsy();
+        expect(r.sections.length, `${s.id}: ${a.name}`).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+describe("automatic axis range", () => {
+  it("data starting at zero don't get a negative axis from padding; data below zero still do", () => {
+    const ax = (lo: number, hi: number) => buildAxis({ ...defaultAxis("") }, lo, hi, 240, false, { pad: 0.03, tickCount: 5 }).domain;
+    expect(ax(0, 2000)[0]).toBe(0);
+    expect(ax(0.5, 24)[0]).toBe(0);
+    expect(ax(-3, 24)[0]).toBeLessThan(-3);
+    expect(ax(100, 400)[0]).toBeGreaterThanOrEqual(0);
+  });
+});

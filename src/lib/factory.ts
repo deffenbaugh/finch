@@ -193,7 +193,7 @@ export function kindAxisTitles(t: DataTable, kind: GraphKind): { x: string; y: s
     case "blandAltman": {
       const a = t.datasets[0]?.title || "A";
       const b = t.datasets[1]?.title || "B";
-      return { x: `Mean of ${a} and ${b}`, y: `Difference (${b} - ${a})` };
+      return { x: `Mean of ${a} and ${b}`, y: `Difference (${a} − ${b})` };
     }
     case "ecdf":
       return { x: "Value", y: "Cumulative percent" };

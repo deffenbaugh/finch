@@ -92,6 +92,27 @@ export interface Descriptive {
   ciUpper: number;
   skewness: number;
   kurtosis: number;
+  /** Mean of the middle 80% (10% trimmed from each end, as R mean(x, trim = 0.1)). */
+  trimmedMean: number;
+  /** Median absolute deviation, scaled to estimate the SD for normal data (R mad(x)). */
+  mad: number;
+}
+
+/** Mean after dropping floor(n·trim) values from each end (R: mean(x, trim)). */
+export function trimmedMean(x: ReadonlyArray<number>, trim = 0.1): number {
+  const s = sortedCopy(x);
+  const n = s.length;
+  if (!n) return NaN;
+  if (trim >= 0.5) return median(s);
+  const k = Math.floor(n * trim);
+  return mean(s.slice(k, n - k));
+}
+
+/** Median absolute deviation from the median, times 1.4826 (R: mad(x)). */
+export function mad(x: ReadonlyArray<number>, constant = 1.4826): number {
+  if (!x.length) return NaN;
+  const m = median(x);
+  return constant * median(x.map((v) => Math.abs(v - m)));
 }
 
 /** Full descriptive statistics for one column ("Column statistics"). */
@@ -145,6 +166,8 @@ export function describe(values: ReadonlyArray<number | null | undefined>, confi
     ciUpper: m + tcrit * semv,
     skewness: skew,
     kurtosis: kurt,
+    trimmedMean: trimmedMean(s),
+    mad: mad(x),
   };
 }
 

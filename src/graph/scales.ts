@@ -157,15 +157,19 @@ function resolveDomain(fmt: AxisFormat, dataLo: number, dataHi: number, opts: Bu
       hi = Math.max(0, hi);
     }
   }
+  // data that never go below zero (times, doses, concentrations) never get a negative axis from padding
+  const nonNegative = lo >= 0;
   if (opts.pad && hi > lo) {
     const span = hi - lo;
     if (!(opts.includeZero && lo === 0)) lo -= span * opts.pad;
     hi += span * opts.pad;
+    if (nonNegative) lo = Math.max(0, lo);
   }
   if (opts.headroom) hi = hi + (hi - lo) * opts.headroom;
   if (opts.headroomLow) lo = lo - (hi - lo) * opts.headroomLow;
-  const s = scaleLinear().domain([lo, hi]).nice(opts.tickCount ?? 6);
-  return s.domain() as [number, number];
+  let [nlo, nhi] = scaleLinear().domain([lo, hi]).nice(opts.tickCount ?? 6).domain() as [number, number];
+  if (nonNegative && !opts.headroomLow && nlo < 0) nlo = 0;
+  return [nlo, nhi];
 }
 
 function linearTicks(fmt: AxisFormat, lo: number, hi: number, count: number): { major: number[]; minor: number[] } {

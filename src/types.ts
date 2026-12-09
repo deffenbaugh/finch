@@ -106,7 +106,7 @@ export interface AnalysisOptions {
   paired?: boolean;
   welch?: boolean;
   tails?: "two" | "greater" | "less";
-  postHoc?: "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "holm" | "gameshowell" | "dunnettt3" | "none";
+  postHoc?: "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "holm" | "gameshowell" | "dunnettt3" | "scheffe" | "none";
   control?: number;
   compare?: "withinRows" | "withinColumns" | "columnMeans" | "rowMeans" | "allCells";
   method?: "pearson" | "spearman" | "kendall";
@@ -114,6 +114,14 @@ export interface AnalysisOptions {
   interpolate?: boolean;
   unknowns?: string;
   test?: "fisher" | "chi2" | "chi2yates";
+  /** Kruskal-Wallis: also run Mood's median test. */
+  medianTest?: boolean;
+  /** Two-group t tests: the difference (B − A) under the null hypothesis (default 0). */
+  nullDiff?: number;
+  /** Linear regression: Y values to read X from (standard curve), and X values to predict Y at. */
+  predictX?: string;
+  /** Linear regression: list leverage, standardized residuals and Cook's distance for each point. */
+  diagnostics?: boolean;
   /** One-sample tests: hypothetical value. */
   hypothetical?: number;
   /** Normality: also test log-transformed values. */
@@ -448,6 +456,35 @@ export interface GraphShape {
 
 export type LegendPosition = "right" | "insideTopRight" | "insideTopLeft" | "insideBottomRight" | "insideBottomLeft" | "top" | "bottom" | "none";
 
+/** Smaller graph parts that can be clicked and styled (see src/graph/parts.ts). */
+export type GraphPartId =
+  | "volcanoNS"
+  | "volcanoGuides"
+  | "pointLabels"
+  | "refLine"
+  | "statLabel"
+  | "baLimits"
+  | "heatCells"
+  | "colorBar"
+  | "stackOutline"
+  | "atRisk";
+
+export interface PartStyle {
+  show?: boolean;
+  /** Line, border or text color. */
+  color?: string;
+  /** Fill color (points, empty heat-map cells). */
+  fill?: string;
+  /** Line width (pt). */
+  width?: number;
+  dash?: LineDash;
+  /** Point size (pt). */
+  size?: number;
+  fontSize?: number;
+  /** How many items to label. */
+  count?: number;
+}
+
 export interface GraphFormat {
   width: number;
   height: number;
@@ -506,6 +543,8 @@ export interface GraphFormat {
   pieLabels?: "percent" | "value" | "label" | "none";
   volcanoP?: number;
   volcanoDiff?: number;
+  /** Styles of graph parts (non-significant points, reference lines, labels, outlines…); unset = default. */
+  parts?: Partial<Record<GraphPartId, PartStyle>>;
   /** Fixed color-scale range for heat maps (e.g. [-1, 1] for correlations). */
   heatRange?: [number, number];
   /** Default look for every data set (from Graph preferences); per-data-set overrides win. */

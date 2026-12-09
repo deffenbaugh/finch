@@ -1,8 +1,8 @@
 import { clean, mean, median, variance, sum } from "./descriptive";
-import { chi2Sf, dunnettPValue, fSf, qdunnett, qtukey, tInv, tTwoTailed, tukeyPValue } from "./distributions";
+import { chi2Sf, dunnettPValue, fInv, fSf, qdunnett, qtukey, tInv, tTwoTailed, tukeyPValue } from "./distributions";
 import { leastSquares, type Matrix } from "./linalg";
 
-export type PostHoc = "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "none";
+export type PostHoc = "tukey" | "dunnett" | "sidak" | "bonferroni" | "fisher" | "scheffe" | "none";
 
 export interface Comparison {
   /** Index of first group ("A vs B" with difference = mean A - mean B). */
@@ -231,6 +231,20 @@ export function multipleComparisons(
       const q = Math.abs(diff) / se;
       const pAdj = tukeyPValue(q, kk, df);
       out.push(mk(a, b, diff, diff - qcrit * se, diff + qcrit * se, q, "q", pAdj, tTwoTailed(diff / (se * Math.SQRT2), df)));
+    }
+    return out;
+  }
+
+  if (method === "scheffe") {
+    // Scheffé: protects every possible contrast among the k means, so it is the most conservative
+    // for pairs. F = t²/(k−1) on (k−1, df); the CI uses √((k−1)·F crit).
+    const kk = opts.kOverride ?? k;
+    const crit = Math.sqrt((kk - 1) * fInv(1 - alpha, kk - 1, df));
+    for (const [a, b] of pairs) {
+      const diff = means[a] - means[b];
+      const se = Math.sqrt(mse * (1 / ns[a] + 1 / ns[b]));
+      const t = diff / se;
+      out.push(mk(a, b, diff, diff - crit * se, diff + crit * se, Math.abs(t), "t", fSf((t * t) / (kk - 1), kk - 1, df), tTwoTailed(t, df)));
     }
     return out;
   }

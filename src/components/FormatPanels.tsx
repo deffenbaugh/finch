@@ -13,6 +13,8 @@ import { uid } from "../lib/ids";
 import { bracketLabel } from "../lib/analyses";
 import { addPValueBrackets, bracketP, relabelBrackets, setKmPercent } from "../lib/actions";
 import type { DatasetPart } from "../graph/GraphView";
+import { PART_INFO, partLabel, partStyle, partsFor } from "../graph/parts";
+import type { GraphPartId, PartStyle } from "../types";
 
 /** Axis number formats, shown in the axis panel, the toolbar and Graph preferences. */
 export const NUMBER_FORMATS: Array<{ value: NumberFormat; label: string }> = [
@@ -158,6 +160,13 @@ export function useGraphEdit(graphId: string) {
     setAnnotation: (id: string, patch: Partial<Annotation>) => apply((d) => void Object.assign(g(d).annotations!.find((a) => a.id === id)!, patch), `an-${id}-${Object.keys(patch).join(",")}`),
     removeAnnotation: (id: string) => apply((d) => void (g(d).annotations = (g(d).annotations ?? []).filter((a) => a.id !== id))),
     setShape: (id: string, patch: Partial<GraphShape>) => apply((d) => void Object.assign(g(d).shapes!.find((x) => x.id === id)!, patch), `shape-${id}-${Object.keys(patch).join(",")}`),
+    setPart: (id: GraphPartId, patch: Partial<PartStyle> | null) =>
+      apply((d) => {
+        const fm = g(d).format;
+        fm.parts ??= {};
+        if (patch === null) delete fm.parts[id];
+        else fm.parts[id] = { ...(fm.parts[id] ?? {}), ...patch };
+      }, `part-${graphId}-${id}-${patch ? Object.keys(patch).join(",") : "reset"}`),
     removeShape: (id: string) => apply((d) => void (g(d).shapes = (g(d).shapes ?? []).filter((x) => x.id !== id))),
     addShape: (kind: ShapeKind, x1: number, y1: number, x2: number, y2: number, style?: Partial<GraphShape>): string => {
       const id = uid("sh");
@@ -280,11 +289,17 @@ export function DatasetPanel({ graph, table, ds, part, onDsChange }: { graph: Gr
             <input type="range" min={0} max={1} step={0.05} value={s.barOpacity} onChange={(e) => set({ barOpacity: Number(e.target.value) })} className="w-[100px]" />
             <span className="w-8 text-right tabular-nums">{Math.round(s.barOpacity * 100)}%</span>
           </Row>
-          <Row label="Border">
-            <ColorButton value={s.barBorderColor} onChange={(c) => set({ barBorderColor: c })} />
-            <NumberInput value={s.barBorderWidth} onChange={(v) => set({ barBorderWidth: Math.max(0, Math.min(8, v)) })} step={0.25} width={56} />
-            <span className="text-[10px] text-[#8a97a6]">pt</span>
-          </Row>
+          {kind === "stacked" || kind === "stacked100" ? (
+            <Sec title="Bar outlines (all bars)" defaultOpen>
+              <PartPanel graph={graph} id="stackOutline" compact />
+            </Sec>
+          ) : (
+            <Row label="Border">
+              <ColorButton value={s.barBorderColor} onChange={(c) => set({ barBorderColor: c })} />
+              <NumberInput value={s.barBorderWidth} onChange={(v) => set({ barBorderWidth: Math.max(0, Math.min(8, v)) })} step={0.25} width={56} />
+              <span className="text-[10px] text-[#8a97a6]">pt</span>
+            </Row>
+          )}
           <Row label="Width (all bars)">
             <input type="range" min={0.2} max={1} step={0.05} value={f.barWidth} onChange={(e) => ed.setF({ barWidth: Number(e.target.value) })} className="w-[100px]" />
           </Row>
@@ -1094,5 +1109,78 @@ export function ShapePanel({ graph, id }: { graph: GraphSpec; id: string }) {
         </button>
       </div>
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ graph parts
+
+/** Settings for one graph part (non-significant points, reference line, labels, outlines…). */
+export function PartPanel({ graph, id, compact = false }: { graph: GraphSpec; id: GraphPartId; compact?: boolean }) {
+  const ed = useGraphEdit(graph.id);
+  const info = PART_INFO[id];
+  const p = partStyle(graph.format, id);
+  const set = (patch: Partial<PartStyle>) => ed.setPart(id, patch);
+  const has = (k: keyof PartStyle) => info.fields.includes(k);
+  const isText = has("fontSize") && !has("width");
+  return (
+    <div className={compact ? "" : "px-3 py-2"}>
+      {has("show") && <Toggle label="Show" checked={p.show} onChange={(v) => set({ show: v })} />}
+      {has("fill") && (
+        <Row label={id === "heatCells" ? "Empty cells" : "Fill"}>
+          <ColorButton value={p.fill ?? "#cccccc"} onChange={(c) => set({ fill: c })} />
+        </Row>
+      )}
+      {has("color") && (
+        <Row label={has("fill") && id !== "heatCells" ? "Border" : isText ? "Text color" : "Color"}>
+          <ColorButton value={p.color ?? "#000000"} onChange={(c) => set({ color: c })} />
+        </Row>
+      )}
+      {has("size") && (
+        <Row label="Size (pt)">
+          <NumberInput value={p.size ?? 0} onChange={(v) => set({ size: Math.max(0.5, Math.min(40, v)) })} step={0.5} width={60} />
+        </Row>
+      )}
+      {has("width") && (
+        <Row label="Thickness (pt)">
+          <NumberInput value={p.width ?? 0} onChange={(v) => set({ width: Math.max(0, Math.min(10, v)) })} step={0.25} width={60} />
+        </Row>
+      )}
+      {has("dash") && (
+        <Row label="Style">
+          <DashSelect value={p.dash ?? "solid"} onChange={(v) => set({ dash: v })} />
+        </Row>
+      )}
+      {has("fontSize") && (
+        <Row label="Font size (pt)">
+          <NumberInput value={p.fontSize ?? 0} onChange={(v) => set({ fontSize: Math.max(4, Math.min(48, v)) })} step={0.5} width={60} />
+        </Row>
+      )}
+      {has("count") && (
+        <Row label="How many">
+          <NumberInput value={p.count ?? 15} onChange={(v) => set({ count: Math.max(0, Math.min(500, Math.round(v))) })} step={1} width={60} />
+        </Row>
+      )}
+      {info.hint && <div className="mt-1 text-[10px] text-[#8a97a6]">{info.hint}</div>}
+      {graph.format.parts?.[id] && (
+        <button className="btn mt-2 w-full" onClick={() => ed.setPart(id, null)}>
+          Reset to default
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Every styleable part of this graph, for the "Format graph" dialog. */
+export function PartsSection({ graph }: { graph: GraphSpec }) {
+  const ids = partsFor(graph.kind, { atRisk: !!graph.format.kmAtRisk });
+  if (!ids.length) return null;
+  return (
+    <>
+      {ids.map((id) => (
+        <Sec key={id} title={partLabel(id, graph.kind)} defaultOpen={false}>
+          <PartPanel graph={graph} id={id} compact />
+        </Sec>
+      ))}
+    </>
   );
 }

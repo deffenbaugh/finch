@@ -57,7 +57,7 @@ export function axisDefaults(title: string): AxisFormat {
     minorTickLength: 3,
     reverse: false,
     titleFontSize: null,
-    titleBold: true,
+    titleBold: false,
     titleItalic: false,
     titleColor: "#000000",
     showLabels: true,

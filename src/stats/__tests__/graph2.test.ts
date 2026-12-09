@@ -40,16 +40,16 @@ describe("numbers drawn by the new graph kinds", () => {
     expect(e.df).toBeCloseTo(8.0723255619, 6);
     expect(estimationStats([1], [2, 3])).toBeNull();
   });
-  it("Bland-Altman bias and 95% limits of agreement", () => {
-    // R: A <- c(10.2,11.5,9.8,12.1,10.9,11.7,10.4); B <- c(10.8,11.1,10.5,12.9,11.6,11.9,10.1); d <- B - A
-    //    mean(d) 0.3285714286, sd(d) 0.5023753103, limits -0.6560841796 1.3132270367
+  it("Bland-Altman bias and 95% limits of agreement (A − B, as in the analysis)", () => {
+    // R: A <- c(10.2,11.5,9.8,12.1,10.9,11.7,10.4); B <- c(10.8,11.1,10.5,12.9,11.6,11.9,10.1); d <- A - B
+    //    mean(d) -0.3285714286, sd(d) 0.5023753103, limits -1.3132270367 0.6560841796
     const r = blandAltman([10.2, 11.5, 9.8, 12.1, 10.9, 11.7, 10.4, 5], [10.8, 11.1, 10.5, 12.9, 11.6, 11.9, 10.1, null])!;
     expect(r.points.length).toBe(7);
-    expect(r.bias).toBeCloseTo(0.3285714286, 9);
+    expect(r.bias).toBeCloseTo(-0.3285714286, 9);
     expect(r.sd).toBeCloseTo(0.5023753103, 9);
-    expect(r.lower).toBeCloseTo(-0.6560841796, 9);
-    expect(r.upper).toBeCloseTo(1.3132270367, 9);
-    expect(r.points[0]).toEqual({ mean: 10.5, diff: expect.closeTo(0.6, 10), row: 0 });
+    expect(r.lower).toBeCloseTo(-1.3132270367, 9);
+    expect(r.upper).toBeCloseTo(0.6560841796, 9);
+    expect(r.points[0]).toEqual({ mean: 10.5, diff: expect.closeTo(-0.6, 10), row: 0 });
   });
   it("empirical cumulative distribution", () => {
     // R: e <- ecdf(c(3,1,2,2,5)); knots(e) 1 2 3 5; e(knots(e)) 0.2 0.6 0.8 1
@@ -116,9 +116,9 @@ describe("new graph kinds", () => {
     ]);
     const svg = render(graphOf(t, "blandAltman"), t);
     clean(svg);
-    expect(svg).toContain("Bias: 0.329");
-    expect(svg).toContain("+1.96 SD: 1.31");
-    expect(svg).toContain("-1.96 SD: -0.656");
+    expect(svg).toContain("Bias: -0.329");
+    expect(svg).toContain("+1.96 SD: 0.656");
+    expect(svg).toContain("-1.96 SD: -1.31");
     expect(render(graphOf(columnTable([[1, 2]]), "blandAltman"), columnTable([[1, 2]]))).toContain("Enter paired values");
   });
   it("cumulative distribution is a step line ending at 100%", () => {

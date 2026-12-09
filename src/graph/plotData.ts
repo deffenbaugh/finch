@@ -55,8 +55,9 @@ export interface BlandAltman {
 }
 
 /**
- * Bland-Altman agreement between two paired columns (rows with both values).
- * R: d <- b - a; c(mean(d), mean(d) - 1.96*sd(d), mean(d) + 1.96*sd(d))
+ * Bland-Altman agreement between two paired columns (rows with both values), as A − B,
+ * the same direction as the Bland-Altman analysis.
+ * R: d <- a - b; c(mean(d), mean(d) - 1.96*sd(d), mean(d) + 1.96*sd(d))
  */
 export function blandAltman(a: Array<number | null>, b: Array<number | null>): BlandAltman | null {
   const points: BlandAltman["points"] = [];
@@ -64,7 +65,7 @@ export function blandAltman(a: Array<number | null>, b: Array<number | null>): B
   for (let r = 0; r < n; r++) {
     const x = a[r];
     const y = b[r];
-    if (finite(x) && finite(y)) points.push({ mean: (x + y) / 2, diff: y - x, row: r });
+    if (finite(x) && finite(y)) points.push({ mean: (x + y) / 2, diff: x - y, row: r });
   }
   if (points.length < 2) return null;
   const d = points.map((p) => p.diff);

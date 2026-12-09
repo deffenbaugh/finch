@@ -340,14 +340,14 @@ export function pairedTTestSummary(
   meanDiff: number,
   sdDiff: number,
   n: number,
-  opts: { tails?: Tails; confidence?: number } = {},
+  opts: { tails?: Tails; confidence?: number; nullDiff?: number } = {},
 ): PairedSummaryTTestResult {
   const tails = opts.tails ?? "two";
   const conf = opts.confidence ?? 0.95;
   const df = n - 1;
   const se = sdDiff / Math.sqrt(n);
   const constant = !(se > 10 * Number.EPSILON * Math.abs(meanDiff));
-  const t = constant ? NaN : meanDiff / se;
+  const t = constant ? NaN : (meanDiff - (opts.nullDiff ?? 0)) / se;
   const p = tails === "two" ? tTwoTailed(t, df) : tails === "greater" ? tSf(t, df) : tSf(-t, df);
   const crit = tInv(1 - (1 - conf) / 2, df);
   return {
@@ -361,7 +361,7 @@ export function pairedTTestSummary(
     seDifference: se,
     ciLower: constant ? NaN : meanDiff - crit * se,
     ciUpper: constant ? NaN : meanDiff + crit * se,
-    r2: (t * t) / (t * t + df),
+    r2: (meanDiff / se) ** 2 / ((meanDiff / se) ** 2 + df),
     ...(constant ? { warning: CONSTANT_DATA_WARNING } : {}),
   };
 }
