@@ -344,7 +344,7 @@ describe("Bland-Altman graph and analysis", () => {
 });
 describe("tutorial data sets", () => {
   it("every tutorial builds, and its analyses run without errors", () => {
-    expect(TUTORIALS.length).toBe(20);
+    expect(TUTORIALS.length).toBe(21);
     for (const s of TUTORIALS) {
       const p = buildTutorial(s.id);
       expect(p.tables.length, s.id).toBeGreaterThan(0);

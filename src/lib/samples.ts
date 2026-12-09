@@ -1,5 +1,5 @@
 import type { AnalysisSpec, Project } from "../types";
-import { newGraph, newInfo, newTable } from "./factory";
+import { newGraph, newInfo, newLayout, newTable } from "./factory";
 import { uid } from "./ids";
 import { emptyProject } from "../store/project";
 
@@ -43,7 +43,8 @@ export type SampleId =
   | "skewed"
   | "counts"
   | "methods"
-  | "halfLife";
+  | "halfLife"
+  | "figure";
 
 export const SAMPLES: Array<{ id: SampleId; title: string; description: string }> = [
   { id: "doseResponse", title: "Dose-response: IC50 curve", description: "log[inhibitor] vs. % response, triplicates, fit with a 4-parameter logistic model." },
@@ -66,6 +67,7 @@ export const SAMPLES: Array<{ id: SampleId; title: string; description: string }
   { id: "counts", title: "Counts: chi-square and Fisher's test", description: "Responders and non-responders by treatment in a 2×2 table: Fisher's exact test, relative risk and odds ratio." },
   { id: "methods", title: "Method comparison: Bland–Altman", description: "The same samples measured by two assays: bias and 95% limits of agreement." },
   { id: "halfLife", title: "Drug clearance: half-life", description: "Plasma concentration after a single dose, fit with a single exponential decay to get the half-life." },
+  { id: "figure", title: "Figure: six panels on one page", description: "Graphs from six experiments placed on one layout page, labeled A to F, ready to export as a single figure." },
 ];
 
 function analysis(tableId: string, type: AnalysisSpec["type"], name: string, options: AnalysisSpec["options"]): AnalysisSpec {
@@ -571,6 +573,26 @@ export function buildSample(id: SampleId): Project {
       p.graphs.push(g);
       info.title = "Single-dose pharmacokinetics";
       info.protocol = "Four animals sampled at each time. The half-life is reported with the fitted parameters.";
+      break;
+    }
+    case "figure": {
+      // Six graphs from other tutorials, with their tables and analyses, on one page.
+      p.name = "Figure 1";
+      const parts: Array<[SampleId, number]> = [["doseResponse", 0], ["twoWay", 0], ["groups", 0], ["survival", 0], ["gtt", 0], ["nested", 0]];
+      const graphIds: string[] = [];
+      for (const [sid, gi] of parts) {
+        const q = buildSample(sid);
+        p.tables.push(...q.tables);
+        p.analyses.push(...q.analyses);
+        p.graphs.push(q.graphs[gi]);
+        graphIds.push(q.graphs[gi].id);
+      }
+      const l = newLayout("Figure 1");
+      const w = 246, h = 196;
+      graphIds.forEach((gid, i) => l.panels.push({ id: uid("pn"), graphId: gid, x: 48 + (i % 2) * (w + 24), y: 48 + Math.floor(i / 2) * (h + 30), w, h }));
+      p.layouts.push(l);
+      info.title = "Figure 1";
+      info.protocol = "Each panel comes from its own data table; editing a table updates its panel. Drag panels to rearrange them, or use Auto-arrange in grid.";
       break;
     }
   }

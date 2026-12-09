@@ -8,7 +8,7 @@ Built with Tauri v2, React 18, TypeScript, Tailwind, Zustand, and a custom D3 + 
 
 ## Using the app
 
-* **Welcome screen**: create an XY, Column, Grouped, Contingency, Survival, Nested or Multiple-variables table, start from a template, or open one of the 20 tutorial data sets.
+* **Welcome screen**: create an XY, Column, Grouped, Contingency, Survival, Nested or Multiple-variables table, start from a template, or open one of the 21 tutorial data sets.
 * **Navigator** (left): Data, Notes, Results, Graphs, Layouts. Double-click to rename; hover for the delete button.
 * **Data grid**: type to enter values; Enter/Tab to move; ⌘C/⌘V copy and paste with Excel or Numbers; right-click → *Exclude value* (shown struck through in blue italics, ignored by analyses and graphs).
 * **Analyze** (toolbar): t tests, Mann-Whitney, Wilcoxon, one-way / RM ANOVA (Tukey, Dunnett, Šídák, Bonferroni, Fisher), Kruskal-Wallis + Dunn, Friedman, two-way ANOVA (also repeated measures, including time courses on XY tables), mixed-effects models (random intercepts and slopes; logistic and Poisson), correlation, linear and nonlinear regression, Fisher / chi-square, Kaplan-Meier + log-rank, Cox regression and more.

@@ -11,8 +11,10 @@ describe("tutorial data sets", () => {
   for (const s of SAMPLES) {
     it(`${s.id}: every analysis runs without error and produces results`, () => {
       const p = buildSample(s.id);
-      expect(p.tables.length).toBe(1);
+      // the figure tutorial gathers six tables onto one layout; every other tutorial has one table
+      expect(p.tables.length).toBe(s.id === "figure" ? 6 : 1);
       expect(p.graphs.length).toBeGreaterThan(0);
+      for (const l of p.layouts) for (const pn of l.panels) expect(p.graphs.some((g) => g.id === pn.graphId)).toBe(true);
       for (const a of p.analyses) {
         const r = runAnalysis(a, p.tables.find((t) => t.id === a.tableId));
         expect(r.error).toBeUndefined();
@@ -20,6 +22,12 @@ describe("tutorial data sets", () => {
       }
     });
   }
+  it("the figure tutorial puts six graphs, each from its own table, on one layout", () => {
+    const p = buildSample("figure");
+    expect(p.layouts.length).toBe(1);
+    expect(p.layouts[0].panels.length).toBe(6);
+    expect(new Set(p.graphs.map((g) => g.tableId)).size).toBe(6);
+  });
   it("every analysis type runs with default options on every sample it applies to", () => {
     let ran = 0;
     for (const s of SAMPLES) {
