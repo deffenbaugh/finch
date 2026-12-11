@@ -5,14 +5,15 @@ import { correlationMatrix } from "../stats/multivar";
 import type { ResultSheet } from "../lib/analyses";
 import { darken, hexToRgb, lighten, paletteColor, rgbToHex } from "../lib/palettes";
 import { rocCurve } from "../stats/coxroc";
-import { multipleTTestRows } from "../lib/analyses";
+import { liveBracketLabel, multipleTTestRows } from "../lib/analyses";
 import { clean, mean as meanOf } from "../stats/descriptive";
 import { histogram, qqPoints } from "../stats/extras";
 import { summarize, summaryFromValues, usedRows, xyPoints, survivalSubjects, contingencyMatrix, columnValues, isSummaryMode, nestedSubjects, type Summary } from "../lib/tableData";
 import { kaplanMeier } from "../stats/survival";
 import type { SurvivalSubject } from "../stats/survival";
 import { sd as sdOf, sortedCopy, percentile } from "../stats/descriptive";
-import { hasCategoryAxis, letter } from "../lib/factory";
+import { hasCategoryAxis, HORIZONTAL_KINDS, letter } from "../lib/factory";
+import { graphTable } from "../lib/graphVars";
 import { autoAxisTitleSize, autoGraphTitleSize, axisDefaults, dashArray, DEFAULT_BRACKET_STYLE, resolveStyle, type ResolvedStyle } from "../lib/styles";
 import { RichText, measureRich, plainLength } from "./RichText";
 import { buildAxis, formatTick, isLogScale, valueLabel, type AxisMap } from "./scales";
@@ -83,7 +84,20 @@ interface SymProps {
   sw: number;
 }
 
-function Sym({ shape, x, y, size, fill, stroke, sw }: SymProps) {
+/** Set inside the rotated data of a horizontal graph: symbols turn back so triangles still point up. */
+const SymTurn = React.createContext(0);
+
+function Sym(props: SymProps) {
+  const turn = React.useContext(SymTurn);
+  if (!turn || props.shape === "circle" || props.shape === "none") return <SymShape {...props} />;
+  return (
+    <g transform={`rotate(${turn} ${props.x} ${props.y})`}>
+      <SymShape {...props} />
+    </g>
+  );
+}
+
+function SymShape({ shape, x, y, size, fill, stroke, sw }: SymProps) {
   const r = size / 2;
   const common = { fill, stroke, strokeWidth: sw };
   switch (shape) {
@@ -328,7 +342,8 @@ interface BuildContext {
 
 export function GraphView(props: GraphViewProps) {
   const isCorr = props.graph.kind === "corrmatrix";
-  const t = React.useMemo(() => (isCorr ? corrTable(props.table) : props.table), [isCorr, props.table]);
+  const { vars, kind } = props.graph;
+  const t = React.useMemo(() => (isCorr ? corrTable(props.table) : graphTable({ vars, kind }, props.table)), [isCorr, props.table, vars, kind]);
   const svgRef = React.useRef<SVGSVGElement | null>(null);
   const [drawPreview, setDrawPreview] = React.useState<DrawPreview | null>(null);
   return buildGraph(props, { t, svgRef, drawPreview, setDrawPreview }).node;
@@ -340,7 +355,7 @@ const GRAPH_SUMMARY = { allowMissingN: true };
 export function graphOuterSize(graph: GraphSpec, table?: DataTable, results: ResultSheet[] = []): { w: number; h: number } {
   const f = graph.format;
   if (!table) return { w: f.width + f.fontSize * 6 + 40, h: f.height + f.fontSize * 5 + 30 };
-  const t = graph.kind === "corrmatrix" ? corrTable(table) : table;
+  const t = graph.kind === "corrmatrix" ? corrTable(table) : graphTable(graph, table);
   const r = buildGraph({ graph, table, results }, { t, svgRef: { current: null }, drawPreview: null, setDrawPreview: () => {} });
   return { w: r.W, h: r.H };
 }
@@ -489,7 +504,8 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         });
         extendY(0, up * k, down * k);
       }
-      [...t.datasets.keys()].reverse().forEach((ds) => legend.push({ ds, label: dsLabel(ds), kind: "bar" }));
+      // listed in the order the segments are stacked: top to bottom, or left to right when drawn sideways
+      (f.horizontal ? [...t.datasets.keys()] : [...t.datasets.keys()].reverse()).forEach((ds) => legend.push({ ds, label: dsLabel(ds), kind: "bar" }));
     } else if (isHeat) {
       outerCount = t.datasets.length;
       t.datasets.forEach((d, ds) => outerLabels.push(st(ds).legendLabel ?? (d.title || letter(ds))));
@@ -804,13 +820,23 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   }
 
   // ------------------------------------------------ scales and margins
-  const bracketList = isCategory && !stacked && !isHeat ? graph.brackets : [];
+  // labels follow the current results; a bracket whose P value is gone (data changed, analysis deleted) is not drawn
+  const bracketList = isCategory && !stacked && !isHeat ? graph.brackets.flatMap((b) => {
+    const label = liveBracketLabel(b, results, f.pLabelStyle, graph.pSourceId);
+    return label === null ? [] : [label === b.label ? b : { ...b, label }];
+  }) : [];
   const bsBase: BracketStyle = { ...DEFAULT_BRACKET_STYLE, ...(f.bracketStyle ?? {}) };
   const bstyle = (id: string): BracketStyle => ({ ...bsBase, ...(graph.brackets.find((b) => b.id === id)?.style ?? {}) });
   const yF = isPie ? { ...f.yAxis, show: false, title: "", refLines: [] } : f.yAxis;
   const xF = isPie ? { ...f.xAxis, show: false, title: "", refLines: [] } : f.xAxis;
-  const plotW = f.width;
-  const plotH = f.height;
+  // A horizontal graph is laid out as the usual upright one (categories along plotW, values up plotH), whose
+  // bars, points and brackets are then turned a quarter turn; its axes are drawn level, around the final plot.
+  const horiz = !!f.horizontal && HORIZONTAL_KINDS.has(kind);
+  const plotW = horiz ? f.height : f.width;
+  const plotH = horiz ? f.width : f.height;
+  /** The plot area as drawn (width and height on the page). */
+  const outW = f.width;
+  const outH = f.height;
   const includeZero = kind === "bar" || kind === "contingencyBar" || stacked || kind === "histogram" || kind === "volcano" || kind === "ecdf";
   const levels = Math.min(bracketList.length, 6);
   const headroom = bracketList.length ? Math.min(0.9, (bsBase.gap + levels * bsBase.spacing + fs * 0.4) / plotH) : 0;
@@ -878,10 +904,16 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   // an estimation plot keeps room on the right for the floating difference axis
   const catW = isEstimation ? plotW * 0.62 : plotW;
   const catBand = catW / Math.max(1, outerCount);
-  const autoTilt = isCategory && !(xF.labelAngle > 0) && xF.showLabels && xLabelTexts.some((l) => textW(l, xLabelFs, xF.labelBold) > catBand * 0.92);
-  const angle = autoTilt ? 45 : Math.max(0, Math.min(90, xF.labelAngle || 0));
+  const autoTilt = isCategory && !xF.labelAngle && xF.showLabels && xLabelTexts.some((l) => textW(l, xLabelFs, xF.labelBold) > catBand * 0.92);
+  // negative angles tilt the labels the other way (reading down to the right)
+  const signedAngle = autoTilt ? 45 : Math.max(-90, Math.min(90, xF.labelAngle || 0));
+  const angle = Math.abs(signedAngle);
   const rad = (angle * Math.PI) / 180;
   const xLabelExtent = xShow && xF.showLabels ? (angle === 0 ? xLabelFs * 1.05 : maxXLabel * Math.sin(rad) + xLabelFs * Math.cos(rad) * 0.9 + 2) : 0;
+  // extra space the user asked for between the axis and its labels, and between the labels and the axis title
+  const gapOf = (a: AxisFormat, k: "labelGap" | "titleGap") => Math.max(-20, Math.min(200, Number(a[k]) || 0));
+  const xLabelGap = xF.showLabels ? gapOf(xF, "labelGap") : 0;
+  const yLabelGap = yF.showLabels ? gapOf(yF, "labelGap") : 0;
 
   // KM number-at-risk table
   const atRisk = kind === "km" && f.kmAtRisk && kmSeries.length > 0 && !!xA;
@@ -894,8 +926,8 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   let titleH = f.title ? titleFs * 1.6 : 0;
   const yTitleSpace = yF.title ? yTitleFs * 1.35 : 0;
   const xTitleSpace = xF.title ? xTitleFs * 1.5 : 0;
-  const leftAxis = (yShow ? off + yOut + (yF.showLabels ? 4 + maxYLabel : 0) : 0) + yTitleSpace + 8;
-  const bottomAxis = (xShow ? off + xOut + (xF.showLabels ? 4 + xLabelExtent : 0) : 0) + xTitleSpace + 6;
+  const leftAxis = (yShow ? off + yOut + (yF.showLabels ? 4 + yLabelGap + maxYLabel : 0) : 0) + (yF.title ? gapOf(yF, "titleGap") : 0) + yTitleSpace + 8;
+  const bottomAxis = (xShow ? off + xOut + (xF.showLabels ? 4 + xLabelGap + xLabelExtent : 0) : 0) + (xF.title ? gapOf(xF, "titleGap") : 0) + xTitleSpace + 6;
 
   // Legend geometry. A tall legend beside the graph wraps into several columns.
   const legendPos = f.showLegend ? f.legendPosition : "none";
@@ -907,7 +939,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const horizontalLegend = legendPos === "top" || legendPos === "bottom";
   const legendPad = f.legendFrame ? 5 : 0;
   const legendRowH = lfs * 1.45;
-  const legendRows = horizontalLegend ? 1 : legendPos === "right" ? Math.max(1, Math.min(legend.length, Math.floor((Math.max(plotH, 40) + bottomAxis - 2 * legendPad) / legendRowH))) : legend.length;
+  const legendRows = horizontalLegend ? 1 : legendPos === "right" ? Math.max(1, Math.min(legend.length, Math.floor((Math.max(horiz ? outH : plotH, 40) + (horiz ? 0 : bottomAxis) - 2 * legendPad) / legendRowH))) : legend.length;
   const legendCols = horizontalLegend ? 1 : Math.ceil(legend.length / Math.max(1, legendRows));
   const legendColW = Array.from({ length: legendCols }, (_, c) => Math.max(0, ...legendItemW.slice(c * legendRows, (c + 1) * legendRows)));
   const legendColX = legendColW.map((_, c) => legendPad + legendColW.slice(0, c).reduce((a, w) => a + w + lfs, 0));
@@ -953,8 +985,12 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     top: 10 + titleH + noteH + (showLegend && legendPos === "top" ? legendH + 6 : 0),
     bottom: bottomAxis + atRiskH + (showLegend && legendPos === "bottom" ? legendH + 6 : 0),
   };
-  // Leave room for the tail of rotated category labels on the left
-  if (angle > 0 && xLabelTexts.length) {
+  // Leave room for the tail of rotated labels on the left (or, tilted the other way, on the right)
+  if (signedAngle < 0 && xLabelTexts.length) {
+    const lastX = isCategory ? plotW - plotW / Math.max(1, outerCount) / 2 : xPx(xTickVals[xTickVals.length - 1] ?? 0);
+    const need = textW(xLabelTexts[xLabelTexts.length - 1], xLabelFs, xF.labelBold) * Math.cos(rad) - (plotW - lastX) + 6;
+    if (need > m.right) m.right = need;
+  } else if (angle > 0 && xLabelTexts.length) {
     const firstX = isCategory ? plotW / Math.max(1, outerCount) / 2 : xPx(xTickVals[0] ?? 0);
     const need = textW(xLabelTexts[0], xLabelFs, xF.labelBold) * Math.cos(rad) - firstX + 6;
     if (need > m.left) m.left = need;
@@ -1068,7 +1104,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   // Bracket geometry with automatic stacking
   const bracketGeom: Array<{ id: string; x1: number; x2: number; y: number; label: string; style: BracketStyle }> = [];
   {
-    const placed: Array<{ x1: number; x2: number; y: number }> = [];
+    const placed: Array<{ x1: number; x2: number; y: number; w: number }> = [];
     const pairs = bracketList.filter((b) => groupByKey.has(b.keyA) && groupByKey.has(b.keyB));
     const span = (b: (typeof pairs)[number]) => Math.abs(groupByKey.get(b.keyA)!.x - groupByKey.get(b.keyB)!.x);
     pairs.sort((p, q) => span(p) - span(q));
@@ -1079,13 +1115,21 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       const x1 = Math.min(ga.x, gb.x);
       const x2 = Math.max(ga.x, gb.x);
       let y = Math.min(...groups.filter((g) => g.x >= x1 - 1 && g.x <= x2 + 1).map((g) => topPx.get(g.key) ?? plotH)) - s.gap;
-      for (const p of placed) if (!(x2 < p.x1 - 2 || x1 > p.x2 + 2) && y > p.y - s.spacing) y = p.y - s.spacing;
-      placed.push({ x1, x2, y });
+      // sideways graphs show the labels upright beside the lines: the next bracket out clears the label's width
+      const gapAfter = (p: { w: number }) => (horiz ? Math.max(s.spacing, p.w + 8) : s.spacing);
+      for (const p of placed) if (!(x2 < p.x1 - 2 || x1 > p.x2 + 2) && y > p.y - gapAfter(p)) y = p.y - gapAfter(p);
+      placed.push({ x1, x2, y, w: horiz ? textW(b.label, s.fontSize ?? (/^\*+$|^ns$/.test(b.label) ? fs * 1.05 : fs * 0.85), s.bold) + 4 : 0 });
       bracketGeom.push({ id: b.id, x1, x2, y: y + b.dy, label: b.label, style: s });
     }
   }
   // grow the canvas so brackets (and their labels) above the plot are not cut off in exports
   const bracketRise = Math.max(0, -Math.min(0, ...bracketGeom.map((b) => b.y - (b.style.fontSize ?? fs) * 1.4)));
+  // horizontal graphs: categories down the left (the X axis), values along the bottom (the Y axis)
+  const hCatLabelW = horiz && xShow && xF.showLabels ? Math.max(0, ...outerLabels.map((l) => textW(l, xLabelFs, xF.labelBold))) : 0;
+  const hCatAxisW = horiz ? (xShow ? off + xOut + (xF.showLabels ? 4 + xLabelGap + hCatLabelW : 0) : 0) + (xF.title ? gapOf(xF, "titleGap") + xTitleFs * 1.35 : 0) + 8 : 0;
+  const hValAxisH = horiz ? (yShow ? off + yOut + (yF.showLabels ? 4 + yLabelGap + yLabelFs * 1.05 : 0) : 0) + (yF.title ? gapOf(yF, "titleGap") + yTitleFs * 1.5 : 0) + 6 : 0;
+  // upright labels to the right of the bracket lines
+  const hBracketRoom = horiz && bracketGeom.length ? Math.max(0, ...bracketGeom.map((b) => -b.y + 4 + textW(b.label, b.style.fontSize ?? (/^\*+$|^ns$/.test(b.label) ? fs * 1.05 : fs * 0.85), b.style.bold))) + 6 : 0;
   {
     const room = m.top - 10 - titleH - noteH - (showLegend && legendPos === "top" ? legendH + 6 : 0);
     const extra = Math.max(0, bracketRise - room);
@@ -1101,9 +1145,18 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         H += need;
       }
     }
+    if (horiz) {
+      m.left = hCatAxisW;
+      m.right = Math.max(14, hBracketRoom + 8) + (showLegend && legendPos === "right" ? legendGap + legendW + 8 : 0);
+      m.top = 10 + titleH + noteH + (showLegend && legendPos === "top" ? legendH + 6 : 0);
+      m.bottom = hValAxisH + (showLegend && legendPos === "bottom" ? legendH + 6 : 0);
+      W = m.left + outW + m.right;
+      H = Math.max(m.top + outH + m.bottom, showLegend && legendPos === "right" ? m.top + Math.max(0, f.legendDy) + legendH + 4 : 0);
+      m.bottom = H - m.top - outH;
+    }
     // a horizontal legend wider than the plot extends past it on both sides
-    if (showLegend && horizontalLegend && legendW > plotW) {
-      const side = (legendW - plotW) / 2 + 4;
+    if (showLegend && horizontalLegend && legendW > (horiz ? outW : plotW)) {
+      const side = (legendW - (horiz ? outW : plotW)) / 2 + 4;
       const addL = Math.max(0, side - m.left);
       const addR = Math.max(0, side - m.right);
       m.left += addL;
@@ -2031,7 +2084,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     }
     if (yF.showLabels)
       yTickVals.forEach((v, i) =>
-        yAxisNodes.push(<RichText key={`yl${i}`} text={yLabels[i]} x={yAxisX - o - 4} y={yPx(v)} fontSize={yLabelFs} fontFamily={ff} anchor="end" baseline="middle" weight={yF.labelBold ? "bold" : "normal"} fill={yF.labelColor} />),
+        yAxisNodes.push(<RichText key={`yl${i}`} text={yLabels[i]} x={yAxisX - o - 4 - yLabelGap} y={yPx(v)} fontSize={yLabelFs} fontFamily={ff} anchor="end" baseline="middle" weight={yF.labelBold ? "bold" : "normal"} fill={yF.labelColor} />),
       );
   }
   if (f.frame === "box" && !y2A) {
@@ -2071,7 +2124,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
   const xAxisNodes: React.ReactNode[] = [];
   const xSw = xF.thickness ?? aw;
   const [xo, xin] = tickExtent(xF, xF.tickLength);
-  const xLabelY = xAxisY + xo + 4;
+  const xLabelY = xAxisY + xo + 4 + xLabelGap;
   if (xShow) {
     const [mo, mi] = tickExtent(xF, xF.minorTickLength);
     if (interactive) xAxisNodes.push(<rect key="hit" x={-4} y={xAxisY - 4} width={plotW + 8} height={xo + 8 + xLabelExtent} fill="transparent" />);
@@ -2087,6 +2140,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     const xLabelNode = (text: string, x: number, k: string) => {
       const common = { fontSize: xLabelFs, fontFamily: ff, weight: (xF.labelBold ? "bold" : "normal") as "bold" | "normal", fill: xF.labelColor };
       if (angle === 0) return <RichText key={k} text={text} x={x} y={xLabelY} anchor="middle" baseline="hanging" {...common} />;
+      if (signedAngle < 0) return <RichText key={k} text={text} x={x - (angle >= 80 ? xLabelFs * 0.35 : 0)} y={xLabelY + xLabelFs * 0.25} anchor="start" rotate={angle} {...common} />;
       return <RichText key={k} text={text} x={x + (angle >= 80 ? xLabelFs * 0.35 : 0)} y={xLabelY + xLabelFs * 0.25} anchor="end" rotate={-angle} {...common} />;
     };
     if (isCategory) {
@@ -2124,6 +2178,60 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       <RichText text={xF.title} x={plotW / 2} y={xTitleY} fontSize={xTitleFs} fontFamily={ff} weight={xF.titleBold ? "bold" : "normal"} italic={xF.titleItalic} fill={xF.titleColor} />
     </g>
   ) : null;
+
+  // ---------------- horizontal graphs: level axes around the turned plot
+  // Values run along the bottom (formatted as the Y axis), categories down the left (the X axis).
+  const hValueNodes: React.ReactNode[] = [];
+  const hCatNodes: React.ReactNode[] = [];
+  let hTitles: React.ReactNode[] = [];
+  if (horiz) {
+    const vx = (v: number) => plotH - yPx(v);
+    const baseY = outH + off;
+    if (yShow) {
+      const [o, inw] = tickExtent(yF, yF.tickLength);
+      const [mo, mi] = tickExtent(yF, yF.minorTickLength);
+      if (interactive) hValueNodes.push(<rect key="hit" x={-4} y={baseY - 4} width={outW + 8} height={o + 8 + yLabelFs * 1.2 + yLabelGap} fill="transparent" />);
+      if (drawLines) {
+        hValueNodes.push(<line key="va" x1={0} x2={outW} y1={baseY} y2={baseY} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+        yTickVals.forEach((v, i) => (o || inw) && hValueNodes.push(<line key={`vt${i}`} x1={vx(v)} x2={vx(v)} y1={baseY - inw} y2={baseY + o} stroke={yF.color} strokeWidth={ySw} />));
+        yA.minor.forEach((v, i) => {
+          const x = vx(v);
+          if (x < 0 || x > outW || !(mo || mi)) return;
+          hValueNodes.push(<line key={`vtm${i}`} x1={x} x2={x} y1={baseY - mi} y2={baseY + mo} stroke={yF.color} strokeWidth={ySw * 0.8} />);
+        });
+      }
+      if (yF.showLabels)
+        yTickVals.forEach((v, i) =>
+          hValueNodes.push(<RichText key={`vl${i}`} text={yLabels[i]} x={vx(v)} y={baseY + o + 4 + yLabelGap} fontSize={yLabelFs} fontFamily={ff} anchor="middle" baseline="hanging" weight={yF.labelBold ? "bold" : "normal"} fill={yF.labelColor} />),
+        );
+    }
+    const catX = -off;
+    if (xShow) {
+      if (interactive) hCatNodes.push(<rect key="hit" x={catX - xo - 4 - xLabelGap - hCatLabelW} y={-4} width={xo + 8 + xLabelGap + hCatLabelW} height={outH + 8} fill="transparent" />);
+      if (drawLines) hCatNodes.push(<line key="ca" x1={catX} x2={catX} y1={0} y2={outH} stroke={xF.color} strokeWidth={xSw} strokeLinecap="square" />);
+      outerLabels.forEach((lab, i) => {
+        const y = (i + 0.5) * band;
+        if (!grouped && drawLines && (xo || xin)) hCatNodes.push(<line key={`ct${i}`} x1={catX - xo} x2={catX + xin} y1={y} y2={y} stroke={xF.color} strokeWidth={xSw} />);
+        if (xF.showLabels) hCatNodes.push(<RichText key={`cl${i}`} text={lab} x={catX - xo - 4 - xLabelGap} y={y} fontSize={xLabelFs} fontFamily={ff} anchor="end" baseline="middle" weight={xF.labelBold ? "bold" : "normal"} fill={xF.labelColor} />);
+      });
+    }
+    if (f.frame === "box") {
+      hValueNodes.push(<line key="boxt" x1={0} x2={outW} y1={0} y2={0} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+      hValueNodes.push(<line key="boxr" x1={outW} x2={outW} y1={0} y2={outH} stroke={xF.color} strokeWidth={xSw} strokeLinecap="square" />);
+    }
+    hTitles = [
+      yF.title ? (
+        <g key="ytitle" {...hit({ type: "axisTitle", axis: "y" })} {...dblText({ type: "axisTitle", axis: "y" })}>
+          <RichText text={yF.title} x={outW / 2} y={outH + hValAxisH - yTitleFs * 0.45} fontSize={yTitleFs} fontFamily={ff} weight={yF.titleBold ? "bold" : "normal"} italic={yF.titleItalic} fill={yF.titleColor} />
+        </g>
+      ) : null,
+      xF.title ? (
+        <g key="xtitle" {...hit({ type: "axisTitle", axis: "x" })} {...dblText({ type: "axisTitle", axis: "x" })}>
+          <RichText text={xF.title} x={-(m.left - xTitleFs * 0.95)} y={outH / 2} fontSize={xTitleFs} fontFamily={ff} rotate={-90} weight={xF.titleBold ? "bold" : "normal"} italic={xF.titleItalic} fill={xF.titleColor} />
+        </g>
+      ) : null,
+    ];
+  }
 
   // ---------------- number at risk
   const atRiskNodes: React.ReactNode[] = [];
@@ -2163,12 +2271,21 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       <g
         key={`br${b.id}`}
         className={cls(ref)}
-        onPointerDown={(e) => beginDrag(e, ref, props.onBracketDrag ? (_dx, dy) => props.onBracketDrag!(b.id, Math.round((dy0 + dy) * 10) / 10) : undefined)}
+        onPointerDown={(e) => beginDrag(e, ref, props.onBracketDrag ? (dx, dy) => props.onBracketDrag!(b.id, Math.round((dy0 + (horiz ? -dx : dy)) * 10) / 10) : undefined)}
         style={interactive ? { cursor: "ns-resize" } : undefined}
       >
         {interactive && <rect x={b.x1 - 4} y={b.y - lfsz * 1.3} width={b.x2 - b.x1 + 8} height={lfsz * 1.3 + Math.max(0, s.tipLength) + 4} fill="transparent" />}
         <path d={`M${b.x1},${b.y + s.tipLength}V${b.y}H${b.x2}V${b.y + s.tipLength}`} fill="none" stroke={s.color} strokeWidth={s.lineWidth} strokeDasharray={dashArray(s.dash, s.lineWidth)} />
-        <text x={(b.x1 + b.x2) / 2} y={b.y - (isStars ? 1.5 : 3)} fontSize={lfsz} fontFamily={ff} fontWeight={s.bold ? "bold" : "normal"} textAnchor="middle" fill={s.labelColor}>
+        <text
+          {...(horiz
+            ? // sideways graph: the label stands upright to the right of the line (the group is turned a quarter turn)
+              { x: (b.x1 + b.x2) / 2, y: b.y - 4, textAnchor: "start", dominantBaseline: "central", transform: `rotate(-90 ${(b.x1 + b.x2) / 2} ${b.y - 4})` }
+            : { x: (b.x1 + b.x2) / 2, y: b.y - (isStars ? 1.5 : 3), textAnchor: "middle" })}
+          fontSize={lfsz}
+          fontFamily={ff}
+          fontWeight={s.bold ? "bold" : "normal"}
+          fill={s.labelColor}
+        >
           {pLead ? (
             <>
               <tspan fontStyle="italic">{pLead[1]}</tspan>
@@ -2188,13 +2305,16 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
     let lx = 0;
     let ly = 0;
     const inset = 6;
+    // placed around the plot as drawn (a horizontal graph's is turned)
+    const LW = horiz ? outW : plotW;
+    const LH = horiz ? outH : plotH;
     switch (legendPos) {
       case "right":
-        lx = plotW + legendGap + rightExtra;
+        lx = LW + legendGap + (horiz ? hBracketRoom : rightExtra);
         ly = 0;
         break;
       case "insideTopRight":
-        lx = plotW - legendW - inset;
+        lx = LW - legendW - inset;
         ly = inset;
         break;
       case "insideTopLeft":
@@ -2202,20 +2322,20 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         ly = inset;
         break;
       case "insideBottomRight":
-        lx = plotW - legendW - inset;
-        ly = plotH - legendH - inset;
+        lx = LW - legendW - inset;
+        ly = LH - legendH - inset;
         break;
       case "insideBottomLeft":
         lx = inset + 4;
-        ly = plotH - legendH - inset;
+        ly = LH - legendH - inset;
         break;
       case "top":
-        lx = (plotW - legendW) / 2;
-        ly = -legendH - 6 - bracketRise - noteH;
+        lx = (LW - legendW) / 2;
+        ly = -legendH - 6 - (horiz ? 0 : bracketRise) - noteH;
         break;
       case "bottom":
-        lx = (plotW - legendW) / 2;
-        ly = plotH + bottomAxis + atRiskH + 4;
+        lx = (LW - legendW) / 2;
+        ly = LH + (horiz ? hValAxisH : bottomAxis + atRiskH) + 4;
         break;
     }
     lx += f.legendDx;
@@ -2419,9 +2539,9 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
         <title>{title}</title>
       </rect>
     );
-    handleNodes.push(box(plotW, xAxisY, "ew-resize", "w", "Drag to change the graph width"));
-    handleNodes.push(box(yAxisX, 0, "ns-resize", "h", "Drag up to make the graph taller"));
-    handleNodes.push(box(plotW, plotH, "nwse-resize", "both", "Drag to resize the graph"));
+    handleNodes.push(box(horiz ? outW : plotW, horiz ? outH + off : xAxisY, "ew-resize", "w", "Drag to change the graph width"));
+    handleNodes.push(box(horiz ? -off : yAxisX, 0, "ns-resize", "h", "Drag up to make the graph taller"));
+    handleNodes.push(box(horiz ? outW : plotW, horiz ? outH : plotH, "nwse-resize", "both", "Drag to resize the graph"));
   }
 
   // ---------------- graph title
@@ -2430,7 +2550,7 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       {titleLines.map((line, i) => {
         // centred over the plot, but kept inside the canvas
         const half = textW(line, titleFs, f.titleBold) / 2;
-        const cx = Math.max(half + 6, Math.min(W - half - 6, m.left + plotW / 2));
+        const cx = Math.max(half + 6, Math.min(W - half - 6, m.left + (horiz ? outW : plotW) / 2));
         return <RichText key={i} text={line} x={cx} y={10 + titleFs * 1.05 + i * titleLineH} fontSize={titleFs} fontFamily={ff} weight={f.titleBold ? "bold" : "normal"} fill={f.titleColor ?? "#000"} />;
       })}
     </g>
@@ -2455,34 +2575,55 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       </defs>
       {titleNode}
       <g transform={`translate(${m.left},${m.top})`}>
-        <rect x={0} y={0} width={plotW} height={plotH} fill={plotBg} onPointerDown={interactive ? (e) => beginDrag(e, { type: "plot" }) : undefined} />
-        {clipData ? <g clipPath={`url(#${clipId}-data)`}>{elements}</g> : elements}
-        {refNodes}
-        {sideNodes}
-        <g key="yaxis" {...hit({ type: "axis", axis: "y" })}>
-          {yAxisNodes}
-        </g>
-        {y2AxisNodes.length > 0 && (
-          <g key="y2axis" {...hit({ type: "axis", axis: "y2" })}>
-            {y2AxisNodes}
-          </g>
+        <rect x={0} y={0} width={horiz ? outW : plotW} height={horiz ? outH : plotH} fill={plotBg} onPointerDown={interactive ? (e) => beginDrag(e, { type: "plot" }) : undefined} />
+        {horiz ? (
+          <>
+            <g transform={`matrix(0,1,-1,0,${plotH},0)`}>
+              <SymTurn.Provider value={-90}>
+                {clipData ? <g clipPath={`url(#${clipId}-data)`}>{elements}</g> : elements}
+                {refNodes}
+                {bracketNodes}
+              </SymTurn.Provider>
+            </g>
+            <g key="yaxis" {...hit({ type: "axis", axis: "y" })}>
+              {hValueNodes}
+            </g>
+            <g key="xaxis" {...hit({ type: "axis", axis: "x" })}>
+              {hCatNodes}
+            </g>
+            {hTitles}
+          </>
+        ) : (
+          <>
+            {clipData ? <g clipPath={`url(#${clipId}-data)`}>{elements}</g> : elements}
+            {refNodes}
+            {sideNodes}
+            <g key="yaxis" {...hit({ type: "axis", axis: "y" })}>
+              {yAxisNodes}
+            </g>
+            {y2AxisNodes.length > 0 && (
+              <g key="y2axis" {...hit({ type: "axis", axis: "y2" })}>
+                {y2AxisNodes}
+              </g>
+            )}
+            <g key="xaxis" {...hit({ type: "axis", axis: "x" })}>
+              {xAxisNodes}
+            </g>
+            {yTitleNode}
+            {xTitleNode}
+          </>
         )}
-        <g key="xaxis" {...hit({ type: "axis", axis: "x" })}>
-          {xAxisNodes}
-        </g>
-        {yTitleNode}
-        {xTitleNode}
         {atRiskNodes.length > 0 && (
           <g key="atrisk" {...hit({ type: "part", part: "atRisk" })}>
             {atRiskNodes}
           </g>
         )}
         {noteH > 0 && (
-          <text key="stknote" x={plotW / 2} y={-fs * 0.4} fontSize={fs * 0.8} fontFamily={ff} fontStyle="italic" textAnchor="middle" fill="#b00020">
+          <text key="stknote" x={(horiz ? outW : plotW) / 2} y={-fs * 0.4} fontSize={fs * 0.8} fontFamily={ff} fontStyle="italic" textAnchor="middle" fill="#b00020">
             Negative values not shown
           </text>
         )}
-        {bracketNodes}
+        {!horiz && bracketNodes}
         {legendNode}
         {shapeNodes}
         {annotationNodes}

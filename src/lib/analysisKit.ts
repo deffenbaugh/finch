@@ -61,6 +61,8 @@ export interface ResultSheet {
   assumptions?: AssumptionCheck[];
   /** Estimates with CIs for a forest plot (Cox, logistic, multiple regression, …). */
   forest?: ForestData;
+  /** The analysis this sheet came from (set by resultsWithIds; never on the cached result itself). */
+  sourceId?: string;
 }
 
 /** Props for an analysis family's option controls in the Analyze dialog. */
@@ -185,3 +187,44 @@ export const missingNMessage = (t: DataTable, list: number[], row = 0) => {
   return miss.length ? `N is missing for data set${miss.length > 1 ? "s" : ""} ${miss.map((i) => dsTitle(t, i)).join(", ")}${row > 0 ? ` (${t.rowTitles[row] || `row ${row + 1}`})` : ""}. Enter the number of values in the N column.` : null;
 };
 
+/**
+ * Label for a significance bracket. "exact" gives 2 significant figures (P = 0.034, P = 0.00088);
+ * "exact4" the older four-decimal form (P = 0.0342). Neither rounds a P value up to a threshold it is below.
+ */
+export function bracketLabel(p: number, style: "stars" | "exact" | "exact4"): string {
+  if (!Number.isFinite(p)) return "n/a";
+  if (style === "stars") return stars(p);
+  if (p < 0.0001) return "P < 0.0001";
+  if (style === "exact4") {
+    if (p >= 0.9999) return "P > 0.9999";
+    return `P = ${keepBelowCut(p, (k) => (p < 0.001 ? p.toPrecision(2 + k) : p.toFixed(4 + k)))}`;
+  }
+  if (p >= 0.995) return "P > 0.99";
+  return `P = ${keepBelowCut(p, (k) => p.toPrecision(2 + k))}`;
+}
+
+/**
+ * The label a significance bracket shows now. A bracket made from a results sheet (it has a sourceId and
+ * its label was not typed by hand) follows the current P value of that sheet, so changed data, a copied
+ * table or a deleted analysis never leave an old P value on the graph. Returns null when that P value
+ * can no longer be found: the bracket is then not drawn. Results without ids (previews) keep the stored label.
+ */
+export function liveBracketLabel(
+  b: { keyA: string; keyB: string; label: string; sourceId?: string; custom?: boolean },
+  results: ResultSheet[],
+  style: "stars" | "exact" | "exact4",
+  pSourceId?: string,
+): string | null {
+  if (!b.sourceId || b.custom || !results.some((r) => r.sourceId)) return b.label;
+  const match = (x: { keyA: string; keyB: string }) => (x.keyA === b.keyA && x.keyB === b.keyB) || (x.keyA === b.keyB && x.keyB === b.keyA);
+  for (const id of [b.sourceId, pSourceId]) {
+    const s = id ? results.find((r) => r.sourceId === id)?.brackets.find(match) : undefined;
+    if (s) return bracketLabel(s.p, style);
+  }
+  return null;
+}
+
+/** Name of the row factor of a grouped table: the analysis option, else the table's row heading, else "Row factor". */
+export function rowFactorName(o: { factorNames?: string[] }, t: { rowFactorTitle?: string } | undefined): string {
+  return o.factorNames?.[0]?.trim() || t?.rowFactorTitle?.trim() || "Row factor";
+}

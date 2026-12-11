@@ -5,6 +5,8 @@ import { useStore, findTable } from "../store/project";
 import type { GraphSpec, ShapeKind } from "../types";
 import { GraphView, type ElementRef } from "../graph/GraphView";
 import { resultsForTable } from "../lib/actions";
+import { graphTable } from "../lib/graphVars";
+import { VariablesBar } from "./VariablesBar";
 import { letter } from "../lib/factory";
 import { resolveStyle } from "../lib/styles";
 import { colorConflicts, VISION_MODES, type VisionMode } from "../graph/colorVision";
@@ -62,7 +64,7 @@ function refTitle(ref: ElementRef, graph: GraphSpec, dsTitle: (i: number) => str
 /** Floating, non-modal format dialog for the clicked element. Changes apply live. */
 function ElementDialog({ graph, sel, focusKey, onClose, dsTitle }: { graph: GraphSpec; sel: ElementRef; focusKey: number; onClose: () => void; dsTitle: (i: number) => string }) {
   const project = useStore((s) => s.project);
-  const t = findTable(project, graph.tableId)!;
+  const t = graphTable(graph, findTable(project, graph.tableId)!);
   const setSel = useGraphSelection((s) => s.set);
   const [pos, setPos] = React.useState<{ right: number; top: number }>({ right: 16, top: 12 });
   const drag = (e: React.PointerEvent) => {
@@ -236,12 +238,14 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
   });
 
   if (!t) return <div className="p-6 text-sm text-red-700">The data table for this graph was deleted.</div>;
-  const dsTitle = (i: number) => graph.datasetStyles?.[i]?.legendLabel ?? `${letter(i)}: ${t.datasets[i]?.title ?? ""}`;
+  const shownT = graphTable(graph, t);
+  const dsTitle = (i: number) => graph.datasetStyles?.[i]?.legendLabel ?? (shownT !== t ? shownT.datasets[i]?.title ?? "" : `${letter(i)}: ${t.datasets[i]?.title ?? ""}`);
   const gid = graph.id;
   const findG = (d: { graphs: GraphSpec[] }) => d.graphs.find((g) => g.id === gid)!;
 
   return (
     <div className="flex h-full flex-col">
+      <VariablesBar graph={graph} table={t} />
       <div className="relative min-h-0 flex-1">
         <div ref={canvasRef} className="absolute inset-0 overflow-auto bg-[#d9dfe7] p-10" onPointerDown={() => setSel(null)}>
           <div className="keep-light inline-block bg-white shadow-[0_2px_12px_rgba(0,0,0,0.18)]" onPointerDown={(e) => e.stopPropagation()}>

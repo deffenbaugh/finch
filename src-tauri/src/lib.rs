@@ -424,7 +424,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         "New",
         &[
             ("new_table", "Data Table and Graph…", "Shift+CmdOrCtrl+T"),
-            ("new_graph", "Graph of Current Data", "Shift+CmdOrCtrl+G"),
+            ("new_graph", "Graph…", "Shift+CmdOrCtrl+G"),
             ("new_analysis", "Analysis…", ""),
             ("new_layout", "Layout", "Shift+CmdOrCtrl+L"),
             ("new_info", "Notes Sheet", ""),

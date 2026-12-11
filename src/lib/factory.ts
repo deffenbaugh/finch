@@ -87,6 +87,9 @@ export function hasCategoryAxis(kind: GraphKind): boolean {
   return ["bar", "scatter", "box", "violin", "beforeAfter", "contingencyBar", "stacked", "stacked100", "heatmap", "corrmatrix", "nestedScatter", "superplot", "estimation", "floatingBar"].includes(kind);
 }
 
+/** Graph kinds that can be drawn sideways (bars, dot plots and boxes of groups). */
+export const HORIZONTAL_KINDS: ReadonlySet<GraphKind> = new Set<GraphKind>(["bar", "scatter", "box", "violin", "beforeAfter", "contingencyBar", "stacked", "stacked100", "nestedScatter", "superplot", "floatingBar"]);
+
 /** Families of graph kinds whose formatting can be copied between each other without surprises. */
 function formatFamily(kind: GraphKind): string {
   if (kind === "pie" || kind === "donut") return "pie";
@@ -258,6 +261,7 @@ function automaticFormat(t: DataTable, kind: GraphKind): GraphFormat {
   const square = kind === "corrmatrix" || kind === "qq" || kind === "volcano" || kind === "pie" || kind === "donut" || kind === "roc" || kind === "bubble" || kind === "blandAltman";
   return {
     ...formatDefaults(),
+    ...(getSettings().graphTitleFromTable ? { title: t.name } : {}),
     ...(square ? { height: kind === "corrmatrix" ? Math.max(160, Math.min(420, 36 * t.datasets.length)) : 240 } : {}),
     ...(kind === "corrmatrix" ? { heatPalette: "blueRed" as const, heatShowValues: true, heatRange: [-1, 1] as [number, number] } : {}),
     ...(kind === "pie" || kind === "donut" || kind === "stacked" || kind === "stacked100" ? { barFill: "solid" as const } : {}),
@@ -267,7 +271,7 @@ function automaticFormat(t: DataTable, kind: GraphKind): GraphFormat {
     centerLine: kind === "scatter" ? "mean" : "median",
     showLegend: ((t.kind !== "column" && t.kind !== "nested" && t.kind !== "multivar") || kind === "histogram" || kind === "qq" || kind === "pie" || kind === "donut" || kind === "ecdf") && kind !== "bubble" && kind !== "forest" && kind !== "blandAltman" && kind !== "estimation",
     ...(kind === "pie" || kind === "donut" ? { legendPosition: "right" as const } : {}),
-    xAxis: defaultAxis(kt ? kt.x : (t.kind === "xy" || t.kind === "survival") && t.xTitle && t.xTitle !== "X" ? t.xTitle : "X axis"),
+    xAxis: defaultAxis(kt ? kt.x : (t.kind === "xy" || t.kind === "survival") && t.xTitle && t.xTitle !== "X" ? t.xTitle : t.kind === "grouped" && t.rowFactorTitle?.trim() ? t.rowFactorTitle.trim() : "X axis"),
     yAxis: defaultAxis(kt ? kt.y : yTitle, t.kind === "survival" ? { auto: false, min: 0, max: 100, major: 25 } : kind === "stacked100" ? { auto: false, min: 0, max: 100, major: 25 } : {}),
     y2Axis: defaultAxis(""),
   };

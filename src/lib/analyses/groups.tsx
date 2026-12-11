@@ -9,7 +9,7 @@ import React from "react";
 import type { AnalysisOptions, AnalysisSpec, DataTable } from "../../types";
 import * as S from "../../stats";
 import { stars } from "../../stats/descriptive";
-import { all, dsHasValues, dsTitle, empty, fmt, fmtCI, formatP, missingNMessage, pairProblem, tailText, type AnalysisInfo, type AnalysisOptionsProps, type ResultSection, type ResultSheet } from "../analysisKit";
+import { all, rowFactorName, dsHasValues, dsTitle, empty, fmt, fmtCI, formatP, missingNMessage, pairProblem, tailText, type AnalysisInfo, type AnalysisOptionsProps, type ResultSection, type ResultSheet } from "../analysisKit";
 import { columnValues, isSummaryMode, summarize, usable, usedRows } from "../tableData";
 import { letter, subcolumnCount } from "../factory";
 import { Check, Field, Select, TextInput } from "../../components/common";
@@ -197,7 +197,7 @@ function runRmTwoWayBoth(spec: AnalysisSpec, t: DataTable): ResultSheet {
   const dsList = chosen(t, o);
   const rows = rowsWithValues(t, dsList);
   if (dsList.length < 2 || rows.length < 2) return layoutHelp(res, "Both factors need at least two levels (two rows and two data sets with values).", RM2_HOW);
-  const [fa, fb] = factorNames(o, ["Row factor", "Column factor"]);
+  const [fa, fb] = factorNames(o, [rowFactorName({}, t), "Column factor"]);
   const nSub = subcolumnCount(t);
   const data: Array<Array<Array<number | null>>> = [];
   let partial = 0;

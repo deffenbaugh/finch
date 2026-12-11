@@ -7,7 +7,7 @@
 import { useStore, findGraph } from "../store/project";
 import type { AnalysisType, GraphFormat } from "../types";
 import {
-  addGraphFor,
+  newGraphAsk,
   addInfo,
   addLayout,
   addPValueBrackets,
@@ -268,10 +268,8 @@ export function runCommand(id: string) {
     case "new_analysis":
     case "analyze":
       return analyze();
-    case "new_graph": {
-      const t = currentTableId() ?? st().project.tables[0]?.id;
-      return t ? addGraphFor(t) : notify("Create a data table first.");
-    }
+    case "new_graph":
+      return newGraphAsk();
     case "new_layout":
       return addLayout();
     case "create_series": {

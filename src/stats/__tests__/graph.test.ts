@@ -273,7 +273,8 @@ describe("canvas size", () => {
     const svg = renderSvg(g, t);
     const [W, H] = viewBox(svg);
     const [ox, oy] = plotOrigin(svg);
-    const lg = svg.match(/<g transform="translate\((-?[\d.]+),(-?[\d.]+)\)"><rect x="0" y="0" width="([\d.]+)" height="([\d.]+)"/)!.slice(1).map(Number);
+    // the legend's box (unframed: transparent), not the plot area's white background (the first such group)
+    const lg = svg.match(/<g transform="translate\((-?[\d.]+),(-?[\d.]+)\)"><rect x="0" y="0" width="([\d.]+)" height="([\d.]+)" fill="transparent"/)!.slice(1).map(Number);
     expect(oy + lg[1] + lg[3]).toBeLessThanOrEqual(H);
     expect(ox + lg[0] + lg[2]).toBeLessThanOrEqual(W);
   });

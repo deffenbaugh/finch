@@ -11,7 +11,7 @@ import { PALETTES } from "../lib/palettes";
 import { hasCategoryAxis, letter } from "../lib/factory";
 import { uid } from "../lib/ids";
 import { bracketLabel } from "../lib/analyses";
-import { addPValueBrackets, bracketP, relabelBrackets, setKmPercent } from "../lib/actions";
+import { addPValueBrackets, bracketP, relabelBrackets, setKmPercent, shownBracketLabel } from "../lib/actions";
 import type { DatasetPart } from "../graph/GraphView";
 import { PART_INFO, partLabel, partStyle, partsFor } from "../graph/parts";
 import type { GraphPartId, PartStyle } from "../types";
@@ -149,11 +149,15 @@ export function useGraphEdit(graphId: string) {
         for (const ds of dsList) delete gr.datasetStyles?.[ds];
       }),
     setBracketStyle: (patch: Partial<BracketStyle>) => apply((d) => void (g(d).format.bracketStyle = { ...DEFAULT_BRACKET_STYLE, ...g(d).format.bracketStyle, ...patch }), `bs-${graphId}-${Object.keys(patch).join(",")}`),
-    setBracket: (id: string, patch: { label?: string; style?: Partial<BracketStyle> | undefined; dy?: number }) =>
+    setBracket: (id: string, patch: { label?: string; style?: Partial<BracketStyle> | undefined; dy?: number; custom?: boolean }) =>
       apply((d) => {
         const b = g(d).brackets.find((x) => x.id === id);
         if (!b) return;
-        if (patch.label !== undefined) b.label = patch.label;
+        if (patch.label !== undefined) {
+          b.label = patch.label;
+          b.custom = true;
+        }
+        if (patch.custom === false) delete b.custom;
         if (patch.dy !== undefined) b.dy = patch.dy;
         if ("style" in patch) b.style = patch.style ? { ...(b.style ?? {}), ...patch.style } : undefined;
       }, `br-${id}-${Object.keys(patch).join(",")}`),
@@ -644,9 +648,28 @@ export function AxisPanel({ graph, which, focusTitle = false }: { graph: GraphSp
         </Row>
         {which === "x" && (
           <Row label="Angle">
-            <Select value={a.labelAngle} onChange={(v) => set({ labelAngle: v })} options={[0, 30, 45, 60, 90].map((v) => ({ value: v, label: `${v}°` }))} width={70} />
+            <Select
+              value={[-90, -60, -45, -30, 0, 30, 45, 60, 90].includes(a.labelAngle) ? a.labelAngle : 999}
+              onChange={(v) => v !== 999 && set({ labelAngle: v })}
+              options={[
+                { value: 0, label: "Level" },
+                ...[30, 45, 60].map((v) => ({ value: v, label: `${v}° up` })),
+                { value: 90, label: "Vertical (up)" },
+                ...[-30, -45, -60].map((v) => ({ value: v, label: `${-v}° down` })),
+                { value: -90, label: "Vertical (down)" },
+                ...(![-90, -60, -45, -30, 0, 30, 45, 60, 90].includes(a.labelAngle) ? [{ value: 999, label: `${a.labelAngle}°` }] : []),
+              ]}
+              width={110}
+            />
+            <NumberInput value={a.labelAngle} onChange={(v) => set({ labelAngle: Math.max(-90, Math.min(90, Math.round(v))) })} width={52} step={5} />
           </Row>
         )}
+        <Row label="Distance from axis (pt)">
+          <NumberInput value={a.labelGap ?? 0} onChange={(v) => set({ labelGap: Math.max(-20, Math.min(200, v)) })} width={56} step={1} />
+        </Row>
+        <Row label="Space before axis title (pt)">
+          <NumberInput value={a.titleGap ?? 0} onChange={(v) => set({ titleGap: Math.max(-20, Math.min(200, v)) })} width={56} step={1} />
+        </Row>
       </Sec>
 
       {!isCategory && (
@@ -894,6 +917,7 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
   const s: BracketStyle = { ...base, ...(b?.style ?? {}) };
   const set = (p: Partial<BracketStyle>) => (b && onlyThis ? ed.setBracket(b.id, { style: p }) : (ed.setBracketStyle(p), b?.style && ed.setBracket(b.id, { style: undefined })));
   const pVal = b ? bracketP(graph.id, b.keyA, b.keyB, b.sourceId) : undefined;
+  const project = useStore((st) => st.project);
   return (
     <div className="px-3 py-2">
       {b && (
@@ -913,8 +937,13 @@ export function BracketStylePanel({ graph, bracketId }: { graph: GraphSpec; brac
             />
           </Row>
           <Row label="This bracket's label">
-            <TextInput value={b.label} onChange={(v) => ed.setBracket(b.id, { label: v })} width={110} />
+            <TextInput value={shownBracketLabel(project, graph, b)} onChange={(v) => ed.setBracket(b.id, { label: v })} width={110} />
           </Row>
+          {b.custom && b.sourceId && (
+            <button className="btn mb-1 w-full" onClick={() => ed.setBracket(b.id, { custom: false })} title="Show the P value from the results again; it updates when the data change">
+              Use the P value from the results
+            </button>
+          )}
           <div className="mb-1 flex flex-wrap gap-1">
             {["ns", "*", "**", "***", "****", ...(pVal !== undefined ? [bracketLabel(pVal, "exact")] : [])].map((l) => (
               <button key={l} className={`btn h-5 px-1.5 text-[10.5px] ${b.label === l ? "!border-[#2f6fbd] !bg-[#e3eefb]" : ""}`} onClick={() => ed.setBracket(b.id, { label: l })}>

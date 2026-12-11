@@ -1,7 +1,7 @@
 import type { LayoutPanel, LayoutSpec, Project } from "../types";
 import { PAGE_SIZES, letter } from "../lib/factory";
 import { GraphView } from "../graph/GraphView";
-import { runAnalysis } from "../lib/analyses";
+import { resultsWithIds } from "../lib/analyses";
 import { LayoutContentSvg } from "./LayoutContent";
 
 export function pageSize(l: LayoutSpec): { w: number; h: number } {
@@ -61,7 +61,7 @@ export function LayoutPage({ layout, project, standalone, pageIndex = 0 }: { lay
         const g = project.graphs.find((x) => x.id === pn.graphId);
         const t = g && project.tables.find((x) => x.id === g.tableId);
         if (!g || !t) return null;
-        const results = project.analyses.filter((a) => a.tableId === t.id).map((a) => runAnalysis(a, t));
+        const results = resultsWithIds(project.analyses, t);
         return (
           <g key={pn.id}>
             <GraphView graph={g} table={t} results={results} idSuffix={`-${pn.id}`} nested={graphBox(layout, pn)} />

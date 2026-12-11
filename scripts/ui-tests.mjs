@@ -488,6 +488,157 @@ const scenarios = {
     return `${rows.length} graphs`;
   },
 
+  /** With two data tables, New graph asks which one (and which type), then makes it. */
+  async newGraph(page) {
+    await page.goto("sample=groups");
+    await page.eval(`${st}.apply((d) => void d.tables.push(${F}.newTable("column", { name: "Second table" })))`);
+    const n0 = await page.eval(`${st}.project.graphs.length`);
+    await page.click('button[title="New graph"]');
+    await page.until(modalOpen);
+    await page.click('[aria-modal="true"] label', "Second table");
+    await page.click('[aria-modal="true"] label', "Box & whiskers");
+    await page.screenshot("new-graph-dialog");
+    await page.click('[aria-modal="true"] button', "Create graph");
+    await page.until(`${st}.project.graphs.length === ${n0 + 1}`);
+    const g = await page.eval(`(() => { const s = ${st}; const g = s.project.graphs[s.project.graphs.length - 1]; return [s.project.tables.find((t) => t.id === g.tableId).name, g.kind, g.format.title, s.selection.type]; })()`);
+    if (JSON.stringify(g) !== JSON.stringify(["Second table", "box", "Second table", "graph"])) throw new Error(`made ${JSON.stringify(g)}`);
+    await page.healthy("newGraph");
+    return "asked, then made a box plot of the chosen table";
+  },
+
+  /** A graph preference changed a moment ago applies to the next new graph, without restarting. */
+  async prefsLive(page) {
+    await page.goto("sample=groups");
+    await page.eval(`${F}.resetSettings()`);
+    await page.eval(`${F}.setGraphPref("format", "pointSize", 11)`);
+    await page.click('button[title="New graph"]');
+    await page.until(`${st}.selection?.type === "graph"`);
+    const ps = await page.eval(`(() => { const s = ${st}; return s.project.graphs.find((g) => g.id === s.selection.id).format.pointSize; })()`);
+    await page.eval(`${F}.resetSettings()`);
+    if (ps !== 11) throw new Error(`the new graph has point size ${ps}`);
+    return "new graph used the new point size";
+  },
+
+  /** Click the "Row factor" heading of a grouped table to name it. */
+  async rowFactor(page) {
+    await page.goto("sample=twoWay");
+    await page.click("th span", "Row factor");
+    await page.until(`document.activeElement?.getAttribute("aria-label") === "Name of the row factor"`);
+    await page.type("Treatment");
+    await page.key("Enter");
+    await page.until(`${st}.project.tables[0].rowFactorTitle === "Treatment"`);
+    await page.healthy("rowFactor");
+    return "named Treatment";
+  },
+
+  /** Zoom buttons and a pinch scale the data table. */
+  async gridZoom(page) {
+    await page.goto("sample=groups");
+    const z = `+(document.querySelector("table")?.style.zoom || 1)`;
+    await page.click('button[aria-label="Zoom in on the table"]');
+    await page.click('button[aria-label="Zoom in on the table"]');
+    await page.until(`${z} > 1.15`);
+    const at = await page.locate("td");
+    for (let i = 0; i < 4; i++) await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: 15, modifiers: 2 });
+    await sleep(200);
+    const pinched = await page.eval(z);
+    await page.screenshot("grid-zoom");
+    await page.click("button", `${Math.round(pinched * 100)}%`);
+    await page.until(`${z} === 1`);
+    await page.healthy("gridZoom");
+    return `1.2 → ${pinched} → 1`;
+  },
+
+  /** Drag a column heading or a row number to reorder; the graph shows the new order. */
+  async reorder(page) {
+    const drag = async (from, to) => {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
+      await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1 });
+      for (let i = 1; i <= 10; i++) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x + ((to.x - from.x) * i) / 10, y: from.y + ((to.y - from.y) * i) / 10, button: "left", buttons: 1 });
+      await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1 });
+      await sleep(200);
+    };
+    await page.goto("sample=twoWay");
+    const titles = `${st}.project.tables[0].datasets.map((d) => d.title).join("|")`;
+    const before = await page.eval(titles);
+    const second = before.split("|")[1];
+    const a = await page.locate("th", second);
+    const b = await page.locate("th", before.split("|")[0]);
+    await drag(a, { x: b.x - (a.x - b.x) / 2 + 4, y: b.y });
+    await page.until(`${titles} === ${JSON.stringify([second, before.split("|")[0], ...before.split("|").slice(2)].join("|"))}`);
+    const rows = `${st}.project.tables[0].rowTitles.slice(0, 3).join("|")`;
+    const r0 = (await page.eval(rows)).split("|");
+    const n3 = await page.locate('[data-reorder-group^="grid-row"][data-reorder-index="2"]');
+    const n1 = await page.locate('[data-reorder-group^="grid-row"][data-reorder-index="0"]');
+    await drag(n3, { x: n1.x, y: n1.y - 8 });
+    await page.until(`${rows} === ${JSON.stringify([r0[2], r0[0], r0[1]].join("|"))}`);
+    // the graph draws the groups in the new order
+    await page.eval(`${st}.select({ type: "graph", id: ${st}.project.graphs[0].id })`);
+    await sleep(200);
+    const labels = await page.eval(`[...document.querySelectorAll(".keep-light svg text")].map((x) => x.textContent)`);
+    const at = (x) => labels.indexOf(x);
+    if (!(at(r0[2]) >= 0 && at(r0[2]) < at(r0[0]) && at(r0[0]) < at(r0[1]))) throw new Error(`graph labels in order ${labels.join(", ")}`);
+    await page.healthy("reorder");
+    return "column and row dragged; graph follows";
+  },
+
+  /** Settings ▸ Graphs: save the preferences as a named style profile. */
+  async profiles(page) {
+    await page.goto("sample=groups");
+    await page.eval(`${F}.resetSettings()`);
+    await page.eval(`${st}.setDialog({ kind: "settings" })`);
+    await page.until(modalOpen);
+    await page.click('[aria-modal="true"] button', "Graph");
+    await page.click('[aria-modal="true"] button', "Save as new profile");
+    await page.until(`document.activeElement?.getAttribute("aria-label") === "Profile name"`);
+    await page.type("Posters");
+    await page.key("Enter");
+    const saved = `JSON.parse(localStorage.getItem("finch.settings") || "{}")`;
+    await page.until(`${saved}.activeProfile === "Posters" && ${saved}.graphProfiles?.length === 1`);
+    await page.screenshot("profiles");
+    await page.eval(`${F}.resetSettings()`);
+    await page.healthy("profiles");
+    return "saved “Posters”";
+  },
+
+  /** Graph of chosen variables: drag a variable onto Y and another onto Group by. */
+  async variables(page) {
+    await page.goto("sample=cohort");
+    await page.eval(`(() => { const s = ${st}; const g = ${F}.newGraph(s.project.tables[0], "scatter"); s.apply((d) => void d.graphs.push(g)); s.select({ type: "graph", id: g.id }); })()`);
+    await page.until(`document.querySelector('[aria-label="Variables to graph"]')`);
+    const dragTo = async (chip, slot) => {
+      const a = await page.locate('[aria-label="Variables to graph"] button', chip);
+      const b = await page.locate(`[data-var-slot="${slot}"]`);
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y });
+      await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: a.x, y: a.y, button: "left", clickCount: 1 });
+      for (let i = 1; i <= 8; i++) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8, button: "left", buttons: 1 });
+      await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", clickCount: 1 });
+      await sleep(150);
+    };
+    const vars = `(() => { const s = ${st}; return JSON.stringify(s.project.graphs.find((g) => g.id === s.selection.id).vars ?? null); })()`;
+    await dragTo("Biomarker", "y");
+    await page.until(`${vars} === '{"y":4}'`);
+    await dragTo("Sex", "group");
+    await page.until(`${vars} === '{"y":4,"group":2}'`);
+    await page.click('[aria-label="Variables to graph"] button', "BMI");
+    await page.until(`${vars} === '{"y":1,"group":2}'`);
+    await page.screenshot("variables");
+    await page.healthy("variables");
+    return "Y and Group by set by dragging, Y changed by a click";
+  },
+
+  /** The graph type panel turns a bar graph sideways. */
+  async sideways(page) {
+    await page.goto("sample=twoWay&view=graph");
+    await page.click('button[title="Format graph (⇧⌘F)"]').catch(() => {});
+    await page.until(`[...document.querySelectorAll("button")].some((b) => b.offsetParent && b.textContent === "Sideways")`);
+    await page.click("button", "Sideways");
+    await page.until(`${st}.project.graphs[0].format.horizontal === true`);
+    await page.screenshot("sideways");
+    await page.healthy("sideways");
+    return "turned sideways";
+  },
+
   /** Every visible control has a name a screen reader can announce. */
   async a11y(page) {
     const unnamed = `(() => {

@@ -3,9 +3,12 @@ import ReactDOM from "react-dom/client";
 import App, { ErrorBoundary } from "./App";
 import "./index.css";
 import "./theme-dark.css";
+import { installPlainTextFields } from "./lib/textFields";
 import { useStore } from "./store/project";
 import { buildSample, type SampleId } from "./lib/samples";
 import { createLayoutWith } from "./lib/actions";
+
+installPlainTextFields();
 
 // Select the whole text when a text field gains focus, so a click on a name
 // (title, column, sheet, axis label…) lets the user type a replacement at once.
@@ -48,8 +51,8 @@ import { createLayoutWith } from "./lib/actions";
 const q = new URLSearchParams(window.location.search);
 // automated click-through tests (scripts/ui-tests.mjs) reach the store and catalogs through this hook
 if (q.get("uitest")) {
-  void Promise.all([import("./lib/analyses"), import("./lib/samples"), import("./lib/commands"), import("./lib/factory"), import("./components/ToolsHost"), import("./lib/changeLog"), import("./lib/actions")]).then(([an, sm, cmd, fac, tools, log, act]) => {
-    (window as unknown as { __finch: unknown }).__finch = { useStore, ANALYSES: an.ANALYSES, runAnalysis: an.runAnalysis, SAMPLES: sm.SAMPLES, buildSample: sm.buildSample, runCommand: cmd.runCommand, allowedGraphKinds: fac.allowedGraphKinds, openTool: tools.openTool, changeLog: log.changeLog, flushChanges: log.flushChanges, addPValueBrackets: act.addPValueBrackets };
+  void Promise.all([import("./lib/analyses"), import("./lib/samples"), import("./lib/commands"), import("./lib/factory"), import("./components/ToolsHost"), import("./lib/changeLog"), import("./lib/actions"), import("./lib/settings")]).then(([an, sm, cmd, fac, tools, log, act, set]) => {
+    (window as unknown as { __finch: unknown }).__finch = { useStore, ANALYSES: an.ANALYSES, runAnalysis: an.runAnalysis, SAMPLES: sm.SAMPLES, buildSample: sm.buildSample, runCommand: cmd.runCommand, allowedGraphKinds: fac.allowedGraphKinds, newGraph: fac.newGraph, newTable: fac.newTable, openTool: tools.openTool, changeLog: log.changeLog, flushChanges: log.flushChanges, addPValueBrackets: act.addPValueBrackets, setGraphPref: set.setGraphPref, resetSettings: set.resetSettings };
   });
 }
 const sample = q.get("sample") as SampleId | null;

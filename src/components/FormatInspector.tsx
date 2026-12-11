@@ -6,12 +6,13 @@ import { SHAPE_LABEL } from "../lib/layoutGeometry";
 import { LayoutItemPanel } from "./LayoutItemPanel";
 import { panelLetters } from "./LayoutPage";
 import { Check, NumberInput, Select, TextInput, useRowLabel } from "./common";
-import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, PartsSection, Sec, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
+import { AxisPanel, BracketStylePanel, DatasetPanel, FramePanel, LegendPanel, PartsSection, Sec, Segmented, SurvivalPanel, TitlePanel, Toggle, useGraphEdit } from "./FormatPanels";
 import { useGraphSelection } from "./GraphEditor";
 import { useReorder } from "./reorder";
 import { resolveStyle } from "../lib/styles";
-import { allowedGraphKinds, hasCategoryAxis, letter } from "../lib/factory";
-import { addPValueBrackets, autoArrangeLayout, bracketSources, changeGraphKind, moveDataset, relabelBrackets, setGraphPSource } from "../lib/actions";
+import { graphTable } from "../lib/graphVars";
+import { allowedGraphKinds, hasCategoryAxis, HORIZONTAL_KINDS, letter } from "../lib/factory";
+import { addPValueBrackets, autoArrangeLayout, bracketSources, changeGraphKind, moveDataset, setHorizontal, relabelBrackets, removeAllBrackets, setGraphPSource, shownBracketLabel } from "../lib/actions";
 import { uid } from "../lib/ids";
 import { graphLinked, groupKey, linkGraph, unlinkGraph, takesPart } from "../lib/groupColors";
 
@@ -93,11 +94,14 @@ const NO_ERROR_BARS: Partial<Record<GraphKind, string>> = {
 export function GraphInspector({ graph }: { graph: GraphSpec }) {
   const apply = useStore((s) => s.apply);
   const project = useStore((s) => s.project);
-  const t = findTable(project, graph.tableId);
+  const realT = findTable(project, graph.tableId);
+  // a graph of chosen variables shows groups, not the table's columns
+  const t = React.useMemo(() => (realT ? graphTable(graph, realT) : realT), [realT, graph]);
   const [tab, setTab] = React.useState<Tab>("graph");
   const [axisTab, setAxisTab] = React.useState<"y" | "x" | "y2">("y");
   const [ds, setDs] = React.useState(0);
   const dsDrag = useReorder("inspector-ds", "y", (from, to) => {
+    if (graph.vars) return;
     const tb = graph.tableId;
     moveDataset(tb, from, to);
     setDs(to);
@@ -143,6 +147,19 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
             <div className="insp-section">
               <div className="insp-title">Graph type</div>
               <Select label="Graph type" value={graph.kind} onChange={setKind} options={kinds.map((k) => ({ value: k.id, label: k.label }))} width="100%" />
+              {HORIZONTAL_KINDS.has(graph.kind) && (
+                <div className="mt-1.5 flex items-center gap-2 text-[11.5px]">
+                  <span className="text-[#3b4a5c]">Direction</span>
+                  <Segmented
+                    value={graph.format.horizontal ? "h" : "v"}
+                    options={[
+                      { value: "v", label: "Upright", title: "Groups along the bottom, values going up" },
+                      { value: "h", label: "Sideways", title: "Groups down the left side, values going to the right" },
+                    ]}
+                    onChange={(v) => setHorizontal(graph.id, v === "h")}
+                  />
+                </div>
+              )}
             </div>
             <Sec title="Title">
               <TitlePanel graph={graph} />
@@ -336,6 +353,11 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                   <button className="btn mt-1.5 w-full" onClick={() => addPValueBrackets(graph.id, true)}>
                     Add significant comparisons only
                   </button>
+                  {graph.brackets.length > 0 && (
+                    <button className="btn mt-1.5 w-full" onClick={() => removeAllBrackets(graph.id)}>
+                      Remove all brackets
+                    </button>
+                  )}
                   <div className="mt-2 text-[10.5px] text-[#7a8796]">Click a bracket on the graph to change its line, label or position. Drag it up or down; press Delete to remove it.</div>
                 </>
               )}
@@ -354,7 +376,7 @@ export function GraphInspector({ graph }: { graph: GraphSpec }) {
                     <button className="flex-1 truncate text-left hover:underline" title="Format this bracket" onClick={() => selectEl(graph.id, { type: "bracket", id: b.id })}>
                       {targets.find((x) => x.value === b.keyA)?.label ?? b.keyA} ↔ {targets.find((x) => x.value === b.keyB)?.label ?? b.keyB}
                     </button>
-                    <input className="insp-input w-20" aria-label="Bracket label" value={b.label} onFocus={(e) => e.target.select()} onChange={(e) => ed.setBracket(b.id, { label: e.target.value })} />
+                    <input className="insp-input w-20" aria-label="Bracket label" value={shownBracketLabel(project, graph, b)} onFocus={(e) => e.target.select()} onChange={(e) => ed.setBracket(b.id, { label: e.target.value })} />
                     <button className="rounded p-0.5 text-[#8a97a6] hover:text-red-600" title="Delete this bracket" aria-label="Delete this bracket" onClick={() => ed.removeBracket(b.id)}>
                       <Trash2 size={12} />
                     </button>
@@ -509,7 +531,8 @@ function KindOptions({ graph }: { graph: GraphSpec }) {
   const ed = useGraphEdit(graph.id);
   const f = graph.format;
   const project = useStore((st) => st.project);
-  const tbl = findTable(project, graph.tableId);
+  const tblReal = findTable(project, graph.tableId);
+  const tbl = tblReal ? graphTable(graph, tblReal) : tblReal;
   switch (graph.kind) {
     case "histogram":
       return (

@@ -8,7 +8,7 @@ import { useStore } from "../store/project";
 import { NumberInput, Select } from "./common";
 import { ColorButton } from "./ColorPicker";
 import { DashSelect, NUMBER_FORMATS, TickLength } from "./FormatPanels";
-import { getSettings, resetGraphPrefs, setGraphPref, setSettings, type GraphPrefSection, type Settings } from "../lib/settings";
+import { deleteGraphProfile, getSettings, loadGraphProfile, profileChanged, renameGraphProfile, resetGraphPrefs, saveGraphProfile, setGraphPref, setSettings, type GraphPrefSection, type Settings } from "../lib/settings";
 import { axisDefaults, DEFAULT_BRACKET_STYLE } from "../lib/styles";
 import { applyGraphPrefsToProject, confirmAsk, graphPrefsFromGraph } from "../lib/actions";
 import { PALETTES } from "../lib/palettes";
@@ -274,19 +274,93 @@ function GraphPrefsPreview(_props: { s: Settings }) {
   );
 }
 
+/** Named style profiles: save the current preferences under a name and switch between them. */
+function ProfileBar({ s }: { s: Settings }) {
+  const [naming, setNaming] = React.useState<null | { mode: "new" | "rename"; text: string }>(null);
+  const active = s.graphProfiles.find((p) => p.name === s.activeProfile);
+  const dirty = profileChanged(s);
+  const finish = () => {
+    if (!naming) return;
+    const n = naming.text.trim();
+    if (n) {
+      if (naming.mode === "new") saveGraphProfile(n);
+      else if (active) renameGraphProfile(active.name, n);
+    }
+    setNaming(null);
+  };
+  return (
+    <div className="mb-3 rounded-md border border-[#d5dee8] bg-[#f6f9fc] p-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[12px] font-semibold text-[#23405f]">Style profile</span>
+        {naming ? (
+          <>
+            <input
+              autoFocus
+              className="insp-input w-[180px]"
+              aria-label="Profile name"
+              placeholder="Name, e.g. Lab posters"
+              value={naming.text}
+              onChange={(e) => setNaming({ ...naming, text: e.target.value })}
+              onKeyDown={(e) => (e.key === "Enter" ? finish() : e.key === "Escape" ? setNaming(null) : undefined)}
+            />
+            <button className="btn btn-primary" onClick={finish} disabled={!naming.text.trim()}>
+              {naming.mode === "new" ? "Save" : "Rename"}
+            </button>
+            <button className="btn" onClick={() => setNaming(null)}>
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            <Select
+              label="Style profile"
+              value={active ? active.name : ""}
+              onChange={(v) => v && loadGraphProfile(v)}
+              options={[{ value: "", label: s.graphProfiles.length ? "(not saved as a profile)" : "(no profiles yet)" }, ...s.graphProfiles.map((p) => ({ value: p.name, label: p.name }))]}
+              width={190}
+            />
+            {active && dirty && (
+              <button className="btn" onClick={() => saveGraphProfile(active.name)} title={`Store the current preferences in “${active.name}”`}>
+                Save changes
+              </button>
+            )}
+            <button className="btn" onClick={() => setNaming({ mode: "new", text: "" })} title="Save the current preferences as a new profile">
+              Save as new profile…
+            </button>
+            {active && (
+              <>
+                <button className="btn" onClick={() => setNaming({ mode: "rename", text: active.name })}>
+                  Rename…
+                </button>
+                <button className="btn" onClick={() => confirmAsk(`Delete the style profile “${active.name}”? Your current preferences stay as they are.`).then((ok) => ok && deleteGraphProfile(active.name))}>
+                  Delete
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <div className="pt-1 text-[10.5px] leading-snug text-[#7a8796]">
+        {active ? (dirty ? `Changed since “${active.name}” was saved. Save the changes, or pick the profile again to go back.` : `New graphs use “${active.name}”.`) : "Save these preferences under a name (for example “Posters” or “Journal figures”) to switch between styles. Profiles are kept on this Mac."}
+      </div>
+    </div>
+  );
+}
+
 export function GraphPrefsPanel() {
   const s = useSettings();
   const selection = useStore((st) => st.selection);
   const nGraphs = useStore((st) => st.project.graphs.length);
   const graphId = selection?.type === "graph" ? selection.id : undefined;
   const changedIn = (fields: Field[]) => fields.filter((f) => (s.graph[f.sec] as Record<string, unknown>)[f.key] !== undefined).length;
-  const basicsChanged = [s.graphFont !== "Arial", s.graphFontSize !== 12, s.palette !== "classic", s.errorBar !== "auto", s.pLabelStyle !== "stars"].filter(Boolean).length;
+  const basicsChanged = [!s.graphTitleFromTable, s.graphFont !== "Arial", s.graphFontSize !== 12, s.palette !== "classic", s.errorBar !== "auto", s.pLabelStyle !== "stars"].filter(Boolean).length;
   return (
     <div className="flex items-start gap-4">
     <div className="min-w-0 flex-1 py-2">
       <div className="pb-2 text-[11.5px] leading-snug text-[#607d8b]">
         Defaults for every new graph. Options you leave alone keep Finch's automatic choice for each graph type. Changed options are shown in blue; click <RotateCcw size={10} className="inline" /> to undo one.
       </div>
+      <ProfileBar s={s} />
       <div className="mb-2 flex flex-wrap gap-1.5">
         <button className="btn" disabled={!graphId} onClick={() => graphId && graphPrefsFromGraph(graphId)} title={graphId ? "Use the formatting of the selected graph as the default" : "Select a graph in the navigator first"}>
           Copy from current graph
@@ -304,6 +378,9 @@ export function GraphPrefsPanel() {
       </div>
 
       <Section title="Text, colors & statistics" count={basicsChanged}>
+        <PrefRow label="Graph title: name of the data table" changed={!s.graphTitleFromTable} onReset={() => setSettings({ graphTitleFromTable: true })}>
+          <input type="checkbox" aria-label="Graph title: name of the data table" checked={s.graphTitleFromTable} onChange={(e) => setSettings({ graphTitleFromTable: e.target.checked })} />
+        </PrefRow>
         <PrefRow label="Font" changed={s.graphFont !== "Arial"} onReset={() => setSettings({ graphFont: "Arial" })}>
           <Select value={s.graphFont} onChange={(v) => setSettings({ graphFont: v })} options={["Arial", "Helvetica", "Times New Roman", "Calibri", "Verdana", "Georgia"].map((x) => ({ value: x, label: x }))} width={170} />
         </PrefRow>

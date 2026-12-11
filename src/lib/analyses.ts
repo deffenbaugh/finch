@@ -5,7 +5,7 @@ import { tukeyDistribution } from "../stats/tukeyFast";
 import { bkyAdjustFast } from "../stats/fdrFast";
 import { columnValues, groupedCells, isSummaryMode, nestedSubjects, summarize, usable, usedRows, xyPoints } from "./tableData";
 import { subcolumnCount } from "./factory";
-import { all, dsHasValues, dsTitle, empty, fmt, fmtCI, formatP, missingN, missingNMessage, keepBelowCut, pairProblem, tailText, type AnalysisInfo, type ResultSection, type ResultSheet } from "./analysisKit";
+import { all, rowFactorName, dsHasValues, dsTitle, empty, fmt, fmtCI, formatP, missingN, missingNMessage, pairProblem, tailText, type AnalysisInfo, type ResultSection, type ResultSheet } from "./analysisKit";
 export * from "./analysisKit";
 import { FAMILY_ANALYSES } from "./analyses/index";
 import { runContingency, runCox, runRoc, runSurvival } from "./analyses/categorical";
@@ -741,7 +741,7 @@ function runInner(spec: AnalysisSpec, t: DataTable): ResultSheet {
       const es = S.anovaEffectSizes(effects.map((e) => ({ source: e.source, ss: e.ss, df: e.df })), { ss: r.residual.ss, df: r.residual.df });
       const dfRes = r.residual.df;
       // factor names given in the options, else generic ones
-      const rowF = o.factorNames?.[0]?.trim() || "Row factor";
+      const rowF = rowFactorName(o, t);
       const colF = o.factorNames?.[1]?.trim() || "Column factor";
       const srcName = (src: string) => (src === "Row Factor" ? rowF : src === "Column Factor" ? colF : src);
       const srcLower = (src: string) => (["Interaction", "Row factor", "Column factor"].includes(srcName(src)) ? srcName(src).toLowerCase() : srcName(src));
@@ -1340,7 +1340,7 @@ function twoWayRepeated(t: DataTable, dsList: number[], o: AnalysisOptions, res:
   const rowLabels = keptRows.map((r) => factorRowLabel(t, r));
   const colLabels = dsList.map((i) => dsTitle(t, i));
   const cellKey = (ri: number, ci: number) => `${keptRows[ri]}:${dsList[ci]}`;
-  const fr = o.factorNames?.[0]?.trim() || "Row factor";
+  const fr = rowFactorName(o, t);
   const fc = o.factorNames?.[1]?.trim() || "Column factor";
   const name = (src: string) => (src === "Row factor" ? `${fr} (repeated)` : src === "Interaction" ? `${fr} × ${fc}` : `${fc} (between subjects)`);
   const postHoc = o.postHoc === "tukey" || o.postHoc === "bonferroni" || o.postHoc === "fisher" || o.postHoc === "none" ? o.postHoc : "sidak";
@@ -1646,21 +1646,11 @@ function comparisonTable(cs: S.Comparison[], method: string, o: AnalysisOptions 
   };
 }
 
-/**
- * Label for a significance bracket. "exact" gives 2 significant figures (P = 0.034, P = 0.00088);
- * "exact4" the older four-decimal form (P = 0.0342). Neither rounds a P value up to a threshold it is below.
- */
-export function bracketLabel(p: number, style: "stars" | "exact" | "exact4"): string {
-  if (!Number.isFinite(p)) return "n/a";
-  if (style === "stars") return stars(p);
-  if (p < 0.0001) return "P < 0.0001";
-  if (style === "exact4") {
-    if (p >= 0.9999) return "P > 0.9999";
-    return `P = ${keepBelowCut(p, (k) => (p < 0.001 ? p.toPrecision(2 + k) : p.toFixed(4 + k)))}`;
-  }
-  if (p >= 0.995) return "P > 0.99";
-  return `P = ${keepBelowCut(p, (k) => p.toPrecision(2 + k))}`;
-}
-
 /** Display order of the analysis categories in the Analyze dialog. */
 export const CATEGORY_ORDER = ["Describe & explore", "Compare groups", "Relationships & curves", "Counts & diagnostics", "Survival", "Multivariable models"];
+
+/** The results of these analyses of table t, each tagged with its analysis id (copies: the cached sheets stay untouched). */
+export function resultsWithIds(analyses: AnalysisSpec[], t: DataTable | undefined): ResultSheet[] {
+  if (!t) return [];
+  return analyses.filter((a) => a.tableId === t.id).map((a) => ({ ...runAnalysis(a, t), sourceId: a.id }));
+}

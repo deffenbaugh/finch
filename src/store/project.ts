@@ -25,6 +25,7 @@ export type Dialog =
   | { kind: "uniform"; graphIds: string[]; sourceId: string }
   | { kind: "settings" }
   | { kind: "pSource"; graphId: string; onlySignificant: boolean }
+  | { kind: "newGraph"; tableId?: string }
   | null;
 
 interface State {

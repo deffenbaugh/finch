@@ -5,6 +5,7 @@
  */
 import type { GraphFormat, GraphSpec } from "../types";
 import { MM_PER_PT, svgSize } from "./export";
+import { autoGraphTitleSize } from "./styles";
 
 export interface JournalSpec {
   id: string;
@@ -195,12 +196,14 @@ export function checkFigure(svg: string, spec: JournalSpec, widthMm: number | nu
  * (no scaling on export): the plot area is resized and every font size is set in proportion to the body
  * text. `measure` renders the graph with a format and returns its SVG size in points.
  */
-export function fitFormat(g: GraphSpec, widthMm: number, textPt: number, measure: (f: GraphFormat) => { w: number; h: number }, maxHeightMm?: number): GraphFormat {
+export function fitFormat(g: GraphSpec, widthMm: number, textPt: number, measure: (f: GraphFormat) => { w: number; h: number }, maxHeightMm?: number, maxFontPt?: number): GraphFormat {
   const f: GraphFormat = structuredClone(g.format);
   const k = textPt / f.fontSize;
   const scaleFont = (v: number | null | undefined) => (v == null ? v : Math.round(v * k * 10) / 10);
   f.fontSize = textPt;
   f.titleFontSize = scaleFont(f.titleFontSize) ?? null;
+  // the graph title is drawn 3 pt above the body text unless set; keep it within the journal's largest size
+  if (maxFontPt && f.title.trim() && (f.titleFontSize ?? autoGraphTitleSize(textPt)) > maxFontPt) f.titleFontSize = maxFontPt;
   f.legendFontSize = scaleFont(f.legendFontSize) ?? null;
   for (const ax of [f.xAxis, f.yAxis, f.y2Axis]) {
     if (!ax) continue;

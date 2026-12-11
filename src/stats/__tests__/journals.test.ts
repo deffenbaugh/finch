@@ -36,7 +36,7 @@ describe("journal figure check", () => {
       q.graphs[0].format = f;
       return svgSize(graphPicture(q, g.id)!.svg);
     };
-    const f = fitFormat(g, 89, targetTextPt(nature), measure, nature.maxHeightMm);
+    const f = fitFormat(g, 89, targetTextPt(nature), measure, nature.maxHeightMm, nature.maxFontPt);
     expect(f.fontSize).toBe(6);
     p.graphs[0].format = f;
     const fitted = graphPicture(p, g.id)!.svg;

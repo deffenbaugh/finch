@@ -54,6 +54,8 @@ html.dark .border-black\/20:not(.keep-light) { border-color: hsl(0.0 0.0% 80.0% 
 html.dark .border-\[\#9fb0c3\]:not(.keep-light) { border-color: hsl(211.7 17.3% 38.4%); }
 html.dark .hover\:border-sp-blue:hover:not(.keep-light) { border-color: hsl(212.0 51.6% 56.6%); }
 html.dark .bg-sp-border:not(.keep-light) { background-color: hsl(212.7 19.2% 25.0%); }
+html.dark .text-\[\#3b4a5c\]:not(.keep-light) { color: hsl(212.7 19.7% 70.3%); }
+html.dark .hover\:bg-\[\#dbe6f3\]:hover:not(.keep-light) { background-color: hsl(212.5 37.5% 19.0%); }
 html.dark .border-\[\#f0c36d\]:not(.keep-light) { border-color: hsl(39.4 61.0% 38.9%); }
 html.dark .bg-\[\#fff8e1\]:not(.keep-light) { background-color: hsl(46.0 75.0% 16.2%); }
 html.dark .text-\[\#7a5a00\]:not(.keep-light) { color: hsl(44.3 90.0% 74.9%); }
@@ -85,7 +87,6 @@ html.dark .bg-\[\#f2f7ff\]:not(.keep-light) { background-color: hsl(216.9 75.0% 
 html.dark .hover\:bg-\[\#f3f6fa\]:hover:not(.keep-light) { background-color: hsl(214.3 30.9% 14.2%); }
 html.dark .bg-\[\#dbe9fb\]:not(.keep-light) { background-color: hsl(213.8 60.0% 17.8%); }
 html.dark .border-\[\#c5d0dc\]:not(.keep-light) { border-color: hsl(211.3 18.5% 30.9%); }
-html.dark .text-\[\#3b4a5c\]:not(.keep-light) { color: hsl(212.7 19.7% 70.3%); }
 html.dark .bg-\[\#2f6fbd\]:not(.keep-light) { background-color: hsl(213.0 45.1% 54.5%); }
 html.dark .border-\[\#2f6fbd\]:not(.keep-light) { border-color: hsl(213.0 45.1% 52.2%); }
 html.dark .bg-\[\#e3eefb\]:not(.keep-light) { background-color: hsl(212.5 56.3% 16.5%); }
@@ -105,12 +106,13 @@ html.dark .bg-\[\#d9dfe7\]:not(.keep-light) { background-color: hsl(214.3 16.9% 
 html.dark .hover\:text-sp-blue:hover:not(.keep-light) { color: hsl(212.0 62.0% 62.8%); }
 html.dark .bg-\[\#fff3cd\]:not(.keep-light) { background-color: hsl(45.6 75.0% 19.3%); }
 html.dark .text-\[\#7a5300\]:not(.keep-light) { color: hsl(40.8 90.0% 74.9%); }
-html.dark .hover\:bg-\[\#dbe6f3\]:hover:not(.keep-light) { background-color: hsl(212.5 37.5% 19.0%); }
 html.dark .border-\[\#e1e7ee\]:not(.keep-light) { border-color: hsl(212.3 20.7% 25.5%); }
 html.dark .hover\:bg-\[\#dbe9fb\]:hover:not(.keep-light) { background-color: hsl(213.8 60.0% 17.8%); }
 html.dark .hover\:text-\[\#22303f\]:hover:not(.keep-light) { color: hsl(211.0 26.9% 78.8%); }
 html.dark .border-\[\#e6ebf1\]:not(.keep-light) { border-color: hsl(212.7 21.2% 24.6%); }
 html.dark .text-\[\#1f5fa8\]:not(.keep-light) { color: hsl(212.0 62.0% 62.8%); }
+html.dark .border-\[\#d5dee8\]:not(.keep-light) { border-color: hsl(211.6 21.9% 27.6%); }
+html.dark .bg-\[\#f6f9fc\]:not(.keep-light) { background-color: hsl(210.0 37.5% 13.4%); }
 html.dark .bg-\[\#e8f5e9\]:not(.keep-light) { background-color: hsl(124.6 29.5% 16.7%); }
 html.dark .bg-\[\#fdecea\]:not(.keep-light) { background-color: hsl(6.3 62.0% 15.1%); }
 html.dark .text-\[\#b71c1c\]:not(.keep-light) { color: hsl(0.0 66.1% 60.9%); }
@@ -163,6 +165,12 @@ html.dark .hover\:border-\[\#8fb3dc\]:hover:not(.keep-light) { border-color: hsl
 html.dark .hover\:bg-\[\#f3f8fd\]:hover:not(.keep-light) { background-color: hsl(210.0 53.6% 13.7%); }
 html.dark .group:hover .group-hover\:text-\[\#2f6db5\]:not(.keep-light) { color: hsl(212.2 52.9% 58.2%); }
 html.dark .text-\[\#2c4a33\]:not(.keep-light) { color: hsl(134.0 22.9% 75.5%); }
+html.dark .border-\[\#7aa7d9\]:not(.keep-light) { border-color: hsl(211.6 41.7% 40.1%); }
+html.dark .border-\[\#c5d3e3\]:not(.keep-light) { border-color: hsl(212.0 26.2% 30.1%); }
+html.dark .border-\[\#9a6bd1\]:not(.keep-light) { border-color: hsl(267.6 39.4% 42.8%); }
+html.dark .bg-\[\#f1e9fb\]:not(.keep-light) { background-color: hsl(266.7 51.9% 15.6%); }
+html.dark .text-\[\#4b2a78\]:not(.keep-light) { color: hsl(265.4 43.3% 68.6%); }
+html.dark .hover\:border-\[\#7aa7d9\]:hover:not(.keep-light) { border-color: hsl(211.6 41.7% 40.1%); }
 html.dark .text-\[\#8a5a00\]:not(.keep-light) { color: hsl(39.1 90.0% 72.4%); }
 html.dark .text-\[\#455a64\]:not(.keep-light) { color: hsl(199.4 16.5% 67.5%); }
 html.dark .bg-\[\#f4f6f9\]:not(.keep-light) { background-color: hsl(216.0 22.1% 14.2%); }

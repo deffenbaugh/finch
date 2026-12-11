@@ -60,7 +60,8 @@ import {
 import { useStore, findGraph, findTable } from "../store/project";
 import { PALETTES } from "../lib/palettes";
 import type { ErrorBarMode, GraphFormat, GraphKind, NumberFormat, PaletteId, ShapeKind } from "../types";
-import { activeGraphId, addGraphFor, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, relabelBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
+import { activeGraphId, applyGraphPrefsToProject, newGraphAsk, changeGraphKind, excludeOutliers, includeAllValues, addInfo, addLayout, addPValueBrackets, relabelBrackets, removeAllBrackets, currentTableId, duplicateSheet, deleteCurrentSheet, exportAllGraphs, exportCurrent, exportTable, importData, newProject, notify, openProject, saveProject } from "../lib/actions";
+import { getSettings } from "../lib/settings";
 import { allowedGraphKinds, formatCompatible, hasCategoryAxis } from "../lib/factory";
 import { ANALYSES } from "../lib/analyses";
 import { runCommand, broadcast } from "../lib/commands";
@@ -527,13 +528,13 @@ export function Ribbon() {
             title="New sheet"
             menu={[
               { label: "Data table…", onClick: () => setDialog({ kind: "welcome" }) },
-              { label: "Graph of the current data", disabled: !tableId, onClick: () => tableId && addGraphFor(tableId) },
+              { label: "Graph…", disabled: !project.tables.length, onClick: () => newGraphAsk() },
               { label: "Analysis…", disabled: !tableId, onClick: () => tableId && setDialog({ kind: "analyze", tableId }) },
               { label: "Layout", onClick: addLayout },
               { label: "Notes sheet", onClick: addInfo },
             ]}
           />
-          <Tool icon={<BarChart3 size={17} />} title="New graph of this data table" onClick={() => tableId && addGraphFor(tableId)} disabled={!tableId} />
+          <Tool icon={<BarChart3 size={17} />} title="New graph" onClick={() => newGraphAsk()} disabled={!project.tables.length} />
         </Row2>
       </Group>
       {/* ---------------- Statistics */}
@@ -642,10 +643,10 @@ export function Ribbon() {
         <Row2>
           <Tool
             icon={<Wand2 size={17} />}
-            title="Format like another graph"
-            disabled={!graph || !otherGraphs.length}
-            menu={
-              otherGraphs.length
+            title="Format like another graph or a style profile"
+            disabled={!graph}
+            menu={[
+              ...(otherGraphs.length
                 ? [
                     {
                       label: "Apply this graph's formatting to other graphs…",
@@ -654,8 +655,12 @@ export function Ribbon() {
                     { sep: true },
                     ...otherGraphs.map((g) => ({ label: g.name, onClick: () => copyFormatFrom(g.id) })),
                   ]
-                : [{ label: "No other graphs", disabled: true }]
-            }
+                : [{ label: "No other graphs", disabled: true }]),
+              { sep: true },
+              ...(getSettings().graphProfiles.length
+                ? getSettings().graphProfiles.map((pr) => ({ label: `Style profile: ${pr.name}`, onClick: () => gid && applyGraphPrefsToProject([gid], pr, `style profile “${pr.name}”`) }))
+                : [{ label: "No style profiles yet (Settings ▸ Graph preferences)", disabled: true }]),
+            ]}
           />
           <Tool
             icon={<BarChart3 size={17} />}
@@ -732,6 +737,7 @@ export function Ribbon() {
             menu={[
               { label: "Add P values from results", onClick: () => gid && addPValueBrackets(gid) },
               { label: "Significant comparisons only", onClick: () => gid && addPValueBrackets(gid, true) },
+              { label: "Remove all brackets", disabled: !graph?.brackets.length, onClick: () => gid && removeAllBrackets(gid) },
               { sep: true },
               { label: "Asterisks (*, **, ns)", checked: fmt?.pLabelStyle === "stars", onClick: () => (setFmt({ pLabelStyle: "stars" }, "pls"), gid && relabelBrackets(gid)) },
               { label: "P values, 2 significant digits (P = 0.89)", checked: fmt?.pLabelStyle === "exact", onClick: () => (setFmt({ pLabelStyle: "exact" }, "pls"), gid && relabelBrackets(gid)) },

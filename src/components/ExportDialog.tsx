@@ -55,7 +55,7 @@ export function ExportDialog({ target, onClose }: { target: ExportTarget; onClos
       g.format = f;
       return svgSize(m.graphPicture(q, graph.id)!.svg);
     };
-    const f = fitFormat(graph, widthMm, targetTextPt(journal), measure, journal.maxHeightMm);
+    const f = fitFormat(graph, widthMm, targetTextPt(journal), measure, journal.maxHeightMm, journal.maxFontPt);
     useStore.getState().apply((d) => {
       const g = d.graphs.find((x) => x.id === graph.id);
       if (g) g.format = f;

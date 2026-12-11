@@ -6,12 +6,13 @@ import type { AnalysisSpec, AxisFormat, Bracket, DataTable, EntryMode, GraphForm
 import type { ResultSheet } from "./analysisKit";
 import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout, newTable } from "./factory";
 import { uid } from "./ids";
-import { getSettings, setSettings } from "./settings";
+import { getSettings, setSettings, type GraphStyle } from "./settings";
+import { groupVarName } from "./graphVars";
 import { applyTableContent, applyTableContentMaps, parseTableCsv, shortPath, tableCsvRows, tableHasLabelColumn, templateFileName, templateRows, type TableContent } from "./templates";
 import { remapFormulaKeys, rewriteFormulaRefs } from "./formulas";
 import * as S from "../stats";
 import { decodeText, openFile, parseDelimited, parseProjectWithWarnings, pickDirectory, readTextFromPath, rowsToCsv, rowsToXlsx, saveFile, serializeProject, writeTextToPath, writeToPath, xlsxToRowsInfo } from "./io";
-import { analysisInfo, bracketLabel, runAnalysis } from "./analyses";
+import { analysisInfo, bracketLabel, liveBracketLabel, resultsWithIds, runAnalysis } from "./analyses";
 import { elementToSvgString, exportElement, renderForExport, svgToPngBytes, type ExportFormat } from "./export";
 import { GraphView, graphOuterSize } from "../graph/GraphView";
 import { LayoutPage, pageCount, pageSize, shownLayoutPage } from "../components/LayoutPage";
@@ -325,8 +326,18 @@ export function duplicateSheet(sel: Selection | null = st().selection) {
     const t = findTable(p, sel.id);
     if (!t) return;
     const nt: DataTable = { ...structuredClone(t), id: uid("tb"), name: copyName(t.name) };
-    const graphs = p.graphs.filter((g) => g.tableId === t.id).map((g) => ({ ...structuredClone(g), id: uid("gr"), tableId: nt.id, name: copyName(g.name) }));
     const analyses = p.analyses.filter((a) => a.tableId === t.id).map((a) => ({ ...structuredClone(a), id: uid("an"), tableId: nt.id, name: copyName(a.name) }));
+    // the copied graphs take their P values from the copied analyses (of the new table), never from the original's
+    const newId = new Map(p.analyses.filter((a) => a.tableId === t.id).map((a, i) => [a.id, analyses[i].id]));
+    const graphs = p.graphs
+      .filter((g) => g.tableId === t.id)
+      .map((g) => {
+        const ng: GraphSpec = { ...structuredClone(g), id: uid("gr"), tableId: nt.id, name: copyName(g.name) };
+        if (ng.format.title === t.name) ng.format.title = nt.name;
+        if (ng.pSourceId) ng.pSourceId = newId.get(ng.pSourceId);
+        ng.brackets = ng.brackets.map((b) => (b.sourceId ? { ...b, sourceId: newId.get(b.sourceId) } : b)).filter((b) => !("sourceId" in b) || b.sourceId);
+        return ng;
+      });
     st().apply((d) => {
       d.tables.push(nt);
       d.graphs.push(...graphs);
@@ -358,6 +369,27 @@ export function duplicateSheet(sel: Selection | null = st().selection) {
     st().apply((d) => void d.infos.push(ni));
     st().select({ type: "info", id: ni.id });
   }
+}
+
+/**
+ * Rename a sheet. Renaming a data table also renames its graphs that carry the table's name
+ * ("Old", "Old (2)", "Old copy" → "New", "New (2)", "New copy") and graph titles that are the table's name.
+ */
+export function renameSheet(sel: Selection, name: string) {
+  const n = name.trim();
+  if (!n) return;
+  st().apply((d) => {
+    const lists: Record<Selection["type"], Array<{ id: string; name: string }>> = { table: d.tables, info: d.infos, analysis: d.analyses, graph: d.graphs, layout: d.layouts };
+    const it = lists[sel.type].find((x) => x.id === sel.id);
+    if (!it || it.name === n) return;
+    const old = it.name;
+    it.name = n;
+    if (sel.type !== "table") return;
+    for (const g of d.graphs.filter((x) => x.tableId === sel.id)) {
+      if (g.name === old || g.name.startsWith(`${old} (`) || g.name.startsWith(`${old} copy`)) g.name = n + g.name.slice(old.length);
+      if (g.format.title === old) g.format.title = n;
+    }
+  });
 }
 
 /** Name of a sheet as the navigator shows it. */
@@ -440,8 +472,7 @@ export async function exportTable(t: DataTable, format: "csv" | "xlsx", opts: { 
 }
 
 export function resultsForTable(p: Project, tableId: string) {
-  const t = findTable(p, tableId);
-  return p.analyses.filter((a) => a.tableId === tableId).map((a) => runAnalysis(a, t));
+  return resultsWithIds(p.analyses, findTable(p, tableId));
 }
 
 /** Export the selected graph or layout (or the first graph of a selected table). */
@@ -486,6 +517,14 @@ export function addGraphFor(tableId: string, kind?: GraphKind) {
   const g = newGraph(t, kind, count ? `${t.name} (${count + 1})` : t.name);
   st().apply((d) => void d.graphs.push(g));
   st().select({ type: "graph", id: g.id });
+}
+
+/** New graph: with more than one data table, asks which table (and which type of graph) to use. */
+export function newGraphAsk(tableId = currentTableId()) {
+  const p = st().project;
+  if (!p.tables.length) return notify("Make a data table first (New ▸ Data table).");
+  if (p.tables.length === 1) return addGraphFor(p.tables[0].id);
+  st().setDialog({ kind: "newGraph", tableId });
 }
 
 /** New layout: asks which graphs to place on it. */
@@ -535,7 +574,7 @@ export const UNIFORM_PARTS: Array<{ id: UniformPart; label: string; hint: string
 
 const AXIS_FONT_KEYS = ["titleFontSize", "titleBold", "titleItalic", "titleColor", "labelFontSize", "labelBold", "labelColor"] as const;
 const AXIS_RANGE_KEYS = ["scale", "auto", "min", "max", "major", "minorCount", "reverse", "symlogConstant", "logNonPositive", "breakEnabled", "breakFrom", "breakTo", "breakPosition"] as const;
-const AXIS_STYLE_KEYS = ["show", "thickness", "color", "tickDir", "tickLength", "minorTickLength", "labelAngle", "grid", "gridColor", "gridWidth", "gridDash", "minorGrid", "numberFormat", "decimals", "thousands", "prefix", "suffix", "showLabels", "dateFormat", "dateBase"] as const;
+const AXIS_STYLE_KEYS = ["show", "thickness", "color", "tickDir", "tickLength", "minorTickLength", "labelAngle", "labelGap", "titleGap", "grid", "gridColor", "gridWidth", "gridDash", "minorGrid", "numberFormat", "decimals", "thousands", "prefix", "suffix", "showLabels", "dateFormat", "dateBase"] as const;
 
 /** Graph-level keys copied by each part of "apply formatting to other graphs". */
 export const UNIFORM_FORMAT_KEYS = {
@@ -545,7 +584,7 @@ export const UNIFORM_FORMAT_KEYS = {
   frame: ["frame", "axisOffset", "xAxisAt", "plotBackground", "pageBackground"],
   legend: ["showLegend", "legendPosition", "legendFrame", "legendDx", "legendDy"],
   data: [
-    "palette", "errorBar", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers", "centerLine", "connectLine", "pairedLines",
+    "horizontal", "palette", "errorBar", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers", "centerLine", "connectLine", "pairedLines",
     "showFit", "showBand", "showCensorTicks", "kmShowBand", "kmAtRisk", "kmCensorStyle", "datasetDefaults", "floatMode", "bubbleMaxSize", "ecdfScale",
     "forestShowValues", "histCumulative", "histRelative", "heatPalette", "heatShowValues", "heatDecimals", "pieLabels", "pieDecimals",
   ],
@@ -698,6 +737,76 @@ export function addPValueBrackets(graphId: string, onlySignificant = false, sour
   notify(`Added ${picked.length} significance bracket${picked.length === 1 ? "" : "s"} from “${chosen.analysis.name}”`);
 }
 
+/** Draw a category graph sideways (or upright again). Width and height swap, so the bars keep their length. */
+export function setHorizontal(graphId: string, on: boolean) {
+  st().apply((d) => {
+    const g = d.graphs.find((x) => x.id === graphId);
+    if (!g || !!g.format.horizontal === on) return;
+    if (on) g.format.horizontal = true;
+    else delete g.format.horizontal;
+    [g.format.width, g.format.height] = [g.format.height, g.format.width];
+  });
+}
+
+/**
+ * Choose what a graph of a Multiple-variables table shows: variable `vars.y` split into groups (undefined: every
+ * variable side by side). Axis titles that named the old choice follow; brackets of the old groups are removed.
+ */
+export function setGraphVars(graphId: string, vars: GraphSpec["vars"]) {
+  st().apply((d) => {
+    const g = d.graphs.find((x) => x.id === graphId);
+    const t = g && d.tables.find((x) => x.id === g.tableId);
+    if (!g || !t) return;
+    const name = (v: GraphSpec["vars"], axis: "x" | "y") => (v ? (axis === "y" ? t.datasets[v.y]?.title ?? "" : groupVarName(t, v.group)) : "");
+    const before = g.vars;
+    if (JSON.stringify(before ?? null) === JSON.stringify(vars ?? null)) return;
+    for (const axis of ["x", "y"] as const) {
+      const a = axis === "x" ? g.format.xAxis : g.format.yAxis;
+      const old = name(before, axis);
+      if (!a.title.trim() || a.title === old || a.title === (axis === "x" ? "X axis" : "Y axis") || (axis === "x" && a.title === "Variable")) a.title = name(vars, axis);
+    }
+    // a title that was the table's or the old variable's name names the variable now shown
+    const oldTitle = before ? name(before, "y") : t.name;
+    if (g.format.title && g.format.title === oldTitle) g.format.title = vars ? name(vars, "y") : t.name;
+    if (vars) g.vars = vars;
+    else delete g.vars;
+    if (before?.group !== vars?.group || !vars || !before) {
+      g.brackets = [];
+      delete g.pSourceId;
+    }
+  }, `vars-${graphId}`);
+}
+
+/** One graph like this one (same groups and formatting) for every other variable of its table. */
+export function graphEveryVariable(graphId: string) {
+  const p = st().project;
+  const g = findGraph(p, graphId);
+  const t = g && findTable(p, g.tableId);
+  if (!g?.vars || !t) return;
+  const made: GraphSpec[] = [];
+  t.datasets.forEach((dset, i) => {
+    if (i === g.vars!.y || i === g.vars!.group) return;
+    if (p.graphs.some((x) => x.tableId === t.id && x.vars?.y === i && x.vars?.group === g.vars!.group && x.kind === g.kind)) return;
+    const ng: GraphSpec = { ...structuredClone(g), id: uid("gr"), name: `${t.name}: ${dset.title}`, vars: { ...g.vars!, y: i }, brackets: [] };
+    delete ng.pSourceId;
+    const oldY = t.datasets[g.vars!.y]?.title ?? "";
+    if (ng.format.yAxis.title === oldY) ng.format.yAxis.title = dset.title;
+    if (ng.format.title === oldY) ng.format.title = dset.title;
+    made.push(ng);
+  });
+  if (!made.length) return notify("Every variable already has a graph like this one.");
+  st().apply((d) => void d.graphs.push(...made));
+  notify(`Made ${made.length} graph${made.length === 1 ? "" : "s"}, one for each variable`);
+}
+
+/** Take every significance bracket off a graph. */
+export function removeAllBrackets(graphId: string) {
+  const g = findGraph(st().project, graphId);
+  if (!g?.brackets.length) return notify("This graph has no significance brackets.");
+  st().apply((d) => void (d.graphs.find((x) => x.id === graphId)!.brackets = []));
+  notify(`Removed ${g.brackets.length} significance bracket${g.brackets.length === 1 ? "" : "s"}`);
+}
+
 /** Use another results sheet for a graph's P values; brackets already on the graph are redrawn from it. */
 export function setGraphPSource(graphId: string, analysisId: string) {
   const g = findGraph(st().project, graphId);
@@ -725,6 +834,11 @@ export function bracketP(graphId: string, keyA: string, keyB: string, sourceId?:
   return bracketSource(p, g, { keyA, keyB, sourceId })?.p;
 }
 
+/** The label a bracket shows on the graph now (it follows the current results unless typed by hand). */
+export function shownBracketLabel(p: Project, g: GraphSpec, b: Bracket): string {
+  return liveBracketLabel(b, resultsForTable(p, g.tableId), g.format.pLabelStyle, g.pSourceId) ?? "(no P value)";
+}
+
 /** Re-label existing brackets after switching between stars and exact P values. */
 export function relabelBrackets(graphId: string) {
   const p = st().project;
@@ -737,6 +851,7 @@ export function relabelBrackets(graphId: string) {
 function relabelInDraft(p: Project, gg: Project["graphs"][number]) {
   if (!gg.brackets.length) return;
   gg.brackets.forEach((b) => {
+    if (b.custom) return;
     const s = bracketSource(p, gg, b);
     if (s) b.label = bracketLabel(s.p, gg.format.pLabelStyle);
   });
@@ -1049,6 +1164,15 @@ export function remapTableReferences(d: Project, tableId: string, maps: { ds?: (
     return nr == null || nc == null ? null : `${nr}:${nc}`;
   };
   for (const g of d.graphs.filter((x) => x.tableId === tableId)) {
+    // a graph of chosen variables follows its variables; its styles and brackets belong to its groups
+    if (g.vars) {
+      if (!maps.ds) continue;
+      const y = ds(g.vars.y);
+      const grp = typeof g.vars.group === "number" ? ds(g.vars.group) : g.vars.group;
+      if (y == null) delete g.vars;
+      else g.vars = { y, ...(grp != null ? { group: grp } : {}) };
+      continue;
+    }
     if (g.datasetStyles && maps.ds) {
       const ns: NonNullable<typeof g.datasetStyles> = {};
       for (const [k, v] of Object.entries(g.datasetStyles)) {
@@ -1124,14 +1248,14 @@ export function graphPrefsFromGraph(graphId: string) {
 }
 
 /** Restyle every graph in the project with the Graph preferences (titles, ranges, sizes and brackets are kept). */
-export function applyGraphPrefsToProject() {
-  const s = getSettings();
+export function applyGraphPrefsToProject(graphIds?: string[], style: GraphStyle = getSettings(), what = "graph preferences") {
+  const s = style;
   const gp = s.graph;
-  const n = st().project.graphs.length;
+  const n = graphIds ? graphIds.length : st().project.graphs.length;
   if (!n) return notify("This project has no graphs yet.");
   const before = st().project;
   st().apply((d) => {
-    for (const g of d.graphs) {
+    for (const g of d.graphs.filter((x) => !graphIds || graphIds.includes(x.id))) {
       const f = g.format;
       // only the keys that make sense as defaults (never sizes, titles or ranges); survival percent goes
       // through applyKmPercent so a manual Y range is rescaled with it
@@ -1150,7 +1274,7 @@ export function applyGraphPrefsToProject() {
       relabelInDraft(before, g); // one undo step for the whole change
     }
   });
-  notify(`Applied graph preferences to ${n} graph${n === 1 ? "" : "s"}`);
+  notify(`Applied ${what} to ${n} graph${n === 1 ? "" : "s"}`);
 }
 
 // ------------------------------------------------------------------ CSV templates and linked files

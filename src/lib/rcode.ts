@@ -14,7 +14,7 @@ import * as S from "../stats";
 import { MODELS } from "../stats/nonlinear";
 import { columnValues, contingencyMatrix, groupedCells, isSummaryMode, nestedSubjects, summarize, usable, usedRows, xyPoints } from "./tableData";
 import { subcolumnCount } from "./factory";
-import { all, analysisInfo, dsHasValues, dsTitle, factorRowLabel, mvRows } from "./analyses";
+import { all, rowFactorName, analysisInfo, dsHasValues, dsTitle, factorRowLabel, mvRows } from "./analyses";
 import { nonlinFitOptions, nonlinModel } from "./analyses/models";
 import { parseThreeWayLayout } from "./analyses/groups";
 import pkg from "../../package.json";
@@ -815,7 +815,7 @@ function generate(spec: AnalysisSpec, t: DataTable, s: Script) {
             }
         longFrame(s, rowsOut, t, list);
         s.add("d$subject <- factor(d$subject)");
-        const fr = o.factorNames?.[0]?.trim() || "Row factor";
+        const fr = rowFactorName(o, t);
         const fc = o.factorNames?.[1]?.trim() || "Column factor";
         const perSubject = new Map<string, number>();
         rowsOut.forEach((x) => perSubject.set(x.subj, (perSubject.get(x.subj) ?? 0) + 1));
@@ -875,7 +875,7 @@ function generate(spec: AnalysisSpec, t: DataTable, s: Script) {
       s.add(`fit <- lm(value ~ ${one ? "rowf + colf" : "rowf * colf"}, data = d)`, "car::Anova(fit, type = 3)");
       if (one) s.note("One value per cell: the interaction can't be tested, so the model has main effects only (as in Finch).");
       else s.check("car::Anova(fit, type = 3)['rowf:colf', 'F value']", "Interaction", { section: "Source of Variation", col: 5, num: 0 });
-      s.check(`car::Anova(fit, type = 3)['rowf', 'Pr(>F)']`, o.factorNames?.[0]?.trim() || "Row factor", { section: "Source of Variation", col: 2 });
+      s.check(`car::Anova(fit, type = 3)['rowf', 'Pr(>F)']`, rowFactorName(o, t), { section: "Source of Variation", col: 2 });
       const post = o.postHoc ?? "sidak";
       if (post !== "none" && !one) {
         s.blank().comment(`Comparisons ${(o.compare ?? "withinRows") === "withinRows" ? "between data sets within each row" : "of cell means"} use the residual mean square`);

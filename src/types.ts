@@ -22,6 +22,8 @@ export interface DataTable {
   /** X values (XY) or survival times (Survival). */
   x: Cell[];
   rowTitles: string[];
+  /** Grouped tables: name of the factor the rows stand for ("Genotype", "Time"); empty = "Row factor". */
+  rowFactorTitle?: string;
   datasets: DataSet[];
   nRows: number;
   /** Excluded cells: keys "ds:sub:row" (ds = -1 for the X column). */
@@ -339,7 +341,12 @@ export interface AxisFormat {
   major: number | null;
   minorCount: number;
   tickDir: "out" | "in" | "cross" | "none";
+  /** X axis: angle of the tick labels, -90 to 90 (0 = level, tilted automatically when they would overlap; negative tilts the other way). */
   labelAngle: number;
+  /** Extra space between the axis and its numbers / labels, in points (can be negative to pull them closer). */
+  labelGap?: number;
+  /** Extra space between the numbers / labels and the axis title, in points. */
+  titleGap?: number;
   grid: boolean;
   // ---- appearance
   show: boolean;
@@ -514,6 +521,8 @@ export interface PartStyle {
 }
 
 export interface GraphFormat {
+  /** Bars, dots and boxes run sideways: groups down the left, values along the bottom (category graphs only). */
+  horizontal?: boolean;
   width: number;
   height: number;
   title: string;
@@ -616,6 +625,8 @@ export interface Bracket {
   style?: Partial<BracketStyle>;
   /** The analysis (results sheet) the P value came from. */
   sourceId?: string;
+  /** The label was typed by hand: it no longer follows the P value of the results sheet. */
+  custom?: boolean;
 }
 
 export interface GraphSpec {
@@ -630,6 +641,11 @@ export interface GraphSpec {
   shapes?: GraphShape[];
   /** The analysis whose results the significance brackets use, when several analyses compare the same groups. */
   pSourceId?: string;
+  /**
+   * Multiple-variables tables: the graph shows variable `y` (a data set index), split into groups by the
+   * values of variable `group` or by the row titles ("rows"). Unset: every variable side by side.
+   */
+  vars?: { y: number; group?: number | "rows" };
 }
 
 export interface LayoutPanel {

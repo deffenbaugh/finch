@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Minus, Link2, Trash2, Sigma, Workflow } from "lucide-react";
+import { Plus, Minus, Link2, Trash2, Sigma, Workflow, ZoomIn, ZoomOut } from "lucide-react";
 import type { DataTable } from "../types";
 import { useStore, findTable } from "../store/project";
 import { letter, newDataSet, subcolumnCount, TABLE_KIND_LABEL } from "../lib/factory";
@@ -153,6 +153,16 @@ export function parseClipboardGrid(text: string, opts: { intoTitle?: boolean } =
 const ROW_H = 22;
 /** Tables with more rows than this draw only the rows near the visible part. */
 const WINDOW_FROM = 150;
+const GRID_ZOOM_MIN = 0.5;
+const GRID_ZOOM_MAX = 3;
+function readGridZoom(): number {
+  try {
+    const v = Number(localStorage.getItem("finch.gridZoom"));
+    return Number.isFinite(v) && v >= GRID_ZOOM_MIN && v <= GRID_ZOOM_MAX ? v : 1;
+  } catch {
+    return 1;
+  }
+}
 /** Rows drawn above and below the visible part. */
 const ROW_MARGIN = 40;
 
@@ -177,7 +187,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   // Open editors remember their table, so text still being typed is saved to the right
   // table even when the sheet changes. The refs mirror the state synchronously.
   type CellEdit = { tableId: string; r: number; c: number; text: string; typed?: boolean };
-  type HeaderEdit = { tableId: string; ds: number | "x"; text: string };
+  type HeaderEdit = { tableId: string; ds: number | "x" | "rows"; text: string };
   const [editing, setEditingState] = React.useState<CellEdit | null>(null);
   const editingRef = React.useRef<CellEdit | null>(null);
   const setEditing = (e: (Omit<CellEdit, "tableId"> & { tableId?: string }) | null) => {
@@ -192,7 +202,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   const copyHeadingsRef = React.useRef(false);
   const [headerEdit, setHeaderEditState] = React.useState<HeaderEdit | null>(null);
   const headerRef = React.useRef<HeaderEdit | null>(null);
-  const setHeaderEdit = (h: { ds: number | "x"; text: string } | null) => {
+  const setHeaderEdit = (h: { ds: number | "x" | "rows"; text: string } | null) => {
     const v = h ? { ...h, tableId: t.id } : null;
     headerRef.current = v;
     setHeaderEditState(v);
@@ -496,6 +506,50 @@ export function DataGrid({ table: t }: { table: DataTable }) {
 
   // Long tables: draw only the rows near the visible part (plus a margin); spacer rows keep the scroll height.
   const [view, setView] = React.useState({ top: 0, height: 900 });
+  // zoom of the grid (pinch, ⌘+ / ⌘-, or the buttons above it); remembered on this Mac for every table
+  const [zoom, setZoomState] = React.useState(() => readGridZoom());
+  const setZoom = (f: (z: number) => number) =>
+    setZoomState((z) => {
+      const v = Math.max(GRID_ZOOM_MIN, Math.min(GRID_ZOOM_MAX, Math.round(f(z) * 100) / 100));
+      try {
+        localStorage.setItem("finch.gridZoom", String(v));
+      } catch {
+        /* ignore */
+      }
+      return v;
+    });
+  const rowH = ROW_H * zoom;
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let factor = 1;
+    let frame = 0;
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      factor *= Math.exp(-e.deltaY * 0.01);
+      frame ||= requestAnimationFrame(() => {
+        const f = factor;
+        factor = 1;
+        frame = 0;
+        setZoom((z) => z * f);
+      });
+    };
+    const onCmd = (e: Event) => {
+      const c = (e as CustomEvent<string>).detail;
+      if (c === "zoomIn") setZoom((z) => Math.round(z * 10 + 1) / 10);
+      if (c === "zoomOut") setZoom((z) => Math.round(z * 10 - 1) / 10);
+      if (c === "zoomActual") setZoom(() => 1);
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("sp-command", onCmd);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      window.removeEventListener("sp-command", onCmd);
+      cancelAnimationFrame(frame);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  React.useEffect(() => onGridScroll(), [zoom]); // eslint-disable-line react-hooks/exhaustive-deps
   const viewFrame = React.useRef(0);
   const onGridScroll = () => {
     if (viewFrame.current) return;
@@ -507,8 +561,8 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   };
   React.useEffect(() => () => cancelAnimationFrame(viewFrame.current), []);
   const windowed = displayRows > WINDOW_FROM;
-  const firstRow = windowed ? Math.max(0, Math.floor(view.top / ROW_H) - ROW_MARGIN) : 0;
-  const lastRow = windowed ? Math.min(displayRows, Math.ceil((view.top + view.height) / ROW_H) + ROW_MARGIN) : displayRows;
+  const firstRow = windowed ? Math.max(0, Math.floor(view.top / rowH) - ROW_MARGIN) : 0;
+  const lastRow = windowed ? Math.min(displayRows, Math.ceil((view.top + view.height) / rowH) + ROW_MARGIN) : displayRows;
 
   // Keep the focused cell visible
   React.useEffect(() => {
@@ -517,8 +571,8 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     if (el) el.scrollIntoView({ block: "nearest", inline: "nearest" });
     else if (box) {
       // a row that is not drawn yet (e.g. ⌘↓ to the end of a long table): scroll to it first
-      const y = sel.r1 * ROW_H;
-      if (y < box.scrollTop || y > box.scrollTop + box.clientHeight - 3 * ROW_H) box.scrollTop = Math.max(0, y - box.clientHeight / 2);
+      const y = sel.r1 * rowH;
+      if (y < box.scrollTop || y > box.scrollTop + box.clientHeight - 3 * rowH) box.scrollTop = Math.max(0, y - box.clientHeight / 2);
       onGridScroll();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -625,7 +679,10 @@ export function DataGrid({ table: t }: { table: DataTable }) {
       const tt = d.tables.find((x) => x.id === h.tableId);
       if (!tt) return;
       if (h.ds === "x") tt.xTitle = h.text;
-      else if (tt.datasets[h.ds]) tt.datasets[h.ds].title = h.text;
+      else if (h.ds === "rows") {
+        if (h.text.trim()) tt.rowFactorTitle = h.text.trim();
+        else delete tt.rowFactorTitle;
+      } else if (tt.datasets[h.ds]) tt.datasets[h.ds].title = h.text;
     });
     setHeaderEditState(null);
     return true;
@@ -881,6 +938,17 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           <Minus size={12} /> Remove {noun}
         </button>
         <div className="ml-auto flex gap-2">
+          <div className="flex items-center gap-0.5 text-[11px] text-[#3b4a5c]">
+            <button className="rounded p-0.5 hover:bg-[#dbe6f3]" onClick={() => setZoom((z) => Math.round(z * 10 - 1) / 10)} title="Zoom out (⌘-)" aria-label="Zoom out of the table">
+              <ZoomOut size={14} />
+            </button>
+            <button className="w-10 rounded text-center tabular-nums hover:bg-[#dbe6f3]" onClick={() => setZoom(() => 1)} title="Table zoom; click for 100% (⌘0). Pinch or ⌘-scroll to zoom.">
+              {Math.round(zoom * 100)}%
+            </button>
+            <button className="rounded p-0.5 hover:bg-[#dbe6f3]" onClick={() => setZoom((z) => Math.round(z * 10 + 1) / 10)} title="Zoom in (⌘=)" aria-label="Zoom in on the table">
+              <ZoomIn size={14} />
+            </button>
+          </div>
           <MenuButton
             className="h-[24px]"
             label="More"
@@ -944,7 +1012,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           tabIndex={-1}
         />
         <div ref={scrollRef} className="h-full overflow-auto bg-white" onScroll={windowed ? onGridScroll : undefined} onMouseDown={(e) => !editing && !isTextField(e.target) && setTimeout(() => !headerRef.current && focusGrid(), 0)}>
-          <table className="border-separate border-spacing-0" style={{ width: sumW, tableLayout: "fixed" }}>
+          <table className="border-separate border-spacing-0" style={{ width: sumW, tableLayout: "fixed", ...(zoom !== 1 ? { zoom } : {}) }}>
             <colgroup>
               <col style={{ width: 44 }} />
               {cols.map((c, i) => (
@@ -954,8 +1022,23 @@ export function DataGrid({ table: t }: { table: DataTable }) {
             <thead className="sticky top-0 z-20">
               <tr>
                 <th className="sticky left-0 z-30 border-b border-r border-[#b9c6d5] bg-[#dfe7f1]" rowSpan={2} />
-                <th className="sticky left-[44px] z-30 border-b border-r border-[#b9c6d5] bg-[#dfe7f1] text-[11px] font-medium text-[#4f6479]" rowSpan={2}>
-                  {t.kind === "grouped" ? "Row factor" : t.kind === "contingency" ? "Outcome" : "Title"}
+                <th
+                  className="sticky left-[44px] z-30 border-b border-r border-[#b9c6d5] bg-[#dfe7f1] px-1 text-[11px] font-medium text-[#4f6479]"
+                  rowSpan={2}
+                  onClick={() => t.kind === "grouped" && headerEdit?.ds !== "rows" && setHeaderEdit({ ds: "rows", text: t.rowFactorTitle ?? "" })}
+                  style={t.kind === "grouped" ? { cursor: "text" } : undefined}
+                >
+                  {headerEdit?.ds === "rows" ? (
+                    <input autoFocus className="insp-input w-full" placeholder="Row factor" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds: "rows", text: e.target.value })} onBlur={commitHeader} onKeyDown={headerKey} aria-label="Name of the row factor" />
+                  ) : t.kind === "grouped" ? (
+                    <span className={t.rowFactorTitle ? "font-semibold text-[#1d3557]" : ""} title="Click to name the row factor (for example Genotype or Time); two-way ANOVA results use this name">
+                      {t.rowFactorTitle || "Row factor"}
+                    </span>
+                  ) : t.kind === "contingency" ? (
+                    "Outcome"
+                  ) : (
+                    "Title"
+                  )}
                 </th>
                 {cols.some((c) => c.kind === "x") && (
                   <th className="border-b border-r border-[#b9c6d5] bg-[#d5e8d4] px-1 text-[12px] font-semibold text-[#1b5e20]" rowSpan={2} onClick={() => headerEdit?.ds !== "x" && setHeaderEdit({ ds: "x", text: t.xTitle })} style={{ cursor: "text" }}>

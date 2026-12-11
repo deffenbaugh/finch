@@ -3,9 +3,10 @@ import { useStore } from "../store/project";
 import type { GraphSpec } from "../types";
 import { GraphView } from "../graph/GraphView";
 import { Modal, Select } from "./common";
-import { addPValueBrackets, bracketSources, createLayoutWith, makeUniform, resultsForTable, UNIFORM_PARTS, type UniformPart } from "../lib/actions";
+import { addGraphFor, addPValueBrackets, bracketSources, createLayoutWith, makeUniform, resultsForTable, UNIFORM_PARTS, type UniformPart } from "../lib/actions";
 import { analysisInfo } from "../lib/analyses";
-import { formatCompatible } from "../lib/factory";
+import { allowedGraphKinds, defaultGraphKind, formatCompatible, newGraph, TABLE_KIND_LABEL } from "../lib/factory";
+import type { GraphKind } from "../types";
 
 function GraphTile({ graph, checked, onToggle, badge, note }: { graph: GraphSpec; checked: boolean; onToggle: () => void; badge?: string; note?: string }) {
   const project = useStore((s) => s.project);
@@ -240,6 +241,79 @@ export function PSourceDialog({ graphId, onlySignificant }: { graphId: string; o
               </label>
             );
           })}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** New graph: choose the data table (and the type of graph), with a preview. */
+export function NewGraphDialog({ tableId }: { tableId?: string }) {
+  const project = useStore((s) => s.project);
+  const close = () => useStore.getState().setDialog(null);
+  const [tid, setTid] = React.useState(() => (project.tables.some((t) => t.id === tableId) ? tableId! : project.tables[0]?.id ?? ""));
+  const t = project.tables.find((x) => x.id === tid);
+  const kinds = React.useMemo(() => (t ? allowedGraphKinds(t.kind, t.entryMode !== "replicates") : []), [t]);
+  const [kind, setKind] = React.useState<GraphKind | "">("");
+  const k: GraphKind | undefined = t ? (kinds.some((x) => x.id === kind) ? (kind as GraphKind) : defaultGraphKind(t.kind)) : undefined;
+  const preview = React.useMemo(() => (t && k ? newGraph(t, k) : null), [t, k]);
+  const results = React.useMemo(() => (t ? resultsForTable(project, t.id) : []), [project, t]);
+  const create = () => {
+    if (!t) return;
+    close();
+    addGraphFor(t.id, k);
+  };
+  return (
+    <Modal
+      title="New graph"
+      onClose={close}
+      width={760}
+      footer={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={!t} onClick={create}>
+            Create graph
+          </button>
+        </>
+      }
+    >
+      <div className="flex gap-4 p-4 text-[12px]">
+        <div className="w-[230px] shrink-0">
+          <div className="mb-1 font-semibold text-[#23405f]">Data table</div>
+          <div role="radiogroup" aria-label="Data table" className="max-h-[340px] divide-y divide-[#eef1f5] overflow-auto rounded border border-sp-border">
+            {project.tables.map((x) => (
+              <label key={x.id} className="flex cursor-default items-start gap-2 px-2.5 py-1.5 hover:bg-[#f5f8fb]">
+                <input type="radio" name="newgraph-table" className="mt-0.5" checked={tid === x.id} onChange={() => setTid(x.id)} />
+                <span className="min-w-0">
+                  <span className="block truncate font-medium text-[#22303f]" title={x.name}>
+                    {x.name}
+                  </span>
+                  <span className="text-[10.5px] text-[#7a8796]">
+                    {TABLE_KIND_LABEL[x.kind]} · {project.graphs.filter((g) => g.tableId === x.id).length} graph(s)
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="w-[220px] shrink-0">
+          <div className="mb-1 font-semibold text-[#23405f]">Type of graph</div>
+          <div role="radiogroup" aria-label="Type of graph" className="max-h-[340px] divide-y divide-[#eef1f5] overflow-auto rounded border border-sp-border">
+            {kinds.map((x) => (
+              <label key={x.id} className="flex cursor-default items-start gap-2 px-2.5 py-1.5 hover:bg-[#f5f8fb]">
+                <input type="radio" name="newgraph-kind" className="mt-0.5" checked={k === x.id} onChange={() => setKind(x.id)} />
+                <span className="text-[#22303f]">{x.label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 font-semibold text-[#23405f]">Preview</div>
+          <div className="keep-light rounded border border-sp-border bg-white p-1 [&>svg]:h-auto [&>svg]:max-h-[320px] [&>svg]:w-full">
+            {t && preview && <GraphView graph={preview} table={t} results={results} idSuffix="-newgraph" />}
+          </div>
         </div>
       </div>
     </Modal>

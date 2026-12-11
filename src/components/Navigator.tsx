@@ -1,11 +1,11 @@
 import React from "react";
 import { ChevronDown, ChevronRight, Plus, Trash2, BarChart3, FileText, LayoutPanelTop, Sigma, LayoutGrid } from "lucide-react";
 import { useStore, deleteSheet } from "../store/project";
-import type { DataTable, GraphSpec, Selection, SelectionType } from "../types";
+import type { DataTable, GraphSpec, Selection } from "../types";
 import type { ResultSheet } from "../lib/analyses";
 import { GraphView } from "../graph/GraphView";
 import { isComposingKey, TableIcon } from "./common";
-import { addGraphFor, addInfo, addLayout, confirmDeleteSheet, copyGraphics, createLayoutWith, duplicateSheet, resultsForTable, sheetOrder } from "../lib/actions";
+import { addGraphFor, addInfo, newGraphAsk, addLayout, confirmDeleteSheet, copyGraphics, createLayoutWith, duplicateSheet, renameSheet, resultsForTable, sheetOrder } from "../lib/actions";
 import { registerPendingEdit } from "../lib/editing";
 
 const sameSheet = (a: Selection, b: Selection) => a.type === b.type && a.id === b.id;
@@ -77,15 +77,11 @@ function Item({ sel, label, icon, sub }: { sel: Selection; label: string; icon: 
   const isSel = (selection?.type === sel.type && selection.id === sel.id && !(sel.type === "graph" && multi.length > 1)) || (sel.type === "graph" && multi.includes(sel.id));
   const [editing, setEditing] = React.useState(false);
   const [text, setText] = React.useState(label);
-  const { apply, select } = useStore.getState();
+  const { select } = useStore.getState();
   const rename = (name: string) => {
     const n = name.trim();
     if (!n || n === label) return;
-    apply((d) => {
-      const lists: Record<SelectionType, Array<{ id: string; name: string }>> = { table: d.tables, info: d.infos, analysis: d.analyses, graph: d.graphs, layout: d.layouts };
-      const it = lists[sel.type].find((x) => x.id === sel.id);
-      if (it) it.name = n;
-    });
+    renameSheet(sel, n);
   };
   // Save, Quit and sheet switches commit a rename that is still being typed.
   const textRef = React.useRef(text);
@@ -232,8 +228,8 @@ export function Navigator() {
         <Folder
           title="Graphs"
           count={p.graphs.length}
-          onAdd={currentTableId ? () => addGraphFor(currentTableId) : undefined}
-          addTitle="New graph of the current table"
+          onAdd={p.tables.length ? () => newGraphAsk(currentTableId) : undefined}
+          addTitle="New graph"
           extra={
             <button className={`rounded p-0.5 hover:bg-white ${thumbs ? "text-[#1a73e8]" : "text-[#4f6479]"}`} onClick={toggleThumbs} title={thumbs ? "Show graphs as a list" : "Show graph thumbnails"} aria-label={thumbs ? "Show graphs as a list" : "Show graph thumbnails"} aria-pressed={thumbs}>
               <LayoutGrid size={13} />
