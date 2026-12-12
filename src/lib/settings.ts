@@ -124,9 +124,12 @@ export function styleOf(s: Settings): GraphStyle {
   return out as unknown as GraphStyle;
 }
 
+/** Longest profile name kept (sanitizeSettings drops longer ones). */
+export const PROFILE_NAME_MAX = 120;
+
 /** Save the current graph preferences as a profile (a profile with the same name is replaced). */
 export function saveGraphProfile(name: string) {
-  const n = name.trim();
+  const n = name.trim().slice(0, PROFILE_NAME_MAX);
   if (!n) return;
   const s = getSettings();
   const others = s.graphProfiles.filter((p) => p.name !== n);
@@ -150,7 +153,7 @@ export function deleteGraphProfile(name: string) {
 }
 
 export function renameGraphProfile(from: string, to: string) {
-  const n = to.trim();
+  const n = to.trim().slice(0, PROFILE_NAME_MAX);
   const s = getSettings();
   if (!n || n === from || s.graphProfiles.some((p) => p.name === n)) return;
   setSettings({ graphProfiles: s.graphProfiles.map((p) => (p.name === from ? { ...p, name: n } : p)), activeProfile: s.activeProfile === from ? n : s.activeProfile });

@@ -186,7 +186,8 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   const [sel, setSel] = React.useState<Rect>({ r0: 0, c0: firstY, r1: 0, c1: firstY });
   // Open editors remember their table, so text still being typed is saved to the right
   // table even when the sheet changes. The refs mirror the state synchronously.
-  type CellEdit = { tableId: string; r: number; c: number; text: string; typed?: boolean };
+  /** orig: the text the editor opened with; leaving it unchanged writes nothing. */
+  type CellEdit = { tableId: string; r: number; c: number; text: string; typed?: boolean; orig?: string };
   type HeaderEdit = { tableId: string; ds: number | "x" | "rows"; text: string };
   const [editing, setEditingState] = React.useState<CellEdit | null>(null);
   const editingRef = React.useRef<CellEdit | null>(null);
@@ -440,7 +441,8 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     const ed = editingRef.current;
     if (!ed) return false;
     editingRef.current = null;
-    writeBlockTo(ed.tableId, ed.r, ed.c, [[ed.text]]);
+    // opened and left without a change: write nothing (no rounding to the shown digits, no undo step)
+    if (ed.orig === undefined || ed.text !== ed.orig) writeBlockTo(ed.tableId, ed.r, ed.c, [[ed.text]]);
     setEditingState(null);
     return true;
   };
@@ -666,6 +668,9 @@ export function DataGrid({ table: t }: { table: DataTable }) {
   };
 
   const dragging = React.useRef(false);
+  const clickAgain = React.useRef<string | null>(null);
+  /** The cell the last plain click landed on. */
+  const lastClick = React.useRef<string | null>(null);
   const { rMin, rMax, cMin, cMax } = norm(sel);
   const colWidth = (cd: ColDesc) =>
     cd.kind === "title" ? 118 : cd.kind === "x" ? 84 : nSub === 1 ? Math.max(76, Math.min(200, 8 * (t.datasets[cd.ds]?.title.length ?? 0) + (t.kind === "multivar" ? 30 : 92))) : 76;
@@ -696,6 +701,8 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     if (!flushHeader()) return;
     if (!isModalOpen()) focusGrid();
   };
+  /** Name shown above the row titles until the user gives one. */
+  const rowHeading = t.kind === "grouped" ? "Row factor" : t.kind === "contingency" ? "Outcome" : "Title";
   const headerKey = (e: React.KeyboardEvent) => {
     if (isComposingKey(e)) return;
     if (e.key === "Enter") commitHeader();
@@ -892,7 +899,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
     deleteDataSet(ds);
   };
 
-  const sumW = cols.reduce((s, c) => s + colWidth(c), 0) + 44;
+  const sumW = (cols.reduce((s, c) => s + colWidth(c), 0) + 44) * zoom;
 
   return (
     <div className="flex h-full flex-col">
@@ -1012,40 +1019,35 @@ export function DataGrid({ table: t }: { table: DataTable }) {
           tabIndex={-1}
         />
         <div ref={scrollRef} className="h-full overflow-auto bg-white" onScroll={windowed ? onGridScroll : undefined} onMouseDown={(e) => !editing && !isTextField(e.target) && setTimeout(() => !headerRef.current && focusGrid(), 0)}>
-          <table className="border-separate border-spacing-0" style={{ width: sumW, tableLayout: "fixed", ...(zoom !== 1 ? { zoom } : {}) }}>
+          <table className="border-separate border-spacing-0" data-grid-zoom={zoom} style={{ width: sumW, tableLayout: "fixed", ["--gz" as string]: zoom } as React.CSSProperties}>
             <colgroup>
-              <col style={{ width: 44 }} />
+              <col style={{ width: 44 * zoom }} />
               {cols.map((c, i) => (
-                <col key={i} style={{ width: colWidth(c) }} />
+                <col key={i} style={{ width: colWidth(c) * zoom }} />
               ))}
             </colgroup>
             <thead className="sticky top-0 z-20">
               <tr>
                 <th className="sticky left-0 z-30 border-b border-r border-[#b9c6d5] bg-[#dfe7f1]" rowSpan={2} />
                 <th
-                  className="sticky left-[44px] z-30 border-b border-r border-[#b9c6d5] bg-[#dfe7f1] px-1 text-[11px] font-medium text-[#4f6479]"
+                  className="sticky left-[calc(44px*var(--gz,1))] z-30 border-b border-r border-[#b9c6d5] bg-[#dfe7f1] px-1 text-[length:calc(11px*var(--gz,1))] font-medium text-[#4f6479]"
                   rowSpan={2}
-                  onClick={() => t.kind === "grouped" && headerEdit?.ds !== "rows" && setHeaderEdit({ ds: "rows", text: t.rowFactorTitle ?? "" })}
-                  style={t.kind === "grouped" ? { cursor: "text" } : undefined}
+                  onClick={() => headerEdit?.ds !== "rows" && setHeaderEdit({ ds: "rows", text: t.rowFactorTitle ?? "" })}
+                  style={{ cursor: "text" }}
+                  title={t.kind === "grouped" ? "Click to name the row factor (for example Genotype or Time); two-way ANOVA results use this name" : "Click to name this column"}
                 >
                   {headerEdit?.ds === "rows" ? (
-                    <input autoFocus className="insp-input w-full" placeholder="Row factor" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds: "rows", text: e.target.value })} onBlur={commitHeader} onKeyDown={headerKey} aria-label="Name of the row factor" />
-                  ) : t.kind === "grouped" ? (
-                    <span className={t.rowFactorTitle ? "font-semibold text-[#1d3557]" : ""} title="Click to name the row factor (for example Genotype or Time); two-way ANOVA results use this name">
-                      {t.rowFactorTitle || "Row factor"}
-                    </span>
-                  ) : t.kind === "contingency" ? (
-                    "Outcome"
+                    <input autoFocus className="insp-input w-full" placeholder={rowHeading} value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds: "rows", text: e.target.value })} onBlur={commitHeader} onKeyDown={headerKey} aria-label={t.kind === "grouped" ? "Name of the row factor" : "Name of the row titles column"} />
                   ) : (
-                    "Title"
+                    <span className={t.rowFactorTitle ? "font-semibold text-[#1d3557]" : ""}>{t.rowFactorTitle || rowHeading}</span>
                   )}
                 </th>
                 {cols.some((c) => c.kind === "x") && (
-                  <th className="border-b border-r border-[#b9c6d5] bg-[#d5e8d4] px-1 text-[12px] font-semibold text-[#1b5e20]" rowSpan={2} onClick={() => headerEdit?.ds !== "x" && setHeaderEdit({ ds: "x", text: t.xTitle })} style={{ cursor: "text" }}>
+                  <th className="border-b border-r border-[#b9c6d5] bg-[#d5e8d4] px-1 text-[length:calc(12px*var(--gz,1))] font-semibold text-[#1b5e20]" rowSpan={2} onClick={() => headerEdit?.ds !== "x" && setHeaderEdit({ ds: "x", text: t.xTitle })} style={{ cursor: "text" }} title="Click to rename">
                     {headerEdit?.ds === "x" ? (
                       <input autoFocus className="insp-input w-full" value={headerEdit.text} onChange={(e) => setHeaderEdit({ ds: "x", text: e.target.value })} onBlur={commitHeader} onKeyDown={headerKey} aria-label="Column title" />
                     ) : (
-                      <span title="Click to rename">{t.kind === "survival" ? `X: ${t.xTitle}` : `X: ${t.xTitle}`}</span>
+                      <span>X: {t.xTitle}</span>
                     )}
                   </th>
                 )}
@@ -1055,7 +1057,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                     colSpan={nSub}
                     {...colDrag.attrs(ds)}
                     onPointerDown={(e) => headerEdit?.ds !== ds && colDrag.start(e, ds)}
-                    className="group border-b border-r border-[#b9c6d5] bg-[#dfe7f1] px-1 text-[12px] font-semibold text-[#1d3557]"
+                    className="group border-b border-r border-[#b9c6d5] bg-[#dfe7f1] px-1 text-[length:calc(12px*var(--gz,1))] font-semibold text-[#1d3557]"
                     onClick={() => headerEdit?.ds !== ds && setHeaderEdit({ ds, text: d.title })}
                     style={{ cursor: "grab", ...colDrag.indicator(ds, t.datasets.length) }}
                     title="Click to rename · drag to reorder"
@@ -1082,7 +1084,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
               <tr>
                 {cols.map((cd, i) =>
                   cd.kind === "y" ? (
-                    <th key={i} className="border-b border-r border-[#b9c6d5] bg-[#ebf0f6] text-[10.5px] font-medium text-[#4f6479]" title={subTitle(t, cd.ds, cd.sub)}>
+                    <th key={i} className="border-b border-r border-[#b9c6d5] bg-[#ebf0f6] text-[length:calc(10.5px*var(--gz,1))] font-medium text-[#4f6479]" title={subTitle(t, cd.ds, cd.sub)}>
                       {subLabel(t, cd.ds, cd.sub)}
                     </th>
                   ) : null,
@@ -1091,14 +1093,14 @@ export function DataGrid({ table: t }: { table: DataTable }) {
             </thead>
             <tbody>
               {firstRow > 0 && (
-                <tr aria-hidden="true" style={{ height: firstRow * ROW_H }}>
+                <tr aria-hidden="true" style={{ height: firstRow * rowH }}>
                   <td colSpan={cols.length + 1} />
                 </tr>
               )}
               {Array.from({ length: lastRow - firstRow }, (_, i) => firstRow + i).map((r) => (
                 <tr key={r}>
                   <td
-                    className="grid-cell sticky left-0 z-10 cursor-grab bg-[#eef2f7] text-right text-[10.5px] text-[#7a8796]"
+                    className="grid-cell sticky left-0 z-10 cursor-grab bg-[#eef2f7] text-right text-[length:calc(10.5px*var(--gz,1))] text-[#7a8796]"
                     {...(r < t.nRows ? rowDrag.attrs(r) : {})}
                     title={r < t.nRows ? "Click to select the row · drag to move it" : undefined}
                     onPointerDown={(e) => r < t.nRows && rowDrag.start(e, r)}
@@ -1122,7 +1124,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                       <td
                         key={c}
                         data-cell={`${r}-${c}`}
-                        className={`grid-cell ${isTitle ? "sticky left-[44px] z-10 text-left" : "text-right"} ${ex ? "grid-excluded" : ""}`}
+                        className={`grid-cell ${isTitle ? "sticky left-[calc(44px*var(--gz,1))] z-10 text-left" : "text-right"} ${ex ? "grid-excluded" : ""}`}
                         style={{
                           background: rej !== undefined && !inSel ? "#ffe0b2" : bg,
                           outline: isFocus ? "2px solid #2f6fbd" : undefined,
@@ -1132,10 +1134,16 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                         }}
                         title={rej !== undefined ? `“${rej}” is not a number, so this cell is blank. Type a number, or put labels in the first column.` : formulaAt(r, c) ? `${formulaAt(r, c)}${formulaResults?.get(keyAt(r, c)!)?.message ? `\n${formulaResults.get(keyAt(r, c)!)!.message}` : ""}` : undefined}
                         onMouseDown={(e) => {
+                          // a press inside the open editor moves its cursor; it must not close the editor
+                          if (isTextField(e.target)) return;
                           if (e.button === 2) {
                             if (!inSel) setSel({ r0: r, c0: c, r1: r, c1: c });
                             return;
                           }
+                          // a second click on a cell that the previous click selected opens it for editing (see onClick);
+                          // a cell selected otherwise (on opening the table, by the arrow keys) still takes typing as a replacement
+                          clickAgain.current = !e.shiftKey && !editing && lastClick.current === `${r}-${c}` && sel.r0 === r && sel.r1 === r && sel.c0 === c && sel.c1 === c ? `${r}-${c}` : null;
+                          lastClick.current = e.shiftKey ? null : `${r}-${c}`;
                           if (editing) commitEdit();
                           dragging.current = true;
                           setSel((s) => (e.shiftKey ? { ...s, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c }));
@@ -1143,7 +1151,11 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                           e.preventDefault();
                         }}
                         onMouseEnter={() => dragging.current && setSel((s) => ({ ...s, r1: r, c1: c }))}
-                        onDoubleClick={() => setEditing({ r, c, text: editText(r, c) })}
+                        onClick={(e) => {
+                          if (e.detail === 1 && clickAgain.current === `${r}-${c}` && !editingRef.current) setEditing({ r, c, text: editText(r, c), orig: editText(r, c), typed: true });
+                          clickAgain.current = null;
+                        }}
+                        onDoubleClick={() => !editingRef.current && setEditing({ r, c, text: editText(r, c), orig: editText(r, c) })}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           const box = containerRef.current!.getBoundingClientRect();
@@ -1179,7 +1191,7 @@ export function DataGrid({ table: t }: { table: DataTable }) {
                 </tr>
               ))}
               {lastRow < displayRows && (
-                <tr aria-hidden="true" style={{ height: (displayRows - lastRow) * ROW_H }}>
+                <tr aria-hidden="true" style={{ height: (displayRows - lastRow) * rowH }}>
                   <td colSpan={cols.length + 1} />
                 </tr>
               )}
@@ -1269,6 +1281,11 @@ function CellEditor({ table, cellKey, alignLeft, typed, text, onText, onCommit, 
       ref.current?.setSelectionRange(p2, p2);
     });
   };
+  // opened by typing or by a second click: the cursor goes after the text instead of selecting it
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (typed && el) el.setSelectionRange(el.value.length, el.value.length);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [rect, setRect] = React.useState<DOMRect | null>(null);
   React.useLayoutEffect(() => setRect(ref.current?.getBoundingClientRect() ?? null), [isFormula]);
   return (

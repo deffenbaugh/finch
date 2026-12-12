@@ -2192,7 +2192,15 @@ function buildGraph(props: GraphViewProps, ctx: BuildContext): { node: React.Rea
       const [mo, mi] = tickExtent(yF, yF.minorTickLength);
       if (interactive) hValueNodes.push(<rect key="hit" x={-4} y={baseY - 4} width={outW + 8} height={o + 8 + yLabelFs * 1.2 + yLabelGap} fill="transparent" />);
       if (drawLines) {
-        hValueNodes.push(<line key="va" x1={0} x2={outW} y1={baseY} y2={baseY} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+        if (yA.breakAt != null) {
+          // a broken value axis: the same gap and marks as upright, turned (upright y → plotH − y)
+          const at = plotH - yA.breakAt;
+          const a = Math.min(at - yA.breakGap! / 2, at + yA.breakGap! / 2);
+          const b = Math.max(at - yA.breakGap! / 2, at + yA.breakGap! / 2);
+          hValueNodes.push(<line key="va1" x1={0} x2={a} y1={baseY} y2={baseY} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+          hValueNodes.push(<line key="va2" x1={b} x2={outW} y1={baseY} y2={baseY} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
+          hValueNodes.push(breakMarks(false, at, yA.breakGap!, baseY, yF.color, ySw, "vbrk"));
+        } else hValueNodes.push(<line key="va" x1={0} x2={outW} y1={baseY} y2={baseY} stroke={yF.color} strokeWidth={ySw} strokeLinecap="square" />);
         yTickVals.forEach((v, i) => (o || inw) && hValueNodes.push(<line key={`vt${i}`} x1={vx(v)} x2={vx(v)} y1={baseY - inw} y2={baseY + o} stroke={yF.color} strokeWidth={ySw} />));
         yA.minor.forEach((v, i) => {
           const x = vx(v);

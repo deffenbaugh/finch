@@ -8,6 +8,7 @@
  */
 import type { GraphKind, GraphSpec, Project } from "../types";
 import { resolveStyle } from "./styles";
+import { graphTable } from "./graphVars";
 
 /** Graph kinds whose data sets are groups drawn in their own color. */
 const GROUP_KINDS = new Set<GraphKind>(["bar", "scatter", "box", "violin", "beforeAfter", "xy", "km", "contingencyBar", "stacked", "stacked100", "histogram", "nestedScatter", "superplot", "estimation", "floatingBar", "ecdf"]);
@@ -22,7 +23,11 @@ export function takesPart(g: GraphSpec): boolean {
 export function syncGroupColors(prev: Project, draft: Project): void {
   const map = draft.groupColors;
   if (!map || !Object.keys(map).length) return;
-  const titles = (g: GraphSpec) => draft.tables.find((t) => t.id === g.tableId)?.datasets.map((d) => groupKey(d.title)) ?? [];
+  // a graph of chosen variables draws its groups, not the table's variables
+  const titles = (g: GraphSpec) => {
+    const t = draft.tables.find((x) => x.id === g.tableId);
+    return t ? graphTable(g, t).datasets.map((d) => groupKey(d.title)) : [];
+  };
   // 1. a color changed in one graph during this edit (and the group's color did not) → it is the new group color
   for (const g of draft.graphs) {
     if (!takesPart(g)) continue;
@@ -48,8 +53,9 @@ export function syncGroupColors(prev: Project, draft: Project): void {
 /** Link a graph's groups to the project colors; groups not yet known keep the color they have now. */
 export function linkGraph(draft: Project, graphId: string): void {
   const g = draft.graphs.find((x) => x.id === graphId);
-  const t = g && draft.tables.find((x) => x.id === g.tableId);
-  if (!g || !t) return;
+  const t0 = g && draft.tables.find((x) => x.id === g.tableId);
+  if (!g || !t0) return;
+  const t = graphTable(g, t0);
   delete g.format.independentColors;
   const map = (draft.groupColors ??= {});
   t.datasets.forEach((d, i) => {
@@ -68,5 +74,5 @@ export function unlinkGraph(draft: Project, graphId: string): void {
 export function graphLinked(p: Project, g: GraphSpec): boolean {
   if (!takesPart(g) || !p.groupColors) return false;
   const t = p.tables.find((x) => x.id === g.tableId);
-  return !!t?.datasets.some((d) => groupKey(d.title) in p.groupColors!);
+  return !!t && graphTable(g, t).datasets.some((d) => groupKey(d.title) in p.groupColors!);
 }

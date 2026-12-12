@@ -4,10 +4,10 @@ import { useStore, findTable, findGraph, findLayout, emptyProject, linkSeen } fr
 import { commitPendingEdits } from "./editing";
 import type { AnalysisSpec, AxisFormat, Bracket, DataTable, EntryMode, GraphFormat, GraphKind, GraphSpec, LayoutPanel, LayoutSpec, Project, TableKind } from "../types";
 import type { ResultSheet } from "./analysisKit";
-import { allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout, newTable } from "./factory";
+import { HORIZONTAL_KINDS, allowedGraphKinds, defaultFormat, kindAxisTitles, newGraph, newInfo, newLayout, newTable } from "./factory";
 import { uid } from "./ids";
 import { getSettings, setSettings, type GraphStyle } from "./settings";
-import { groupVarName } from "./graphVars";
+import { groupVarName, usesVars } from "./graphVars";
 import { applyTableContent, applyTableContentMaps, parseTableCsv, shortPath, tableCsvRows, tableHasLabelColumn, templateFileName, templateRows, type TableContent } from "./templates";
 import { remapFormulaKeys, rewriteFormulaRefs } from "./formulas";
 import * as S from "../stats";
@@ -584,7 +584,7 @@ export const UNIFORM_FORMAT_KEYS = {
   frame: ["frame", "axisOffset", "xAxisAt", "plotBackground", "pageBackground"],
   legend: ["showLegend", "legendPosition", "legendFrame", "legendDx", "legendDy"],
   data: [
-    "horizontal", "palette", "errorBar", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers", "centerLine", "connectLine", "pairedLines",
+    "palette", "errorBar", "showPoints", "pointSize", "pointLayout", "barFill", "barWidth", "boxWhiskers", "centerLine", "connectLine", "pairedLines",
     "showFit", "showBand", "showCensorTicks", "kmShowBand", "kmAtRisk", "kmCensorStyle", "datasetDefaults", "floatMode", "bubbleMaxSize", "ecdfScale",
     "forestShowValues", "histCumulative", "histRelative", "heatPalette", "heatShowValues", "heatDecimals", "pieLabels", "pieDecimals",
   ],
@@ -634,6 +634,13 @@ export function makeUniform(sourceId: string, targetIds: string[], parts: Unifor
       if (has("yRange")) for (const [a, b] of yAxes) pick(a, b, AXIS_RANGE_KEYS);
       if (has("xRange")) pick(f.xAxis, sf.xAxis, AXIS_RANGE_KEYS);
       if (has("axisStyle")) for (const [a, b] of allAxes) pick(a, b, AXIS_STYLE_KEYS);
+      // direction (upright / sideways) goes with the data part; turning a graph swaps its width and height,
+      // as setHorizontal does, unless the size was just copied from the source (already in its direction)
+      if (has("data") && !!sf.horizontal !== !!f.horizontal && (!sf.horizontal || HORIZONTAL_KINDS.has(g.kind))) {
+        if (sf.horizontal) f.horizontal = true;
+        else delete f.horizontal;
+        if (!has("size")) [f.width, f.height] = [f.height, f.width];
+      }
       if (has("data")) {
         if (s.datasetStyles) {
           const ns: NonNullable<typeof g.datasetStyles> = {};
@@ -969,7 +976,7 @@ export function autoArrangeLayout(layoutId: string) {
       if (p.content) return 0.75;
       const gr = findGraph(d, p.graphId);
       if (!gr) return NaN;
-      const s = graphOuterSize(gr, findTable(d, gr.tableId));
+      const s = graphOuterSize(gr, findTable(d, gr.tableId), resultsForTable(d, gr.tableId));
       return s.h / s.w;
     });
   });
@@ -1165,14 +1172,22 @@ export function remapTableReferences(d: Project, tableId: string, maps: { ds?: (
   };
   for (const g of d.graphs.filter((x) => x.tableId === tableId)) {
     // a graph of chosen variables follows its variables; its styles and brackets belong to its groups
-    if (g.vars) {
-      if (!maps.ds) continue;
+    // (a graph changed to a kind that cannot show chosen variables keeps them for later, but draws the table)
+    const drawsVars = usesVars(g, d.tables.find((x) => x.id === tableId));
+    if (g.vars && maps.ds) {
+      const hadGroup = typeof g.vars.group === "number";
       const y = ds(g.vars.y);
       const grp = typeof g.vars.group === "number" ? ds(g.vars.group) : g.vars.group;
       if (y == null) delete g.vars;
       else g.vars = { y, ...(grp != null ? { group: grp } : {}) };
-      continue;
+      // the Y or the grouping variable was deleted: the groups the styles and brackets belonged to are gone
+      if (drawsVars && (y == null || (hadGroup && grp == null))) {
+        delete g.datasetStyles;
+        g.brackets = [];
+        delete g.pSourceId;
+      }
     }
+    if (drawsVars) continue;
     if (g.datasetStyles && maps.ds) {
       const ns: NonNullable<typeof g.datasetStyles> = {};
       for (const [k, v] of Object.entries(g.datasetStyles)) {

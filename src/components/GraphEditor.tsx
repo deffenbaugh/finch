@@ -176,14 +176,16 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
   const ed = useGraphEdit(graph.id);
   // colour-vision preview (not saved, not exported) and warnings about colours that are hard to tell apart
   const [vision, setVision] = React.useState<VisionMode | null>(null);
+  // what the graph draws: for a graph of chosen variables, one data set per group
+  const drawnT = React.useMemo(() => (t ? graphTable(graph, t) : undefined), [graph, t]);
   const conflicts = React.useMemo(() => {
-    if (!t) return [];
-    const grouped = t.kind === "grouped" || graph.kind === "contingencyBar";
-    return colorConflicts(t.datasets.map((_, i) => resolveStyle(graph, i, grouped).color));
-  }, [graph, t]);
+    if (!drawnT) return [];
+    const grouped = drawnT.kind === "grouped" || graph.kind === "contingencyBar";
+    return colorConflicts(drawnT.datasets.map((_, i) => resolveStyle(graph, i, grouped).color));
+  }, [graph, drawnT]);
   const conflictText = conflicts
     .slice(0, 4)
-    .map((c) => `${t?.datasets[c.a]?.title || letter(c.a)} and ${t?.datasets[c.b]?.title || letter(c.b)} look alike ${c.mode === "normal" ? "even with normal vision" : `with ${c.mode}`} (ΔE ${c.deltaE.toFixed(1)})`)
+    .map((c) => `${drawnT?.datasets[c.a]?.title || letter(c.a)} and ${drawnT?.datasets[c.b]?.title || letter(c.b)} look alike ${c.mode === "normal" ? "even with normal vision" : `with ${c.mode}`} (ΔE ${c.deltaE.toFixed(1)})`)
     .join("\n");
 
   // Drop selections that no longer exist
@@ -192,7 +194,7 @@ export function GraphEditor({ graph }: { graph: GraphSpec }) {
     if (sel.type === "bracket" && !graph.brackets.some((b) => b.id === sel.id)) setSel(null);
     if (sel.type === "annotation" && !(graph.annotations ?? []).some((a) => a.id === sel.id)) setSel(null);
     if (sel.type === "shape" && !(graph.shapes ?? []).some((a) => a.id === sel.id)) setSel(null);
-    if (sel.type === "dataset" && t && sel.ds >= t.datasets.length) setSel(null);
+    if (sel.type === "dataset" && drawnT && sel.ds >= drawnT.datasets.length) setSel(null);
   });
 
   const addText = React.useCallback(() => {

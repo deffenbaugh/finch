@@ -156,7 +156,7 @@ class Page {
     await sleep(120);
   }
   async key(key, modifiers = 0) {
-    const codes = { Enter: 13, Escape: 27, Tab: 9, z: 90, ArrowDown: 40 };
+    const codes = { Enter: 13, Escape: 27, Tab: 9, z: 90, ArrowDown: 40, End: 35 };
     const base = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, windowsVirtualKeyCode: codes[key] ?? 0, modifiers };
     await this.send("Input.dispatchKeyEvent", { type: "keyDown", ...base });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
@@ -527,14 +527,55 @@ const scenarios = {
     await page.type("Treatment");
     await page.key("Enter");
     await page.until(`${st}.project.tables[0].rowFactorTitle === "Treatment"`);
+    // a column table: its "Title" heading can be named too
+    await page.goto("sample=groups");
+    await page.click("th span", "Title");
+    await page.until(`document.activeElement?.getAttribute("aria-label") === "Name of the row titles column"`);
+    await page.type("Mouse");
+    await page.key("Enter");
+    await page.until(`${st}.project.tables[0].rowFactorTitle === "Mouse"`);
+    // a row title cell: the first click selects it, the second opens it with the cursor after the text
+    await page.eval(`${st}.apply((d) => { d.tables[0].rowTitles[0] = "M1"; })`);
+    const cell = '[data-cell="0-0"]';
+    await page.click(cell);
+    await sleep(400);
+    if (await page.eval(`!!document.querySelector('input[aria-label="Cell value"]')`)) throw new Error("the first click opened the cell");
+    await page.click(cell);
+    const f = `document.querySelector('input[aria-label="Cell value"]')`;
+    await page.until(`${f} && document.activeElement === ${f}`);
+    await sleep(200);
+    const s = await page.eval(`[${f}.selectionStart, ${f}.selectionEnd]`);
+    if (s[0] !== 2 || s[1] !== 2) throw new Error(`second click left the selection at ${s}`);
+    // a click inside the open editor moves the cursor and keeps it open
+    const at = await page.eval(`(() => { const r = ${f}.getBoundingClientRect(); return { x: r.left + 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+    await sleep(200);
+    if (!(await page.eval(`!!${f} && document.activeElement === ${f}`))) throw new Error("a click inside the cell editor closed it");
+    await page.key("End");
+    await page.type("x");
+    await page.key("Enter");
+    await page.until(`${st}.project.tables[0].rowTitles[0] === "M1x"`);
+    // opening a cell and leaving it unchanged writes nothing: no undo step
+    const undoBefore = await page.eval(`${st}.past?.length ?? -1`);
+    await page.click('[data-cell="0-1"]');
+    await page.click('[data-cell="0-1"]');
+    await page.until(`!!document.querySelector('input[aria-label="Cell value"]')`);
+    await page.key("Escape");
+    await page.click('[data-cell="0-1"]');
+    await page.click('[data-cell="0-1"]');
+    await page.until(`!!document.querySelector('input[aria-label="Cell value"]')`);
+    await page.click('[data-cell="1-1"]');
+    await sleep(200);
+    const undoAfter = await page.eval(`${st}.past?.length ?? -1`);
+    if (undoAfter !== undoBefore) throw new Error(`opening and leaving a cell unchanged added ${undoAfter - undoBefore} undo steps`);
     await page.healthy("rowFactor");
-    return "named Treatment";
+    return "named Treatment and Mouse; row title edited by two clicks";
   },
 
   /** Zoom buttons and a pinch scale the data table. */
   async gridZoom(page) {
     await page.goto("sample=groups");
-    const z = `+(document.querySelector("table")?.style.zoom || 1)`;
+    const z = `+(document.querySelector("table[data-grid-zoom]")?.dataset.gridZoom || 1)`;
     await page.click('button[aria-label="Zoom in on the table"]');
     await page.click('button[aria-label="Zoom in on the table"]');
     await page.until(`${z} > 1.15`);
@@ -543,6 +584,11 @@ const scenarios = {
     await sleep(200);
     const pinched = await page.eval(z);
     await page.screenshot("grid-zoom");
+    // zoomed, every row number and row title is still drawn where it belongs (they once went blank in the Mac app)
+    const hidden = await page.eval(`[...document.querySelectorAll("tbody tr")].slice(0, 8).flatMap((tr) => [...tr.children].slice(0, 2)).filter((td) => { const r = td.getBoundingClientRect(); const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.height < 5 || !(el === td || td.contains(el)); }).length`);
+    if (hidden) throw new Error(`${hidden} row numbers / titles are covered or collapsed when zoomed`);
+    const rowPx = await page.eval(`document.querySelector("tbody tr td").getBoundingClientRect().height`);
+    if (Math.abs(rowPx - 22 * pinched) > 1.5) throw new Error(`a zoomed row is ${rowPx}px high, expected ${22 * pinched}`);
     await page.click("button", `${Math.round(pinched * 100)}%`);
     await page.until(`${z} === 1`);
     await page.healthy("gridZoom");

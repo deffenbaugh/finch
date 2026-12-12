@@ -207,7 +207,8 @@ export function bracketLabel(p: number, style: "stars" | "exact" | "exact4"): st
  * The label a significance bracket shows now. A bracket made from a results sheet (it has a sourceId and
  * its label was not typed by hand) follows the current P value of that sheet, so changed data, a copied
  * table or a deleted analysis never leave an old P value on the graph. Returns null when that P value
- * can no longer be found: the bracket is then not drawn. Results without ids (previews) keep the stored label.
+ * can no longer be found (also when the table has no analyses left): the bracket is then not drawn.
+ * A bracket without a sourceId (an old file, a preview) keeps its stored label.
  */
 export function liveBracketLabel(
   b: { keyA: string; keyB: string; label: string; sourceId?: string; custom?: boolean },
@@ -215,7 +216,7 @@ export function liveBracketLabel(
   style: "stars" | "exact" | "exact4",
   pSourceId?: string,
 ): string | null {
-  if (!b.sourceId || b.custom || !results.some((r) => r.sourceId)) return b.label;
+  if (!b.sourceId || b.custom) return b.label;
   const match = (x: { keyA: string; keyB: string }) => (x.keyA === b.keyA && x.keyB === b.keyB) || (x.keyA === b.keyB && x.keyB === b.keyA);
   for (const id of [b.sourceId, pSourceId]) {
     const s = id ? results.find((r) => r.sourceId === id)?.brackets.find(match) : undefined;
@@ -224,7 +225,11 @@ export function liveBracketLabel(
   return null;
 }
 
-/** Name of the row factor of a grouped table: the analysis option, else the table's row heading, else "Row factor". */
-export function rowFactorName(o: { factorNames?: string[] }, t: { rowFactorTitle?: string } | undefined): string {
-  return o.factorNames?.[0]?.trim() || t?.rowFactorTitle?.trim() || "Row factor";
+/**
+ * Name of the row factor: the analysis option, else the heading of a grouped table's row titles, else "Row factor".
+ * (Other tables may name their row-titles column too, but their rows are not a factor: on an XY table the
+ * row levels of a two-way ANOVA are the X values.)
+ */
+export function rowFactorName(o: { factorNames?: string[] }, t: { kind?: string; rowFactorTitle?: string } | undefined): string {
+  return o.factorNames?.[0]?.trim() || (t?.kind === "grouped" ? t.rowFactorTitle?.trim() : "") || "Row factor";
 }

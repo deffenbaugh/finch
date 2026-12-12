@@ -35,7 +35,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 .nav-item.selected { background: #cfe3fb; color: #0b3d75; }
 
 /* Grid */
-.grid-cell { border-right: 1px solid #dfe5ec; border-bottom: 1px solid #dfe5ec; height: 22px; padding: 0 5px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid-cell { border-right: 1px solid #dfe5ec; border-bottom: 1px solid #dfe5ec; height: calc(22px * var(--gz, 1)); padding: 0 calc(5px * var(--gz, 1)); font-size: calc(12px * var(--gz, 1)); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grid-excluded { color: #1f5fd6; font-style: italic; text-decoration: line-through; }
 
 /* Results */

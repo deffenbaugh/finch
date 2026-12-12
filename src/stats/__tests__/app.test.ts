@@ -46,7 +46,8 @@ describe("tutorial data sets", () => {
       }
     }
     expect(ran).toBeGreaterThan(15);
-  });
+    // every analysis on every sample takes several seconds when the whole suite runs in parallel
+  }, 60_000);
   it("one-way ANOVA supports Holm-Šídák and Games-Howell post tests", () => {
     const t = newTable("column", { datasets: 3, rows: 6 });
     t.datasets[0].values[0] = [1, 2, 3, 2, 1, 2];

@@ -20,6 +20,7 @@ import { useStore } from "../../store/project";
 import { buildSample } from "../../lib/samples";
 import {
   addPValueBrackets,
+  makeUniform,
   duplicateSheet,
   graphEveryVariable,
   newGraphAsk,
@@ -83,6 +84,12 @@ describe("significance brackets follow the current results", () => {
     expect(after.every((x) => x === "ns" || /P [>=] 0\.9/.test(x))).toBe(true);
   });
 
+  it("brackets stay hidden when every analysis of the table is deleted", () => {
+    const g = withBrackets();
+    st().apply((d) => void (d.analyses = d.analyses.filter((a) => a.tableId !== g.tableId)));
+    expect(bracketTexts(draw(st().project, st().project.graphs[0]))).toEqual([]);
+  });
+
   it("a bracket whose analysis is deleted is no longer drawn", () => {
     const g = withBrackets();
     expect(bracketTexts(draw(st().project, g)).length).toBe(g.brackets.length);
@@ -91,10 +98,12 @@ describe("significance brackets follow the current results", () => {
     expect(shownBracketLabel(st().project, st().project.graphs[0], g.brackets[0])).toBe("(no P value)");
   });
 
-  it("a label typed by hand stays; previews without analysis ids keep the stored label", () => {
+  it("a label typed by hand stays; brackets without a source keep the stored label; no analyses left hides the rest", () => {
     const b = { keyA: "0", keyB: "1", label: "custom", sourceId: "an1" };
     expect(liveBracketLabel({ ...b, custom: true }, [], "stars")).toBe("custom");
-    expect(liveBracketLabel(b, [{ title: "", subtitle: "", sections: [], brackets: [{ keyA: "0", keyB: "1", p: 0.001 } as never], curves: [] }], "stars")).toBe("custom");
+    expect(liveBracketLabel({ ...b, sourceId: undefined }, [], "stars")).toBe("custom");
+    // every analysis of the table deleted: the old P value must not come back
+    expect(liveBracketLabel(b, [], "stars")).toBeNull();
     expect(liveBracketLabel(b, [{ title: "", subtitle: "", sections: [], brackets: [{ keyA: "1", keyB: "0", p: 0.001 } as never], curves: [], sourceId: "an1" }], "stars")).toBe("**");
     expect(liveBracketLabel(b, [{ title: "", subtitle: "", sections: [], brackets: [], curves: [], sourceId: "an1" }], "stars")).toBeNull();
   });
@@ -296,5 +305,83 @@ describe("graphs of chosen variables", () => {
     expect(made.length).toBe(t.datasets.length - 3); // all but the deleted column, Y and the grouping
     expect(new Set(made.map((x) => x.vars!.y)).size).toBe(made.length);
     expect(made.every((x) => x.vars!.group === 1)).toBe(true);
+  });
+});
+
+describe("follow-up fixes", () => {
+  it("a chosen-variables graph takes project group colors by its group names, not the variable names", () => {
+    const p = buildSample("cohort");
+    const t = p.tables[0];
+    const sex = t.datasets.findIndex((d) => /^Sex/.test(d.title));
+    const bio = t.datasets.findIndex((d) => d.title === "Biomarker");
+    const g = { ...newGraph(t, "box"), vars: { y: bio, group: sex } };
+    p.graphs.push(g);
+    p.groupColors = { [t.datasets[0].title.toLowerCase()]: "#ff0000", m: "#00ff00" };
+    st().load(p);
+    st().apply((d) => void (d.graphs[d.graphs.length - 1].format.width += 1)); // any edit runs the color sync
+    const gg = st().project.graphs.find((x) => x.id === g.id)!;
+    expect(gg.datasetStyles?.[0]?.color).not.toBe("#ff0000"); // group F has no project color
+    expect(gg.datasetStyles?.[1]?.color).toBe("#00ff00"); // group M is green
+  });
+
+  it("a sideways graph keeps the break of its value axis", () => {
+    const p = buildSample("groups");
+    const g = p.graphs[0];
+    g.kind = "bar";
+    g.format.yAxis = { ...g.format.yAxis, breakEnabled: true, breakFrom: 700, breakTo: 900, auto: false, min: 0, max: 1300 };
+    const lines = (h: boolean) => (draw(p, { ...g, format: { ...g.format, horizontal: h } }).match(/<line /g) ?? []).length;
+    const noBreak = (h: boolean) => (draw(p, { ...g, format: { ...g.format, horizontal: h, yAxis: { ...g.format.yAxis, breakEnabled: false } } }).match(/<line /g) ?? []).length;
+    expect(lines(false) - noBreak(false)).toBeGreaterThan(0);
+    expect(lines(true) - noBreak(true)).toBe(lines(false) - noBreak(false));
+  });
+
+  it("deleting the grouping variable clears the old groups' styles and brackets; a graph of another kind still follows its columns", () => {
+    const p = buildSample("cohort");
+    const t = p.tables[0];
+    const g = { ...newGraph(t, "box"), vars: { y: 1, group: 2 }, datasetStyles: { 0: { color: "#123456" } } };
+    const other = { ...newGraph(t, "corrmatrix"), vars: { y: 1, group: 2 }, datasetStyles: { 3: { color: "#654321" } } };
+    p.graphs.push(g, other);
+    st().load(p);
+    st().apply((d) => {
+      remapTableReferences(d, t.id, { ds: (i) => (i === 2 ? null : i > 2 ? i - 1 : i) });
+      d.tables[0].datasets.splice(2, 1);
+    });
+    const gg = st().project.graphs.find((x) => x.id === g.id)!;
+    expect(gg.vars).toEqual({ y: 1 });
+    expect(gg.datasetStyles).toBeUndefined();
+    expect(st().project.graphs.find((x) => x.id === other.id)!.datasetStyles).toEqual({ 2: { color: "#654321" } });
+  });
+
+  it("copying the data formatting from a sideways graph turns the others and swaps their size", () => {
+    const p = buildSample("groups");
+    const t = p.tables[0];
+    const a = newGraph(t, "bar");
+    const b = { ...newGraph(t, "bar") };
+    b.format = { ...b.format, width: 200, height: 300 };
+    p.graphs.push(a, b);
+    st().load(p);
+    setHorizontal(a.id, true);
+    makeUniform(a.id, [b.id], ["data"]);
+    const bb = st().project.graphs.find((x) => x.id === b.id)!;
+    expect(bb.format.horizontal).toBe(true);
+    expect([bb.format.width, bb.format.height]).toEqual([300, 200]);
+  });
+
+  it("a name typed above the row titles of an XY table does not rename the X factor of a two-way ANOVA", () => {
+    const t = { ...buildSample("gtt").tables[0], rowFactorTitle: "Mouse ID" };
+    const r = runAnalysis({ id: "a", name: "2way", tableId: t.id, type: "twoway", options: {} }, t);
+    expect(JSON.stringify(r.sections)).not.toContain("Mouse ID");
+    const g = { ...buildSample("twoWay").tables[0], rowFactorTitle: "Genotype" };
+    const r2 = runAnalysis({ id: "b", name: "2way", tableId: g.id, type: "twoway", options: {} }, g);
+    expect(JSON.stringify(r2.sections)).toContain("Genotype");
+  });
+
+  it("a very long profile name is shortened so the profile survives the next launch", () => {
+    resetSettings();
+    const long = "L".repeat(300);
+    saveGraphProfile(long);
+    const saved = getSettings().graphProfiles.map((p) => p.name);
+    expect(saved).toHaveLength(1);
+    expect(sanitizeSettings(getSettings()).graphProfiles.map((p) => p.name)).toEqual(saved);
   });
 });

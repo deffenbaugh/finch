@@ -8,7 +8,7 @@ import { useStore } from "../store/project";
 import { NumberInput, Select } from "./common";
 import { ColorButton } from "./ColorPicker";
 import { DashSelect, NUMBER_FORMATS, TickLength } from "./FormatPanels";
-import { deleteGraphProfile, getSettings, loadGraphProfile, profileChanged, renameGraphProfile, resetGraphPrefs, saveGraphProfile, setGraphPref, setSettings, type GraphPrefSection, type Settings } from "../lib/settings";
+import { PROFILE_NAME_MAX, deleteGraphProfile, getSettings, loadGraphProfile, profileChanged, renameGraphProfile, resetGraphPrefs, saveGraphProfile, setGraphPref, setSettings, type GraphPrefSection, type Settings } from "../lib/settings";
 import { axisDefaults, DEFAULT_BRACKET_STYLE } from "../lib/styles";
 import { applyGraphPrefsToProject, confirmAsk, graphPrefsFromGraph } from "../lib/actions";
 import { PALETTES } from "../lib/palettes";
@@ -298,6 +298,7 @@ function ProfileBar({ s }: { s: Settings }) {
               autoFocus
               className="insp-input w-[180px]"
               aria-label="Profile name"
+              maxLength={PROFILE_NAME_MAX}
               placeholder="Name, e.g. Lab posters"
               value={naming.text}
               onChange={(e) => setNaming({ ...naming, text: e.target.value })}
