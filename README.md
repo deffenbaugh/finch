@@ -3,6 +3,8 @@
 A lightweight, native macOS (Apple Silicon) desktop app for biostatistics and publication-quality scientific graphs, built around a simple workflow:
 data tables → results → graphs → multi-panel layouts.
 
+For a complete overview of the application, view [our website](https://deffenbaugh.github.io/finch-website/).
+
 Built with Tauri v2, React 18, TypeScript, Tailwind, Zustand, and a custom D3 + React SVG graph engine.
 <img width="1552" height="1011" alt="Screenshot 2026-12-08 at 2 42 22 PM" src="https://github.com/user-attachments/assets/a107ed81-2d3f-4e05-80e6-cf6673667047" />
 
