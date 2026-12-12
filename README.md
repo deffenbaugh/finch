@@ -22,7 +22,7 @@ Built with Tauri v2, React 18, TypeScript, Tailwind, Zustand, and a custom D3 + 
 * **Layouts**: place graphs on a Letter or A4 page. Drag to move, use the corner handle to resize, and panels snap to guides. Panel labels A, B, C… are added automatically.
 * **Export**: SVG (vector), PDF (vector, standard fonts), PNG at 600 DPI, TIFF, PowerPoint and Word. Journal presets set figure width, text size and font, and a checker flags text or lines that would be too small.
 * **Data**: import reads CSV / TSV / XLSX in wide or long format (one row per observation), and plate-reader files with a plate map. Calculated tables (normalize, log, subtract a control…) stay linked to their source table. A project can be reused on new data, keeping its analyses and graphs.
-* **Files**: ⌘S saves a `.finch` project (JSON; older `.statplot` files still open). Every edit is recorded in the change history (Tools ▸ Change History), which is saved with the project. Data tables export to CSV / XLSX, also in long format for R.
+* **Files**: ⌘S saves a `.finch` project (JSON). Every edit is recorded in the change history (Tools ▸ Change History), which is saved with the project. Data tables export to CSV / XLSX, also in long format for R.
 
 ## Development
 
