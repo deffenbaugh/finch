@@ -1,13 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Project windows (the main window and extra project windows): native menu events, window title, theme and focus, file dialogs, and reading text from the clipboard",
+  "description": "Project windows (the main window and extra project windows): native menu events, window title, theme and focus, file dialogs, reading text from the clipboard, and checking for and installing app updates",
   "windows": [
     "main",
     "project-*"
   ],
   "permissions": [
     "core:event:default",
+    "core:app:allow-version",
     "core:window:allow-set-title",
     "core:window:allow-set-theme",
     "core:window:allow-set-focus",
@@ -17,6 +18,8 @@
     "dialog:allow-save",
     "dialog:allow-message",
     "dialog:allow-ask",
-    "clipboard-manager:allow-read-text"
+    "clipboard-manager:allow-read-text",
+    "updater:allow-check",
+    "updater:allow-download-and-install"
   ]
 }

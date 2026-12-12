@@ -341,6 +341,9 @@ export function runCommand(id: string) {
     case "tool_history":
       return import("../components/ToolsHost").then((m) => m.openTool("history"));
 
+    case "check_updates":
+      return import("./updates").then((m) => m.checkForUpdates(true));
+
     // ---- help
     case "help_welcome":
       return st().setDialog({ kind: "welcome" });
@@ -384,6 +387,8 @@ export async function installNativeHandlers() {
   await listen<string[]>("open-files", (e) => void openPaths(e.payload));
   await invoke("frontend_ready");
   void syncRecentMenu();
+  // one window looks for updates
+  if (me.label === "main") (await import("./updates")).scheduleLaunchCheck();
   // a window opened for a particular project (File ▸ New Project / Open with a project already open)
   if (start.open) return void openRecent(start.open);
   if (start.recover) {

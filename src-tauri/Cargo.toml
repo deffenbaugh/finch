@@ -1,6 +1,6 @@
 [package]
 name = "finch"
-version = "1.5.2"
+version = "1.6.0"
 description = "Finch - biostatistics and scientific graphing"
 authors = ["deffenbaugh"]
 license = "GPL-3.0-only"
@@ -25,6 +25,9 @@ tauri-plugin-clipboard-manager = "2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSData"] }
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
 
 [profile.release]
 codegen-units = 1

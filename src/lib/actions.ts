@@ -213,17 +213,17 @@ export async function promptSaveChanges(action = "closing"): Promise<boolean> {
   return window.confirm(msg.replace("\n\n", " ") + "\n\nPress OK to discard them.");
 }
 
-/** Quit the app after handling unsaved changes. */
-export async function requestQuit() {
+/** Quit the app after handling unsaved changes (`restart`: start Finch again, after an update). */
+export async function requestQuit(opts: { restart?: boolean } = {}) {
   commitPendingEdits();
-  if (!(await promptSaveChanges("quitting"))) return;
+  if (!(await promptSaveChanges(opts.restart ? "restarting" : "quitting"))) return;
   // every other project window asks about its own unsaved changes; any Cancel stops quitting
   const others = await askOtherWindowsBeforeQuit();
   if (others === null) return;
   const autosave = await import("./autosave");
   autosave.clearRecovery();
   await autosave.removeRecoveryIds(others);
-  if (isTauri()) await invoke("quit_app");
+  if (isTauri()) await invoke(opts.restart ? "restart_app" : "quit_app");
 }
 
 /** File ▸ Revert to Saved: throw away the changes since the last save and reopen the saved file. */

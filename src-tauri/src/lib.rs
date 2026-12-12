@@ -360,6 +360,13 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// Quit and start again, after an update was installed (the page has already handled unsaved changes).
+#[tauri::command]
+fn restart_app(app: AppHandle) {
+    ALLOW_EXIT.store(true, Ordering::SeqCst);
+    app.restart();
+}
+
 fn item(app: &AppHandle, id: &str, label: &str, accel: &str) -> tauri::Result<MenuItem<Wry>> {
     let mut b = MenuItemBuilder::with_id(id, label);
     if !accel.is_empty() {
@@ -390,6 +397,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     };
     let app_menu = SubmenuBuilder::new(app, "Finch")
         .about(Some(about))
+        .item(&item(app, "check_updates", "Check for Updates…", "")?)
         .separator()
         .item(&item(app, "settings", "Settings…", "CmdOrCtrl+,")?)
         .separator()
@@ -643,6 +651,7 @@ pub fn run() {
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(RecentMenu(Mutex::new(None)))
         .setup(|app| {
             let menu = build_menu(app.handle())?;
@@ -669,6 +678,7 @@ pub fn run() {
             read_binary_file,
             file_exists,
             quit_app,
+            restart_app,
             frontend_ready,
             take_pending_opens,
             copy_graphics,

@@ -33,6 +33,8 @@ export interface Settings {
   errorBar: GraphFormat["errorBar"] | "auto";
   autosave: boolean;
   showWelcome: boolean;
+  /** Look for a newer Finch at launch (at most once a day). */
+  checkUpdates: boolean;
   graph: GraphPrefs;
   /** New graphs get the data table's name as their title. */
   graphTitleFromTable: boolean;
@@ -52,6 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
   errorBar: "auto",
   autosave: true,
   showWelcome: true,
+  checkUpdates: true,
   graph: emptyGraphPrefs(),
   graphTitleFromTable: true,
   graphProfiles: [],
@@ -96,6 +99,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     errorBar: pick("errorBar", (v) => typeof v === "string" && ERROR_BARS.includes(v)),
     autosave: pick("autosave", bool),
     showWelcome: pick("showWelcome", bool),
+    checkUpdates: pick("checkUpdates", bool),
     graph: cleanGraphPrefs(g),
     graphTitleFromTable: pick("graphTitleFromTable", bool),
     graphProfiles: Array.isArray(r.graphProfiles)

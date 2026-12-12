@@ -97,6 +97,9 @@ export function SettingsDialog() {
               <Row label="Show the welcome window at launch">
                 <input type="checkbox" checked={s.showWelcome} onChange={(e) => setSettings({ showWelcome: e.target.checked })} />
               </Row>
+              <Row label="Check for updates automatically" hint="When Finch starts (at most once a day), it asks GitHub whether a newer version exists and tells you if there is one. No project data is sent. You can always use Finch ▸ Check for Updates.">
+                <input type="checkbox" checked={s.checkUpdates} onChange={(e) => setSettings({ checkUpdates: e.target.checked })} />
+              </Row>
               <Row label="Crash recovery" hint="Keeps a copy of unsaved changes and offers to restore it if Finch quits unexpectedly.">
                 <input type="checkbox" checked={s.autosave} onChange={(e) => setSettings({ autosave: e.target.checked })} />
               </Row>

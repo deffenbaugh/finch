@@ -341,6 +341,21 @@ const scenarios = {
     return "Analyze dialog and 6 tools";
   },
 
+  /** The welcome window lists recent projects below the spreadsheet-template box. */
+  async recent(page) {
+    await page.goto("");
+    await page.eval(`localStorage.setItem("finch.recentProjects", JSON.stringify(["/Users/ana/Documents/Lab/Mouse study.finch", "/Users/ana/Desktop/Pilot.finch"]))`);
+    await page.eval(`${st}.setDialog(null)`);
+    await page.eval(`${st}.setDialog({ kind: "welcome" })`);
+    await page.until(`[...document.querySelectorAll('[aria-modal="true"] button')].some((b) => b.title === "/Users/ana/Desktop/Pilot.finch")`);
+    const order = await page.eval(`(() => { const t = document.querySelector('[aria-modal="true"]').innerText; return t.indexOf("Recent projects") > t.indexOf("Prefer to fill in data in Excel"); })()`);
+    if (!order) throw new Error("Recent projects should sit below the spreadsheet-template box");
+    await page.screenshot("welcome-recent");
+    await page.healthy("welcome with recent projects");
+    await page.eval(`localStorage.removeItem("finch.recentProjects")`);
+    return "2 recent projects listed";
+  },
+
   /** Plate reader import with a saved plate map, through to a new table. */
   async plate(page) {
     await page.goto("sample=groups&plate=mapped");

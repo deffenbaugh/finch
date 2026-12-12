@@ -34,6 +34,10 @@ npm run tauri dev      # run the desktop app with hot reload
 npm run tauri build -- --target universal-apple-darwin   # .app + .dmg for Apple Silicon and Intel (needs rustup with the x86_64-apple-darwin target)
 ```
 
+Release builds also sign an update package for the in-app updater, which needs the maintainer's private key
+(`TAURI_SIGNING_PRIVATE_KEY`). To build without it, add
+`--config '{"bundle":{"createUpdaterArtifacts":false}}'` to the build command.
+
 The statistics reference fixture (`src/stats/__tests__/reference.json`) is generated from R
 (`stats`, `survival`, `car`, `mvtnorm`) by `Rscript scripts/generate_reference.R`; mixed-model references
 (`lme4`, `lmerTest`) by `src/stats/__tests__/reference-mixed.R`. The test suite also runs each analysis's

@@ -1,11 +1,11 @@
 import React from "react";
-import { Download, FileSpreadsheet, FolderOpen, FlaskConical, Link2 } from "lucide-react";
+import { Clock, Download, FileSpreadsheet, FileText, FolderOpen, FlaskConical, Link2 } from "lucide-react";
 import type { EntryMode, TableKind } from "../types";
 import { Modal, NumberInput, Select, TableIcon } from "./common";
 import { useStore } from "../store/project";
 import { newTable, TABLE_KIND_LABEL } from "../lib/factory";
 import { buildSample, SAMPLES, type SampleId } from "../lib/samples";
-import { addTable, downloadTemplate, loadProject, newTableFromFile, openProject } from "../lib/actions";
+import { addTable, downloadTemplate, loadProject, newTableFromFile, openProject, openRecent, recentProjects } from "../lib/actions";
 
 const KIND_INFO: Record<TableKind, { title: string; text: string; examples: string }> = {
   xy: { title: "XY", text: "Each point is defined by an X and a Y value. Enter replicate Y values in side-by-side subcolumns.", examples: "Dose-response curves, standard curves, enzyme kinetics, time courses." },
@@ -204,9 +204,52 @@ export function WelcomeModal() {
           ) : (
             <SamplePreview id={choice.id} />
           )}
+          <RecentProjects />
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** How many recent projects the welcome window lists (the rest are under File ▸ Open Recent). */
+export const WELCOME_RECENT_MAX = 5;
+
+/** A recent project as the welcome window shows it: the name without its extension, and its folder ("~" for the home folder). */
+export function recentDisplay(path: string): { name: string; folder: string } {
+  const parts = path.split("/");
+  const file = parts.pop() || path;
+  const name = file.replace(/\.(finch|statplot)$/i, "") || file;
+  const folder = parts.join("/").replace(/^\/Users\/[^/]+(?=\/|$)/, "~") || "/";
+  return { name, folder };
+}
+
+/** Projects opened or saved recently, one click to reopen (shown only when there are some). */
+function RecentProjects() {
+  const [list, setList] = React.useState(() => recentProjects().slice(0, WELCOME_RECENT_MAX));
+  if (!list.length) return null;
+  const open = async (path: string) => {
+    await openRecent(path);
+    // a file that has gone missing drops out of the list
+    setList(recentProjects().slice(0, WELCOME_RECENT_MAX));
+  };
+  return (
+    <div className="mt-5 max-w-md rounded border border-sp-border bg-[#f8fafc] p-3">
+      <div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold text-[#23405f]">
+        <Clock size={14} /> Recent projects
+      </div>
+      <div className="-mx-1">
+        {list.map((path) => {
+          const { name, folder } = recentDisplay(path);
+          return (
+            <button key={path} className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-left hover:bg-[#e3eaf3]" title={path} onClick={() => void open(path)}>
+              <FileText size={15} className="shrink-0 text-sp-blue" />
+              <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[#1d2733]">{name}</span>
+              <span className="min-w-0 max-w-[55%] shrink truncate text-[11px] text-[#7a8796]">{folder}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

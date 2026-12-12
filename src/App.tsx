@@ -22,6 +22,7 @@ import { PromptDialog, RecentDialog, SeriesDialog, ShortcutsDialog } from "./com
 import { isTauri } from "@tauri-apps/api/core";
 import { commitPendingEdits } from "./lib/editing";
 import { ChecksIndicator } from "./components/ChecksPanel";
+import { UpdateNotice } from "./components/UpdateNotice";
 
 /**
  * Catches a crash while drawing part of the window and shows a friendly panel
@@ -300,6 +301,7 @@ export default function App() {
       <DataIoHost />
       <ToolsHost />
       <Toasts />
+      <UpdateNotice />
     </div>
   );
 }
