@@ -1,6 +1,6 @@
 # Finch
 
-A lightweight, native macOS (Apple Silicon) desktop app for biostatistics and publication-quality scientific graphs, built around a simple workflow:
+A lightweight, native macOS (Apple Silicon and Intel) desktop app for biostatistics and publication-quality scientific graphs, built around a simple workflow:
 data tables → results → graphs → multi-panel layouts.
 
 For a complete overview of the application & project updates, please view [our website](https://deffenbaugh.github.io/finch-website/).
@@ -31,7 +31,7 @@ npm install
 npm test               # Vitest: statistics engine vs. R reference values + app integration tests
 npm run test:ui        # build, then click through the app in headless Chrome (scripts/ui-tests.mjs)
 npm run tauri dev      # run the desktop app with hot reload
-npm run tauri build -- --target aarch64-apple-darwin   # .app + .dmg
+npm run tauri build -- --target universal-apple-darwin   # .app + .dmg for Apple Silicon and Intel (needs rustup with the x86_64-apple-darwin target)
 ```
 
 The statistics reference fixture (`src/stats/__tests__/reference.json`) is generated from R
